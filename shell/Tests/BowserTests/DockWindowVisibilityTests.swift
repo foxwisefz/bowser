@@ -17,19 +17,45 @@ import XCTest
             "view": ["t": "text", "text": "Tabs",
                      "dock_preferences": ["always_show": false, "reduce_motion": false]]]
         manager.handle(message)
-        let panel = try XCTUnwrap(NSApp.windows.first { !before.contains(ObjectIdentifier($0)) } as? NSPanel)
+        let edges = NSApp.windows.compactMap { $0 as? NSPanel }.filter {
+            !before.contains(ObjectIdentifier($0)) && $0.contentView is EdgeTrackingView
+        }
+        XCTAssertEqual(edges.count, 1)
+        let panel = try XCTUnwrap(edges.first)
         let hidden = panel.frame
+        let visibleX = try XCTUnwrap(panel.screen).visibleFrame.minX
+        let clock = ContinuousClock()
+        func wait(until deadline: ContinuousClock.Instant, for condition: () -> Bool) async throws -> Bool {
+            while clock.now < deadline {
+                // Command-line XCTest needs to deliver AppKit's window animation updates.
+                while let event = NSApp.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) {
+                    NSApp.sendEvent(event)
+                }
+                NSApp.updateWindows()
+                if condition() { return true }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return false
+        }
+        let pulseEnd = clock.now + .seconds(3)
         manager.pulseEdges(for: 3)
         let startingFrame = panel.frame
         manager.handle(message)
         XCTAssertEqual(panel.frame, startingFrame, "Content updates must not snap the reveal to its destination")
         manager.setEdgeRevealed("edge_dock", false)
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertGreaterThan(panel.frame.minX, hidden.minX, "Pointer exit must not cancel a tab pulse")
-        try await Task.sleep(for: .milliseconds(3000))
-        if !NSMouseInRect(NSEvent.mouseLocation, panel.frame, false) {
-            XCTAssertEqual(panel.frame.minX, hidden.minX, accuracy: 0.5)
+        let revealed = try await wait(until: pulseEnd) {
+            panel.isVisible && abs(panel.frame.minX - visibleX) <= 0.5
         }
+        XCTAssertTrue(revealed, "Pointer exit must not cancel a tab pulse")
+        let retracted = try await wait(until: pulseEnd + .seconds(2)) {
+            guard clock.now >= pulseEnd else { return false }
+            // A dock under the real pointer stays open until the next exit.
+            if NSMouseInRect(NSEvent.mouseLocation, panel.frame, false) {
+                manager.setEdgeRevealed("edge_dock", false)
+            }
+            return abs(panel.frame.minX - hidden.minX) <= 0.5
+        }
+        XCTAssertTrue(retracted, "The dock must retract after the pulse and pointer exit")
     }
 
     func testDockSelectionRaisesOwningWindowBeforeBackendReply() throws {
