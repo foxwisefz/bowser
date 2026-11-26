@@ -234,6 +234,38 @@ private final class MemoryPageServer: @unchecked Sendable {
         XCTAssertFalse(interacted)
     }
 
+    func testSleepingTabKeepsTargetedModAndAppliesStyleUpdatedWhileAsleep() async throws {
+        let view = try await loadedView(try XCTUnwrap(Self.server))
+        defer { view.tearDown(); view.removeFromSuperview() }
+        let script = ModScript(source: "document.body.dataset.mod = 'ready'", host: "127.0.0.1")
+        view.applyUserContent(scripts: [script], styles: [], reload: false)
+        view.webView.pageZoom = 1.5
+
+        let slept = await view.sleepIfSafe()
+        XCTAssertTrue(slept)
+        view.applyUserContent(scripts: nil, styles: ["body { --sleep-test: updated; }"], reload: true)
+        XCTAssertTrue(view.isSleeping)
+        XCTAssertNil(view.webView.url)
+
+        Self.fixtureWindow.contentView = view
+        try await waitForPage(view)
+        XCTAssertEqual(view.webView.pageZoom, 1.5)
+        var modReady = false
+        for _ in 0..<150 {
+            modReady = try await view.webView.evaluateJavaScript("document.body.dataset.mod === 'ready'") as? Bool == true
+            if modReady { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(modReady)
+        let style = try await view.webView.evaluateJavaScript("getComputedStyle(document.body).getPropertyValue('--sleep-test').trim()")
+        XCTAssertEqual(style as? String, "updated")
+
+        _ = try await view.webView.callAsyncJavaScript("window.webkit.messageHandlers.bowserEdited.postMessage(true); return true",
+            arguments: [:], in: nil, contentWorld: .defaultClient)
+        for _ in 0..<150 where !view.hasUnsavedInteraction { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(view.hasUnsavedInteraction)
+    }
+
     func testEditorsAndConferencingHostsStayProtected() {
         for host in ["docs.google.com", "meet.google.com", "app.zoom.us", "figma.com"] {
             XCTAssertFalse(TabMemory.allowsURL(URL(string: "https://\(host)/")!))

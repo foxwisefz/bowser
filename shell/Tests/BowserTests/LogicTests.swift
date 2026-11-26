@@ -295,12 +295,35 @@ final class PopupConfigurationTests: XCTestCase {
     // our message handlers, and a duplicate add() throws an uncaught
     // NSException. Constructing a second EngineView from the first one's
     // configuration reproduces the popup path exactly.
-    @MainActor func testPopupSharingOpenerConfigurationDoesNotThrow() {
-        let opener = EngineView(frame: .zero, configuration: nil)
-        let popup = EngineView(frame: .zero, configuration: opener.webView.configuration)
-        XCTAssertNotEqual(opener.webviewId, popup.webviewId)
-        popup.tearDown()
-        opener.tearDown()
+    @MainActor func testSharedPopupRelayAttributesOpenerMessagesAndSurvivesPopupClosure() async throws {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let opener = EngineView(frame: .zero, configuration: config)
+        defer { opener.tearDown() }
+
+        func assertOpenerReceivesEdit(onPage title: String) async throws {
+            opener.webView.loadHTMLString("<title>\(title)</title>", baseURL: nil)
+            for _ in 0..<200 {
+                if !opener.webView.isLoading, opener.webView.title == title { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(opener.webView.title, title)
+            XCTAssertFalse(opener.hasUnsavedInteraction)
+            _ = try await opener.webView.callAsyncJavaScript("window.webkit.messageHandlers.bowserEdited.postMessage(true); return true",
+                arguments: [:], in: nil, contentWorld: .defaultClient)
+            for _ in 0..<150 where !opener.hasUnsavedInteraction { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertTrue(opener.hasUnsavedInteraction)
+        }
+
+        do {
+            let popup = EngineView(frame: .zero, configuration: opener.webView.configuration)
+            defer { popup.tearDown() }
+            XCTAssertNotEqual(opener.webviewId, popup.webviewId)
+            XCTAssertTrue(opener.webView.configuration.userContentController === popup.webView.configuration.userContentController)
+            try await assertOpenerReceivesEdit(onPage: "While popup is open")
+            XCTAssertFalse(popup.hasUnsavedInteraction)
+        }
+        try await assertOpenerReceivesEdit(onPage: "After popup closes")
     }
 }
 

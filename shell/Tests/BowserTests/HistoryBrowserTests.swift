@@ -147,8 +147,8 @@ import BowserSurfaceKit
         XCTAssertTrue(controller.isResourceLimited)
         var engines: [EngineView] = []
         defer { engines.forEach { $0.tearDown() } }
-        for index in 0..<2 {
-            let config = WKWebViewConfiguration(); config.websiteDataStore = profile.dataStore
+        for (index, store) in [profile.dataStore, profile.dataStore, WKWebsiteDataStore.nonPersistent()].enumerated() {
+            let config = WKWebViewConfiguration(); config.websiteDataStore = store
             let engine = EngineView(frame: .zero, configuration: config, profile: profile, historyController: controller)
             engines.append(engine)
             engine.webView.loadHTMLString("<title>Fixture \(index)</title><p>Readable</p>", baseURL: URL(string: "https://history.test/\(index)"))
@@ -161,7 +161,7 @@ import BowserSurfaceKit
         try await Task.sleep(for: .milliseconds(150))
         controller.search()
         for _ in 0..<100 { if !controller.isSearching { break }; try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertEqual(controller.results.count, 2)
+        XCTAssertEqual(controller.results.count, 2, "The private tab must not record a visit in its enabled profile")
         XCTAssertTrue(controller.results.allSatisfy(\.isVisit))
         XCTAssertEqual(Set(controller.results.map(\.title)), ["Fixture 0", "Fixture 1"])
         XCTAssertNotNil(controller.lastSaved)

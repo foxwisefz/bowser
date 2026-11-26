@@ -145,6 +145,9 @@ private struct HistoryPreferences: Codable {
         guard let pref = preferences[profile], pref.enabled else { return false }
         return HistoryPolicy.permits(url, exclusions: pref.exclusions)
     }
+    private func canRecordVisits(_ view: EngineView) -> Bool {
+        preferences[view.profileId]?.enabled == true && view.usesPersistentDataStore
+    }
     func navigationChanged(_ view: EngineView) {
         urlChanges.removeValue(forKey: view.webviewId)?.cancel()
         if captureID == view.webviewId { stopCapture() }
@@ -154,6 +157,7 @@ private struct HistoryPreferences: Codable {
     func urlChanged(_ view: EngineView) {
         let id = view.webviewId
         urlChanges.removeValue(forKey: id)?.cancel()
+        guard canRecordVisits(view) else { return }
         // KVO can precede isLoading/didStart. Wait for that delegate turn so
         // a provisional URL is not mistaken for a same-document navigation.
         urlChanges[id] = Task { [weak self, weak view] in
@@ -168,7 +172,7 @@ private struct HistoryPreferences: Codable {
         visits.removeValue(forKey: view.webviewId); suppressedPages.removeValue(forKey: view.webviewId)
     }
     func recordVisit(_ view: EngineView, committed: Bool = false, allowURLChange: Bool = false) {
-        guard !view.isHistoryPage, (committed || (view.historyNavigationCommitted && !view.webView.isLoading)), view.webView.configuration.websiteDataStore.isPersistent,
+        guard canRecordVisits(view), !view.isHistoryPage, (committed || (view.historyNavigationCommitted && !view.webView.isLoading)),
               let url = view.webView.url?.absoluteString, permits(profile: view.profileId, url: url),
               suppressedPages[view.webviewId] != url else { return }
         if !committed, !allowURLChange, let previous = visits[view.webviewId], previous.url != url { return }
@@ -224,12 +228,12 @@ private struct HistoryPreferences: Codable {
         let limited = isResourceLimited
         if limited { stopCapture(); pending.removeAll(); if !wasResourceLimited { worker.stop() } }
         wasResourceLimited = limited
-        let browser = BrowserWindowController.all.first { $0.window?.isKeyWindow == true && $0.window?.isMiniaturized != true }
-        let view = browser?.activeTab
+        let browser = anyEnabled ? BrowserWindowController.all.first { $0.window?.isKeyWindow == true && $0.window?.isMiniaturized != true } : nil
+        let view = browser?.activeTab.flatMap { canRecordVisits($0) ? $0 : nil }
         if let view { recordVisit(view) }
-        if anyEnabled, !limited, NSApp.isActive, let view, !view.isSleeping, !view.isHistoryPage,
+        if !limited, NSApp.isActive, let view, !view.isSleeping, !view.isHistoryPage,
            suppressedPages[view.webviewId] != view.webView.url?.absoluteString,
-           !view.webView.isLoading, view.webView.configuration.websiteDataStore.isPersistent,
+           !view.webView.isLoading,
            let url = view.webView.url?.absoluteString, permits(profile: view.profileId, url: url) {
             if captureID != view.webviewId || captureURL != url {
                 stopCapture(); captureID = view.webviewId; captureURL = url; token = UUID().uuidString

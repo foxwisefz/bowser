@@ -19,14 +19,19 @@ private final class PageRelay: NSObject, WKScriptMessageHandler {
             // Attribute by the message's own webView: when a popup shares
             // the opener's content controller, only ONE relay is registered
             // and it must credit whichever tab actually sent the message.
-            guard let id = EngineView.live.first(where: { $0.value.webView === sender })?.key
-                ?? view?.webviewId
-            else { return }
+            guard let sender else { return }
+            let engine: EngineView
+            if let view, view.webView === sender, EngineView.live[view.webviewId] === view {
+                engine = view
+            } else if let sibling = EngineView.live.values.first(where: { $0.webView === sender }) {
+                engine = sibling
+            } else { return }
+            let id = engine.webviewId
             switch name {
             case "bowserEdited":
-                EngineView.live[id]?.noteUserEdit()
+                engine.noteUserEdit()
             case "bowserScriptsReady":
-                guard message.frameInfo.isMainFrame, let engine = EngineView.live[id],
+                guard message.frameInfo.isMainFrame,
                       let expected = body as? String, let url = message.frameInfo.request.url,
                       url.absoluteString == expected else { return }
                 engine.dispatchModScripts(frame: message.frameInfo, url: url)
@@ -40,12 +45,12 @@ private final class PageRelay: NSObject, WKScriptMessageHandler {
             case "bowserScriptFault":
                 guard message.frameInfo.isMainFrame, let dict = body as? [String: Any],
                       let token = dict["token"] as? String else { return }
-                EngineView.live[id]?.recordScriptFault(token: token)
+                engine.recordScriptFault(token: token)
             case "bowserMediaWarm":
                 guard message.frameInfo.isMainFrame,
                       let dict = body as? [String: Any],
                       dict["runtime"] as? String == MediaRecovery.runtime,
-                      let engine = EngineView.live[id], !engine.didWarmMediaRecovery
+                      !engine.didWarmMediaRecovery
                 else { return }
                 engine.didWarmMediaRecovery = true
                 BrowserWindowController.host(of: id)?.warmTab(id: id, ms: 10_000)
@@ -95,6 +100,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// after it loaded, and the chrome has to catch up on the spot.
     private(set) var themeColor: NSColor?
     private(set) var webView: WKWebView
+    private let userContentController: WKUserContentController
+    let usesPersistentDataStore: Bool
     private let historyController: HistoryController
     private(set) var historyNavigationCommitted = false
     static let historyURL = "bowser://history"
@@ -242,6 +249,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         // macOS exposes PiP through WebKit's preferences SPI (not the iOS
         // configuration property). Guard the selector and avoid unsafe KVC.
         Self.callPrivateSetter(configuration.preferences, "_setAllowsPictureInPictureMediaPlayback:", bool: true)
+        userContentController = configuration.userContentController
+        usesPersistentDataStore = configuration.websiteDataStore.isPersistent
         webView = WKWebView(frame: .zero, configuration: configuration)
 
         super.init(frame: frameRect)
@@ -250,16 +259,14 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         Self.nextId += 1
         Self.live[webviewId] = self
 
-        configureWebView()
-    }
-
-    private func configureWebView() {
         pageRelay.view = self
         registerRelay()
-        currentScripts = Self.content(for: profileId).scripts
-        currentStyles = Self.content(for: profileId).styles
+        (currentScripts, currentStyles) = Self.content(for: profileId)
         rebuildUserScripts()
+        bindWebView()
+    }
 
+    private func bindWebView() {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
@@ -341,7 +348,11 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private var uncommittedPopup = false
     private weak var popupOpener: EngineView?
     private(set) var downloadableResource: ResourceDownload? {
-        didSet { BrowserWindowController.host(of: webviewId)?.syncModButtons() }
+        didSet {
+            if (oldValue == nil) != (downloadableResource == nil) {
+                BrowserWindowController.host(of: webviewId)?.syncModButtons()
+            }
+        }
     }
     func saveResource(destination: NativeDownloads.Destination = .downloads) {
         guard let downloadableResource else { return }
@@ -500,7 +511,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
               let url = webView.url, TabMemory.allowsURL(url),
               !NativeDownloads.shared.snapshot.contains(where: { $0["tab"] as? UInt64 == webviewId }),
               !Self.live.values.contains(where: {
-                  $0 !== self && $0.webView.configuration.userContentController === webView.configuration.userContentController
+                  $0 !== self && $0.userContentController === userContentController
               }) else { return false }
         return true
     }
@@ -523,8 +534,10 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         original.navigationDelegate = nil; original.uiDelegate = nil
         original.stopLoading()
         original.removeFromSuperview()
+        // The copied configuration retains the tab's content controller, including
+        // its message handlers and any user content targeted to this tab.
         webView = WKWebView(frame: bounds, configuration: configuration)
-        configureWebView()
+        bindWebView()
         webView.pageZoom = zoom
         return true
     }
@@ -612,7 +625,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         if let scripts { currentScripts = scripts }
         if let styles { currentStyles = styles }
         rebuildUserScripts()
-        if reload && changed { webView.reload() }
+        if reload && changed && pendingRestoreURL == nil { webView.reload() }
     }
 
     fileprivate func dispatchModScripts(frame: WKFrameInfo, url: URL) {
@@ -635,7 +648,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     static let mediaHook = MediaRecovery.script
 
     private func rebuildUserScripts() {
-        let controller = webView.configuration.userContentController
+        let controller = userContentController
         controller.removeAllUserScripts()
         controller.addUserScript(WKUserScript(source: TabMemory.editTrackingScript,
             injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
@@ -699,7 +712,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// attributes by message.webView so a shared controller still credits
     /// the right tab.
     private func registerRelay() {
-        let controller = webView.configuration.userContentController
+        let controller = userContentController
         historyController.attach(self)
         for world in [WKContentWorld.page, ModScript.isolatedWorld] {
             controller.removeScriptMessageHandler(forName: "bowserScriptFault", contentWorld: world)
@@ -728,8 +741,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func tearDown() {
+        let controller = userContentController
         for world in [WKContentWorld.page, ModScript.isolatedWorld] {
-            webView.configuration.userContentController.removeScriptMessageHandler(forName: "bowserScriptFault", contentWorld: world)
+            controller.removeScriptMessageHandler(forName: "bowserScriptFault", contentWorld: world)
         }
         loadingCover?.removeFromSuperview()
         loadingCover = nil
@@ -747,7 +761,6 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         appearanceObservation = nil
         titleObservation = nil
         mediaObservations = []
-        let controller = webView.configuration.userContentController
         controller.removeScriptMessageHandler(forName: "bowserEdited", contentWorld: .defaultClient)
         controller.removeScriptMessageHandler(forName: "bowserConsole")
         controller.removeScriptMessageHandler(forName: "bowserEmit")
@@ -758,7 +771,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         // A sibling sharing this controller (popup lineage) must keep
         // receiving page messages after this tab dies.
         EngineView.live.values
-            .first(where: { $0.webView.configuration.userContentController === controller })?
+            .first(where: { $0.userContentController === controller })?
             .registerRelay()
     }
 
@@ -806,6 +819,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
+        if recordsNavigationTimings, navigationAction.targetFrame?.isMainFrame == true {
+            markNavigationTiming("action_policy_ms")
+        }
         if let method = navigationAction.request.httpMethod, !["GET", "HEAD"].contains(method) {
             hasSubmittedForm = true
         }
@@ -865,6 +881,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         decidePolicyFor navigationResponse: WKNavigationResponse,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
     ) {
+        if recordsNavigationTimings, navigationResponse.isForMainFrame { markNavigationTiming("response_policy_ms") }
         if navigationResponse.isForMainFrame, failedNavigationURL == nil {
             recordNavigationDiagnostic("response", status: (navigationResponse.response as? HTTPURLResponse)?.statusCode)
         }
@@ -1064,8 +1081,13 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard !isHistoryPage else { return }
+        markNavigationTiming("finish_ms")
+        if navigationDiagnosticTrace.isCurrent(navigation) { navigationDiagnosticWatchdog?.cancel() }
+        if failedNavigationURL == nil { recordNavigationDiagnostic("finished", navigation: navigation) }
+        revealPageContent()
         historyController.recordVisit(self)
-        if downloadableResource == nil && failedNavigationURL == nil {
+        guard failedNavigationURL == nil else { return }
+        if downloadableResource == nil {
             let generation = resourceNavigation
             webView.evaluateJavaScript(ResourceDownload.embeddedPDFScript, in: nil, in: .defaultClient) { [weak self] result in
                 guard let self, self.resourceNavigation == generation,
@@ -1073,20 +1095,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
                 self.downloadableResource = ResourceDownload(embeddedURL: source)
             }
         }
-        markNavigationTiming("finish_ms")
-        if navigationDiagnosticTrace.isCurrent(navigation) { navigationDiagnosticWatchdog?.cancel() }
-        if failedNavigationURL == nil { recordNavigationDiagnostic("finished", navigation: navigation) }
-        revealPageContent()
-        guard failedNavigationURL == nil else {
-            BrowserWindowController.host(of: webviewId)?.engineDidPaint(self)
-            return
-        }
         BrainBridge.shared.send([
             "op": "event", "event": "load_status", "webview": webviewId, "status": 2,
         ])
-        // The freeze-frame overlay yields once the on-screen tab has real
-        // pixels again (bowser-browser-9qr).
-        BrowserWindowController.host(of: webviewId)?.engineDidPaint(self)
         sampleThemeColor()
         captureFavicon()
         SiteAppRuntime.shared.pageFinished(self)
