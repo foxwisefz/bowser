@@ -15,7 +15,9 @@ defmodule BowserBrain.Session do
   use GenServer
   require Logger
 
-  alias BowserBrain.{Bridge, Browser, Surface}
+  alias BowserBrain.{Bridge, Surface}
+
+  @activity_flush_ms 100
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -38,7 +40,8 @@ defmodule BowserBrain.Session do
     # restore: %{remaining: n} — counts tab_opened events after a restore
     # until the remembered active tab's webview appears, then activates it.
     # profiles: %{webview => profile id} — which window family a tab lives in.
-    {:ok, %{tabs: %{}, active: nil, disk: load_disk(), restore: nil, profiles: %{}}}
+    # activity: native last-visible times (Unix seconds), keyed by live webview ID.
+    {:ok, %{tabs: %{}, active: nil, disk: load_disk(), restore: nil, profiles: %{}, activity: %{}}}
   end
 
   @impl true
@@ -69,15 +72,36 @@ defmodule BowserBrain.Session do
     {:noreply, persist(%{state | tabs: Map.put(state.tabs, wv, url)})}
   end
 
-  def handle_info({:browser_event, %{"event" => "webview_closed", "webview" => wv}}, state) do
+  def handle_info({:browser_event, %{"event" => "webview_closed", "webview" => wv} = ev}, state) do
     active = if state.active == wv, do: nil, else: state.active
     profiles = Map.delete(Map.get(state, :profiles, %{}), wv)
-    {:noreply, persist(%{state | tabs: Map.delete(state.tabs, wv), active: active} |> Map.put(:profiles, profiles))}
+    activity = Map.delete(Map.get(state, :activity, %{}), wv)
+    archived = ev["archived"] == true and real_url?(state.tabs[wv])
+    state = Map.merge(state, %{tabs: Map.delete(state.tabs, wv), active: active, profiles: profiles, activity: activity})
+    {:noreply, persist(state, archived)}
   end
 
-  def handle_info({:browser_event, %{"event" => "tab_activated", "webview" => wv}}, state) do
-    {:noreply, persist(%{state | active: wv})}
+  def handle_info({:browser_event, %{"event" => "tab_activated", "webview" => wv} = ev}, state) do
+    {:noreply, %{state | active: wv} |> note_activity(wv, ev["last_active_at"]) |> persist()}
   end
+
+  def handle_info({:browser_event, %{"event" => "tab_inactive", "webview" => wv} = ev}, state) do
+    # The activation which usually follows serializes both changes in one write.
+    # A pane can also detach on its own, so arrange a flush in that case.
+    updated = note_activity(state, wv, ev["last_active_at"])
+    if updated != state and not Map.has_key?(state, :activity_dirty) do
+      token = System.unique_integer([:positive])
+      Process.send_after(self(), {:flush_tab_activity, token}, @activity_flush_ms)
+      {:noreply, Map.put(updated, :activity_dirty, token)}
+    else
+      {:noreply, updated}
+    end
+  end
+
+  def handle_info({:flush_tab_activity, token}, %{activity_dirty: token} = state), do: {:noreply, persist(state)}
+  # A committed backend generation inherits session data, including a pending
+  # timestamp, but its predecessor's timer belongs to a different VM.
+  def handle_info(:flush_tab_activity, %{activity_dirty: _} = state), do: {:noreply, persist(state)}
 
   # A restore is in flight: each tab_opened is one of our open_tab casts
   # Launch URLs remain open; seed restored URLs immediately so an interrupted
@@ -85,6 +109,7 @@ defmodule BowserBrain.Session do
   def handle_info({:browser_event, %{"event" => "tab_opened", "webview" => wv} = ev},
                   %{pending_restore: [entry | rest]} = state) do
     state = state |> note_profile(wv, entry.profile) |> note_order(ev)
+      |> note_activity(wv, Map.get(entry, :last_active_at) || ev["last_active_at"])
     {:noreply, persist(advance_restore(%{state | tabs: Map.put(state.tabs, wv, entry.url), pending_restore: rest}, wv))}
   end
 
@@ -94,13 +119,13 @@ defmodule BowserBrain.Session do
         {:browser_event, %{"event" => "tab_opened", "webview" => wv} = ev},
         %{restore: %{remaining: _}} = state
       ) do
-    state = state |> note_profile(wv, ev["profile"]) |> note_order(ev)
+    state = state |> note_profile(wv, ev["profile"]) |> note_order(ev) |> note_activity(wv, ev["last_active_at"])
 
     {:noreply, advance_restore(state, wv)}
   end
 
   def handle_info({:browser_event, %{"event" => "tab_opened", "webview" => wv} = ev}, state) do
-    {:noreply, state |> note_profile(wv, ev["profile"]) |> note_order(ev) |> persist()}
+    {:noreply, state |> note_profile(wv, ev["profile"]) |> note_order(ev) |> note_activity(wv, ev["last_active_at"]) |> persist()}
   end
 
   def handle_info({:browser_event, %{"event" => "tabs_reordered"} = event}, state),
@@ -119,7 +144,9 @@ defmodule BowserBrain.Session do
     saved = if remembered == [], do: disk_entries(state.disk), else: entries(state)
     state = if is_binary(engine_id), do: Map.put(state, :engine_session_id, engine_id), else: state
 
-    state = Map.put(state, :order, Enum.map(engine_tabs, & &1["id"]))
+    activity = for %{"id" => id, "last_active_at" => seconds} <- engine_tabs,
+      is_integer(seconds) and seconds > 0, into: %{}, do: {id, seconds}
+    state = Map.merge(state, %{order: Enum.map(engine_tabs, & &1["id"]), activity: activity})
 
     cond do
       fresh_engine and engine_urls != [] and saved != [] ->
@@ -180,7 +207,7 @@ defmodule BowserBrain.Session do
     if n == 1 do
       Surface.activate_tab(wv)
       Bridge.cast_msg(%{op: "restore_done", webview: wv})
-      %{state | restore: nil}
+      %{state | restore: nil, active: wv}
     else
       %{state | restore: %{remaining: n - 1}}
     end
@@ -188,13 +215,14 @@ defmodule BowserBrain.Session do
   defp advance_restore(state, _wv), do: state
 
   defp seed_restore(state, entries, active, engine_tabs, restore) do
-    {first, rest, _} = restore_plan(entries, active)
+    {first, rest, _} = plan_restore(entries, active)
     id = engine_tabs |> Enum.map(& &1["id"]) |> Enum.min(fn -> 0 end)
-    tabs = if first, do: %{id => first}, else: %{}
+    tabs = if first, do: %{id => first.url}, else: %{}
     profiles = if first, do: %{id => "default"}, else: %{}
     state
     |> Map.merge(%{tabs: tabs, profiles: profiles, active: if(first, do: id),
                    restore: restore, pending_restore: rest})
+    |> note_activity(id, first && Map.get(first, :last_active_at))
     |> persist()
   end
 
@@ -205,17 +233,22 @@ defmodule BowserBrain.Session do
   # window. Returns the restore countdown (nil when the visible first tab IS
   # the active one).
   @doc false
-  def restore_message(entry, true), do: %{op: "restore_tab", url: entry.url, profile: entry.profile}
+  def restore_message(entry, true) do
+    with_activity(%{op: "restore_tab", url: entry.url, profile: entry.profile}, entry[:last_active_at])
+  end
   def restore_message(entry, _), do: %{op: "chrome", chrome: "open_tab", url: entry.url, profile: entry.profile, append: true}
 
   defp rebuild(entries, active_idx, engine_tabs, deferred) do
     first_webview = engine_tabs |> Enum.map(& &1["id"]) |> Enum.min(fn -> 0 end)
-    {first, rest, remaining} = restore_plan(entries, active_idx)
+    {first, rest, remaining} = plan_restore(entries, active_idx)
 
-    if first, do: Browser.navigate(first, first_webview)
+    if first do
+      message = with_activity(%{op: "navigate", url: first.url, webview: first_webview}, first[:last_active_at])
+      Bridge.cast_msg(message)
+    end
 
-    for %{url: url, profile: profile} <- rest do
-      Bridge.cast_msg(restore_message(%{url: url, profile: profile}, deferred))
+    for entry <- rest do
+      Bridge.cast_msg(restore_message(entry, deferred))
     end
 
     case remaining do
@@ -236,20 +269,29 @@ defmodule BowserBrain.Session do
   Public for tests.
   """
   def restore_plan(entries, active_idx) do
+    {first, rest, remaining} = plan_restore(entries, active_idx)
+    {first && first.url, rest, remaining}
+  end
+
+  defp plan_restore(entries, active_idx) do
     entries = Enum.map(entries, &normalize_entry/1)
-    active = Enum.at(entries, min(max(active_idx, 0), max(length(entries) - 1, 0)))
+    active = min(max(active_idx, 0), max(length(entries) - 1, 0))
 
     case Enum.find_index(entries, &(&1.profile == "default")) do
       nil ->
         # No default tab: the blank first webview stays; the active one is
         # the nth open_tab (1-based).
-        {nil, entries, (Enum.find_index(entries, &(&1 == active)) || 0) + 1}
+        {nil, entries, active + 1}
 
       i ->
         first = Enum.at(entries, i)
         rest = List.delete_at(entries, i)
-        remaining = if active == first, do: 0, else: (Enum.find_index(rest, &(&1 == active)) || 0) + 1
-        {first.url, rest, remaining}
+        remaining = cond do
+          active == i -> 0
+          active < i -> active + 1
+          true -> active
+        end
+        {first, rest, remaining}
     end
   end
 
@@ -269,8 +311,15 @@ defmodule BowserBrain.Session do
     Enum.reverse(missing)
   end
 
-  defp normalize_entry(%{url: u, profile: p}), do: %{url: u, profile: p || "default"}
-  defp normalize_entry(%{"url" => u} = e), do: %{url: u, profile: e["profile"] || "default"}
+  defp normalize_entry(%{url: u, profile: p} = e), do: with_activity(%{url: u, profile: p || "default"}, e[:last_active_at])
+  defp normalize_entry(%{"url" => u} = e), do: with_activity(%{url: u, profile: e["profile"] || "default"}, e["last_active_at"])
+
+  defp with_activity(entry, seconds) when is_integer(seconds) and seconds > 0, do: Map.put(entry, :last_active_at, seconds)
+  defp with_activity(entry, _), do: entry
+
+  defp note_activity(state, id, seconds) when is_integer(seconds) and seconds > 0,
+    do: Map.update(state, :activity, %{id => seconds}, &Map.put(&1, id, seconds))
+  defp note_activity(state, _, _), do: state
 
   defp note_order(state, %{"order" => order}) when is_list(order),
     do: Map.put(state, :order, Enum.uniq(order))
@@ -284,7 +333,9 @@ defmodule BowserBrain.Session do
   # Remembered tabs as %{url, profile} entries, in native tab order.
   defp entries(state) do
     profiles = Map.get(state, :profiles, %{})
-    for {id, url} <- real_tabs(state.tabs, Map.get(state, :order, [])), do: %{url: url, profile: Map.get(profiles, id, "default")}
+    activity = Map.get(state, :activity, %{})
+    for {id, url} <- real_tabs(state.tabs, Map.get(state, :order, [])),
+      do: with_activity(%{url: url, profile: Map.get(profiles, id, "default")}, activity[id])
   end
 
   defp ordered_urls(tabs, order) do
@@ -327,7 +378,7 @@ defmodule BowserBrain.Session do
          {:ok, decoded} <- JSON.decode(raw) do
       case decoded do
         %{"tabs" => tabs, "active" => active} = stored when is_list(tabs) ->
-          tabs = for %{"url" => u} = t <- tabs, real_url?(u), do: %{url: u, profile: t["profile"] || "default"}
+          tabs = for %{"url" => u} = t <- tabs, real_url?(u), do: normalize_entry(t)
           Map.put(disk(tabs, active), :engine_session_id, stored["engine_session_id"])
 
         _ ->
@@ -344,19 +395,27 @@ defmodule BowserBrain.Session do
     %{tabs: tabs, urls: Enum.map(tabs, & &1.url), active: active}
   end
 
-  defp persist(state) do
-    tabs = entries(state) ++ Map.get(state, :pending_restore, [])
+  defp persist(state, allow_empty \\ false) do
+    state = Map.delete(state, :activity_dirty)
+    opened = entries(state)
+    pending = Map.get(state, :pending_restore, [])
+    tabs = opened ++ pending
     urls = Enum.map(tabs, & &1.url)
 
-    if urls != [] do
+    if urls != [] or allow_empty do
+      # The selected tab can still be among the deferred restore commands.
+      active = case state.restore do
+        %{remaining: n} when n > 0 and n <= length(pending) -> length(opened) + n - 1
+        _ -> active_index(state.tabs, state.active, Map.get(state, :order, []))
+      end
       path = disk_path()
       temporary = path <> ".tmp"
-      File.write!(temporary, JSON.encode!(%{tabs: tabs, active: active_index(state.tabs, state.active, Map.get(state, :order, [])),
+      File.write!(temporary, JSON.encode!(%{tabs: tabs, active: active,
                                           engine_session_id: Map.get(state, :engine_session_id)}))
       File.rename!(temporary, path)
     end
 
-    state
+    if allow_empty and urls == [], do: %{state | disk: disk([], 0)}, else: state
   end
 
 end

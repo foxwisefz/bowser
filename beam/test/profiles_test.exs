@@ -25,6 +25,27 @@ defmodule BowserBrain.ProfilesTest do
     assert %{"id" => "default", "name" => "Personal", "uuid" => nil, "tint" => "#ab0500"} = Profiles.get("default")
   end
 
+  test "inactive tab settings round trip per profile and older forms preserve the chosen interval" do
+    form = %{"name" => "Work", "character" => "bowser", "tint" => "blue"}
+    assert {:ok, %{"tab_archive_hours" => 12}} = Profiles.create_from_form(Map.put(form, "tab_archive_hours", 12))
+    assert {:ok, %{"tab_archive_hours" => 24}} = Profiles.save_from_form("work", Map.put(form, "tab_archive_hours", 24))
+    assert {:ok, %{"tab_archive_hours" => 24}} = Profiles.save_from_form("work", form)
+    assert {:error, _} = Profiles.save_from_form("work", Map.merge(form, %{"name" => "Other", "tab_archive_hours" => 1}))
+    assert %{"name" => "Work", "tab_archive_hours" => 24} = Profiles.get("work")
+    assert %{"tab_archive_hours" => 0} = Profiles.get("default")
+    assert {:ok, %{"tab_archive_hours" => 0}} = Profiles.save_from_form("work", Map.put(form, "tab_archive_hours", 0))
+    assert {:error, _} = Profiles.create_from_form(Map.merge(form, %{"name" => "Other", "tab_archive_hours" => 1}))
+    assert length(Profiles.list()) == 2
+  end
+
+  test "old and unrecognized profile settings leave automatic archiving off" do
+    File.write!(Profiles.path(), JSON.encode!([
+      %{"id" => "default", "name" => "Default"},
+      %{"id" => "work", "name" => "Work", "tab_archive_hours" => "invalid"}
+    ]))
+    assert Enum.map(Profiles.list(), & &1["tab_archive_hours"]) == [0, 0]
+  end
+
   test "create slugs the id, normalizes the tint, mints a uuid; duplicates refused" do
     {:ok, p} = Profiles.create("Side Hustle!", tint: "#ABC", icon: "💼")
     assert %{"id" => "side-hustle", "name" => "Side Hustle!", "tint" => "#aabbcc", "icon" => "💼"} = p

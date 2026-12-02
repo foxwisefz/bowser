@@ -29,7 +29,9 @@ private final class PageRelay: NSObject, WKScriptMessageHandler {
             let id = engine.webviewId
             switch name {
             case "bowserEdited":
-                engine.noteUserEdit()
+                // Embedded editors can change their own state on a key or pointer
+                // event without exposing a form value to the main document.
+                engine.noteUserEdit(changedDocument: body as? String != "gesture" || !message.frameInfo.isMainFrame)
             case "bowserScriptsReady":
                 guard message.frameInfo.isMainFrame,
                       let expected = body as? String, let url = message.frameInfo.request.url,
@@ -102,6 +104,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private(set) var webView: WKWebView
     private let userContentController: WKUserContentController
     let usesPersistentDataStore: Bool
+    private let dataStoreIdentifier: UUID?
     private let historyController: HistoryController
     private(set) var historyNavigationCommitted = false
     static let historyURL = "bowser://history"
@@ -251,6 +254,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         Self.callPrivateSetter(configuration.preferences, "_setAllowsPictureInPictureMediaPlayback:", bool: true)
         userContentController = configuration.userContentController
         usesPersistentDataStore = configuration.websiteDataStore.isPersistent
+        dataStoreIdentifier = configuration.websiteDataStore.identifier
         webView = WKWebView(frame: .zero, configuration: configuration)
 
         super.init(frame: frameRect)
@@ -339,6 +343,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private var sleepingTitle: String?
     private(set) var lastVisibleAt = Date()
     private(set) var hasUnsavedInteraction = false
+    private var hasDocumentEdit = false
+    private var wasMounted = false
+    var warmingInBackground = false
     private var hasSubmittedForm = false
     var isSleeping: Bool { sleepingInteractionState != nil }
     var currentTitle: String { isHistoryPage ? "History" : sleepingTitle ?? webView.title ?? "" }
@@ -393,9 +400,30 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window != nil {
+            if !warmingInBackground { lastVisibleAt = Date() }
+            wasMounted = true
+            _ = resumePageIfNeeded()
+        } else {
+            if wasMounted && !warmingInBackground {
+                lastVisibleAt = Date()
+                BrainBridge.shared.send(["op": "event", "event": "tab_inactive", "webview": webviewId,
+                                         "last_active_at": Int(lastVisibleAt.timeIntervalSince1970)])
+            }
+            wasMounted = false
+            warmingInBackground = false
+            dismissTabPreview()
+        }
+    }
+
+    func markSelected() {
+        warmingInBackground = false
         lastVisibleAt = Date()
-        if window != nil { _ = resumePageIfNeeded() }
-        else { dismissTabPreview() }
+    }
+
+    func restoreLastActiveAt(_ seconds: Double) {
+        guard seconds.isFinite, seconds > 0 else { return }
+        lastVisibleAt = min(Date(), Date(timeIntervalSince1970: seconds))
     }
 
     @discardableResult func resumePageIfNeeded() -> Bool {
@@ -501,19 +529,36 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         BrowserWindowController.host(of: webviewId)?.engineDidPaint(self)
     }
 
-    func noteUserEdit() { hasUnsavedInteraction = true }
+    func noteUserEdit(changedDocument: Bool = true) {
+        hasUnsavedInteraction = true
+        if changedDocument { hasDocumentEdit = true }
+    }
 
-    private var canSleep: Bool {
+    private var canReleaseInBackground: Bool {
         guard !isHistoryPage, SiteAppConfiguration.current == nil, window == nil,
-              !isSleeping, pendingRestoreURL == nil, !hasUnsavedInteraction, !hasSubmittedForm,
+              !hasSubmittedForm,
               !webView.isLoading, webView.cameraCaptureState == .none,
               webView.microphoneCaptureState == .none,
-              let url = webView.url, TabMemory.allowsURL(url),
               !NativeDownloads.shared.snapshot.contains(where: { $0["tab"] as? UInt64 == webviewId }),
               !Self.live.values.contains(where: {
                   $0 !== self && $0.userContentController === userContentController
               }) else { return false }
         return true
+    }
+
+    private var canSleep: Bool {
+        guard !isSleeping, pendingRestoreURL == nil, !hasUnsavedInteraction,
+              let url = webView.url, TabMemory.allowsURL(url) else { return false }
+        return canReleaseInBackground
+    }
+
+    func archiveURL(for profile: Profile) -> URL? {
+        let expectedStore = profile.id == "default" ? nil : Profile.storeUUID(id: profile.id, uuid: profile.uuid)
+        guard profile.id == profileId, usesPersistentDataStore, dataStoreIdentifier == expectedStore,
+              !hasDocumentEdit, canReleaseInBackground,
+              let raw = currentURLString, let url = URL(string: raw),
+              TabArchiveStore.canReopen(url) else { return nil }
+        return url
     }
 
     /// Release only pages whose current native and document state is safe to reload.
@@ -740,7 +785,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
-    func tearDown() {
+    func tearDown(archived: Bool = false) {
         let controller = userContentController
         for world in [WKContentWorld.page, ModScript.isolatedWorld] {
             controller.removeScriptMessageHandler(forName: "bowserScriptFault", contentWorld: world)
@@ -754,9 +799,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         EngineView.live.removeValue(forKey: webviewId)
         historyController.forget(self)
         historyPage?.removeFromSuperview(); historyPage = nil
-        BrainBridge.shared.send([
-            "op": "event", "event": "webview_closed", "webview": webviewId,
-        ])
+        var closed: [String: Any] = ["op": "event", "event": "webview_closed", "webview": webviewId]
+        if archived { closed["archived"] = true }
+        BrainBridge.shared.send(closed)
         urlObservation = nil
         appearanceObservation = nil
         titleObservation = nil
@@ -1073,6 +1118,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         hasRenderedContent = false
         showLoadingCover()
         hasUnsavedInteraction = false
+        hasDocumentEdit = false
         SiteAppBadge.shared.clear(id: webviewId)
         didWarmMediaRecovery = false
         // Recheck after redirects; never show the previous origin's icon.

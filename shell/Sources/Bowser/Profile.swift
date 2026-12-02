@@ -1,4 +1,5 @@
 import AppKit
+import BowserSurfaceKit
 import CryptoKit
 import WebKit
 
@@ -14,6 +15,13 @@ struct Profile: Codable, Equatable {
     var icon: String?
     var uuid: String?
     var character: String? = nil
+    var tabArchivePolicy: TabArchivePolicy? = nil
+    var tabArchiveInterval: TimeInterval? { tabArchivePolicy?.interval }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, tint, icon, uuid, character
+        case tabArchivePolicy = "tab_archive_hours"
+    }
 
     static let defaultProfile = Profile(id: "default", name: "Default", tint: nil, icon: nil, uuid: nil, character: "bowser")
 

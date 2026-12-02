@@ -277,7 +277,9 @@ defmodule BowserBrain.ModSmith do
     end
     Events: "url_changed"(url,webview) "title_changed"(title) "load_status"(status 0|2)
     "chrome_click"(id) "omnibar_command"(text) "store_changed"(mod,key) "page"(payload via window.bowser.emit in
-    injected JS) "tab_opened"(webview,opener,profile,order — native tab IDs in display order) "tabs_reordered"(order — native tab IDs in display order) "tab_activated"(webview) "hello" "mod_reloaded".
+    injected JS) "tab_opened"(webview,opener,profile,order — native tab IDs in display order) "tabs_reordered"(order — native tab IDs in display order) "tab_activated"(webview) "webview_closed"(webview) "hello" "mod_reloaded".
+    tab_opened, tab_activated and entries in hello.tabs can include last_active_at in Unix seconds.
+    webview_closed includes archived: true when the profile's inactivity policy archived the tab.
     HOT RELOAD: init_mod is NOT called again. Define state_version/0 (default 0).
     When changing the state shape, increment it and implement migrate_state(old_version, state)
     returning {:ok, migrated_state} or {:error, reason}. Implement validate_state(state)

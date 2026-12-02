@@ -192,8 +192,9 @@ final class BrainBridge {
             if let favicon = EngineView.live[id]?.faviconPath {
                 tab["favicon"] = favicon
             }
-            if let profile = EngineView.live[id]?.profileId {
-                tab["profile"] = profile
+            if let view = EngineView.live[id] {
+                tab["profile"] = view.profileId
+                tab["last_active_at"] = Int(view.lastVisibleAt.timeIntervalSince1970)
             }
             return tab
         }
@@ -248,8 +249,9 @@ final class BrainBridge {
             BackendLifecycle.shared.quitAcknowledged = true
 
         case "navigate":
-            guard let url = message["url"] as? String else { return }
-            resolve(requested)?.load(urlString: url)
+            guard let url = message["url"] as? String, let view = resolve(requested) else { return }
+            if let seconds = message["last_active_at"] as? Int { view.restoreLastActiveAt(Double(seconds)) }
+            view.load(urlString: url)
 
         case "reload":
             resolve(requested)?.reloadPage()
@@ -480,11 +482,11 @@ final class BrainBridge {
 
         case "restore_tab":
             // Session-only operation; normal mod/link opens still load immediately.
-            if let url = message["url"] as? String {
-                let view = (NSApp.delegate as? AppDelegate)?.openTab(
-                    activate: false, profile: message["profile"] as? String, append: true)
-                view?.restore(urlString: url)
-            }
+            guard let url = message["url"] as? String,
+                  let view = (NSApp.delegate as? AppDelegate)?.openTab(
+                      activate: false, profile: message["profile"] as? String, append: true) else { return }
+            if let seconds = message["last_active_at"] as? Int { view.restoreLastActiveAt(Double(seconds)) }
+            view.restore(urlString: url)
 
         case "surface":
             SurfaceManager.shared.handle(message)

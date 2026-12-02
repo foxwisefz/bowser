@@ -37,6 +37,7 @@ import Foundation
     private(set) var applying = false
     var emit: ([String: Any]) -> Void = { BrainBridge.shared.send($0) }
     private var pending: [(String, [String: Any])] = []
+    var hasPendingIntents: Bool { !pending.isEmpty }
     var shouldCoordinate: Bool { enabled && !applying && SiteAppConfiguration.current == nil }
     @discardableResult func request(_ intent: [String: Any]) -> Bool {
         guard shouldCoordinate, pending.count < 256 else { return false }

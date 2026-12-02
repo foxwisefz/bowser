@@ -264,6 +264,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         // before the first tab_activated for this webview.
         var opened: [String: Any] = [
             "op": "event", "event": "tab_opened", "webview": view.webviewId,
+            "last_active_at": Int(view.lastVisibleAt.timeIntervalSince1970),
         ]
         if let opener { opened["opener"] = opener } else { opened["opener"] = NSNull() }
         opened["profile"] = profile.id
@@ -298,6 +299,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if BrainBridge.shared.resources.shouldCoordinate, activeTab != nil {
             _ = BrainBridge.shared.resources.request(["action":"activate", "tab":view.webviewId, "focus_page":focusPage]); return
         }
+        view.markSelected()
         if activeTab !== view { pageFindBar?.dismiss() }
         if let previous = activeTab, previous !== view {
             if pendingTabLesson == view.webviewId, let window {
@@ -351,6 +353,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         mark("responder_ms")
         BrainBridge.shared.send([
             "op": "event", "event": "tab_activated", "webview": view.webviewId,
+            "last_active_at": Int(view.lastVisibleAt.timeIntervalSince1970),
         ])
         mark("notify_ms")
     }
@@ -449,6 +452,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         guard let view = tabs.first(where: { $0.webviewId == id }),
               view !== activeTab, view.superview == nil
         else { return }
+        view.warmingInBackground = true
         view.frame = container.pageArea.bounds
         if let active = activeTab, active.superview === container.pageArea {
             container.pageArea.addSubview(view, positioned: .below, relativeTo: active)
@@ -547,6 +551,36 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             if let preferred { intent["selecting"] = preferred }
             _ = BrainBridge.shared.resources.request(intent); return
         }
+        removeTab(view, selecting: preferred)
+    }
+
+    /// A background archive has no successor selection. Recheck host and document
+    /// ownership after the WebKit probe, then save and remove in one main-actor turn.
+    @discardableResult
+    func archiveTabIfInactive(_ view: EngineView, now: Date, save: (URL, String, Profile) throws -> Void) async throws -> Bool {
+        func eligibleURL() -> URL? {
+            guard let interval = profile.tabArchiveInterval,
+                  now.timeIntervalSince(view.lastVisibleAt) >= interval,
+                  activeTab != nil, activeTab !== view, tabs.contains(where: { $0 === view }),
+                  websiteLayout?.ids.contains(view.webviewId) != true,
+                  (NSApp.delegate as? AppDelegate)?.isTerminating != true,
+                  !BrainBridge.shared.resources.enabled || BrainBridge.shared.isConnected,
+                  !BrainBridge.shared.resources.hasPendingIntents else { return nil }
+            return view.archiveURL(for: profile)
+        }
+        guard let url = eligibleURL() else { return false }
+        let page = view.webView
+        let lastUse = view.lastVisibleAt
+        if view.pendingRestoreURL == nil {
+            guard await TabMemory.pageIsSafe(page, forArchive: true),
+                  page === view.webView, view.lastVisibleAt == lastUse, eligibleURL() == url else { return false }
+        }
+        try save(url, view.currentTitle, profile)
+        removeTab(view, selecting: nil, archived: true)
+        return true
+    }
+
+    private func removeTab(_ view: EngineView, selecting preferred: UInt64?, archived: Bool = false) {
         guard let index = tabs.firstIndex(where: { $0 === view }) else { return }
         let wasActive = activeTab === view
         let recent = lastFocusedTab
@@ -556,7 +590,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         tabs.remove(at: index)
         focusedTabIDs.removeAll { $0 == view.webviewId }
         view.removeFromSuperview()
-        view.tearDown()
+        view.tearDown(archived: archived)
 
         guard !tabs.isEmpty else {
             window?.close()
@@ -873,9 +907,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         // Same reveal as a tab switch: the dock slides out for a beat so the
         // switch to this window/profile shows its tabs.
         SurfaceManager.shared.pulseEdges()
-        guard let id = activeTab?.webviewId else { return }
+        guard let view = activeTab else { return }
+        view.markSelected()
         BrainBridge.shared.send([
-            "op": "event", "event": "tab_activated", "webview": id,
+            "op": "event", "event": "tab_activated", "webview": view.webviewId,
+            "last_active_at": Int(view.lastVisibleAt.timeIntervalSince1970),
         ])
     }
 

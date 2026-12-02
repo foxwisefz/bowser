@@ -33,6 +33,18 @@ final class ProfileTests: XCTestCase {
         XCTAssertEqual(Profile.defaultProfile.avatar, .bowser)
     }
 
+    func testArchiveIntervalDefaultsToNeverAndDecodesIndependentlyForEveryProfile() throws {
+        let json = """
+        [{"id":"default","name":"Default"}, {"id":"work","name":"Work","tab_archive_hours":12},
+         {"id":"home","name":"Home","tab_archive_hours":24}, {"id":"other","name":"Other","tab_archive_hours":36},
+         {"id":"old","name":"Old","tab_archive_hours":"invalid"}]
+        """
+        let profiles = try JSONDecoder().decode([Profile].self, from: Data(json.utf8))
+        XCTAssertEqual(profiles.map(\.tabArchiveInterval), [nil, 43_200, 86_400, nil, nil])
+        let stored = try JSONSerialization.jsonObject(with: JSONEncoder().encode(profiles[1])) as? [String: Any]
+        XCTAssertEqual(stored?["tab_archive_hours"] as? Int, 12)
+    }
+
     func testCharacterPersistenceAndLegacyProfileCompatibility() throws {
         let old = Data(#"{"id":"work","name":"Work","icon":"🧪","uuid":null,"tint":null}"#.utf8)
         let legacy = try JSONDecoder().decode(Profile.self, from: old)

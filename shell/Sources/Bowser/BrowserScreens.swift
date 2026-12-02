@@ -1795,9 +1795,6 @@ struct ProfilesScreen: View {
             Divider()
             ProfileSettingsFields(draft: Binding(get: { model.draft }, set: { model.draft = $0 }))
                 .disabled(model.isBusy)
-            Text("The character and color identify this profile’s windows. You can change them anytime.")
-                .font(.system(size: 11)).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if let error = model.error {
                 Text(error).font(.system(size: 12)).foregroundStyle(.red)
@@ -1890,6 +1887,20 @@ struct ProfileSettingsFields: View {
                     .labelsHidden().fixedSize().help("Custom color")
                 }
             }
+            VStack(alignment: .leading, spacing: 5) {
+                Picker("Archive inactive tabs", selection: $draft.tabArchivePolicy) {
+                    ForEach(TabArchivePolicy.allCases, id: \.self) { policy in
+                        Text(policy.title).tag(policy)
+                    }
+                }
+                .pickerStyle(.menu)
+                .fixedSize()
+                Text("Reopen tabs from this profile in Go → Archived Tabs.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .gridCellUnsizedAxes(.horizontal)
         }
         .font(.system(size: 13))
     }

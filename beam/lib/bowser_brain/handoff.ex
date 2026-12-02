@@ -165,6 +165,7 @@ defmodule BowserBrain.Handoff do
     # Only the committed generation can request a replay of pending intents.
     send(BowserBrain.ResourceController, :ready)
     send(BowserBrain.TabDeck, :decay_tick)
+    send(BowserBrain.Session, :flush_tab_activity)
     {%{ok: true}, []}
   end
   defp command(%{"op" => "resume"}, suspended) do

@@ -24,10 +24,10 @@
 - `console` — `{"level", "message", "webview"}` — every page console.log, live
 - `chrome_click` — `{"id"}` — a mod toolbar button was clicked
 - `omnibar_command` — `{"text"}` — omnibar input after the `:`
-- `tab_opened` — `{"webview", "opener"}` — a new webview exists (maybe unmounted)
-- `tab_activated` — `{"webview"}` — that webview is now what the user sees
-- `webview_closed` — `{"webview"}` — it's gone
-- `hello` — engine (re)connected; `{"v", "webviews"}`; re-assert chrome/styles here
+- `tab_opened` — a new webview exists. The native shell sends `webview`, `profile`, the tab IDs in display `order`, and `opener` when available.
+- `tab_activated` — `webview` is now selected. Both tab events can include `last_active_at`, the tab’s last visible time in Unix seconds.
+- `webview_closed` — `webview` is gone. The optional `archived` flag is true when the profile’s inactivity policy archived the tab.
+- `hello` — the engine connected with protocol version `v` and live `webviews`. Re-assert chrome and styles here. Entries in the native `tabs` snapshot can include `last_active_at`.
 
 ## Semantics worth knowing
 

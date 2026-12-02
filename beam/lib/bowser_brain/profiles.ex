@@ -15,7 +15,9 @@ defmodule BowserBrain.Profiles do
   require Logger
   alias BowserBrain.{Bridge, Chrome, Surface}
 
-  @default %{"id" => "default", "name" => "Default", "tint" => nil, "icon" => nil, "uuid" => nil, "character" => "bowser"}
+  @default %{"id" => "default", "name" => "Default", "tint" => nil, "icon" => nil, "uuid" => nil, "character" => "bowser", "tab_archive_hours" => 0}
+  @archive_hours [0, 12, 24]
+  @archive_error "Choose Never, 12 hours, or 24 hours for inactive tabs."
   @characters ~w(mario luigi peach yoshi toad bowser wario waluigi daisy donkey-kong diddy-kong rosalina captain-toad toadette birdo bowser-jr kamek shy-guy)
   @named %{
     "red" => "#e5484d", "orange" => "#f76b15", "yellow" => "#f5d90a", "green" => "#30a46c",
@@ -47,14 +49,16 @@ defmodule BowserBrain.Profiles do
     Enum.find(list(), &(String.downcase(&1["name"]) == n or &1["id"] == n))
   end
 
-  @doc "Create a profile: `{:ok, profile}` or `{:error, why}`. opts: tint:, icon:, character:."
+  @doc "Create a profile: `{:ok, profile}` or `{:error, why}`. opts: tint:, icon:, character:, tab_archive_hours:."
   def create(name, opts \\ []) do
     name = String.trim(name || "")
+    archive_hours = Keyword.get(opts, :tab_archive_hours, 0)
 
     cond do
       name == "" -> {:error, "a profile needs a name"}
       by_name(name) -> {:error, "profile “#{name}” already exists"}
       opts[:character] != nil and opts[:character] not in @characters -> {:error, "choose a character from the roster"}
+      archive_hours not in @archive_hours -> {:error, @archive_error}
       true ->
         profile = %{
           "id" => unique_id(slug(name), list()),
@@ -62,6 +66,7 @@ defmodule BowserBrain.Profiles do
           "tint" => normalize_tint(opts[:tint]),
           "icon" => present(opts[:icon]),
           "character" => opts[:character],
+          "tab_archive_hours" => archive_hours,
           "uuid" => uuid4()
         }
 
@@ -69,6 +74,9 @@ defmodule BowserBrain.Profiles do
         {:ok, profile}
     end
   end
+
+  def update(_id, %{"tab_archive_hours" => hours}) when hours not in @archive_hours,
+    do: {:error, @archive_error}
 
   def update(id, attrs) when is_map(attrs) do
     case get(id) do
@@ -80,6 +88,7 @@ defmodule BowserBrain.Profiles do
             {"icon", v}, acc -> Map.put(acc, "icon", present(v))
             {"character", v}, acc when v in @characters -> acc |> Map.put("character", v) |> Map.put("icon", nil)
             {"name", v}, acc when is_binary(v) and v != "" -> Map.put(acc, "name", String.trim(v))
+            {"tab_archive_hours", hours}, acc -> Map.put(acc, "tab_archive_hours", hours)
             _, acc -> acc
           end)
 
@@ -302,10 +311,10 @@ defmodule BowserBrain.Profiles do
   def handle_info(_other, state), do: {:noreply, state}
 
   @doc "Structured creation keeps names literal and validates the bundled character id."
-  def create_from_form(%{"name" => name, "character" => character, "tint" => tint})
+  def create_from_form(%{"name" => name, "character" => character, "tint" => tint} = values)
       when is_binary(name) and is_binary(character) and is_binary(tint) do
     if normalize_tint(tint) do
-      create(name, character: character, tint: tint)
+      create(name, character: character, tint: tint, tab_archive_hours: Map.get(values, "tab_archive_hours", 0))
     else
       {:error, "choose a window color"}
     end
@@ -314,7 +323,7 @@ defmodule BowserBrain.Profiles do
   def create_from_form(_), do: {:error, "enter a name and choose a character"}
 
   @doc "Validate every field before persisting an edit; failed saves change nothing."
-  def save_from_form(id, %{"name" => name, "character" => character, "tint" => tint})
+  def save_from_form(id, %{"name" => name, "character" => character, "tint" => tint} = values)
       when is_binary(id) and is_binary(name) do
     name = String.trim(name)
     existing = by_name(name)
@@ -325,7 +334,7 @@ defmodule BowserBrain.Profiles do
       existing != nil and existing["id"] != id -> {:error, "A profile named “#{name}” already exists."}
       character != nil and character not in @characters -> {:error, "Choose a character from the roster."}
       tint != nil and (not is_binary(tint) or normalize_tint(tint) == nil) -> {:error, "Choose a valid window color."}
-      true -> update(id, %{"name" => name, "character" => character, "tint" => tint})
+      true -> update(id, values |> Map.take(["character", "tint", "tab_archive_hours"]) |> Map.put("name", name))
     end
   end
 
@@ -389,7 +398,11 @@ defmodule BowserBrain.Profiles do
     profiles =
       list
       |> Enum.filter(&(is_map(&1) and is_binary(&1["id"]) and is_binary(&1["name"])))
-      |> Enum.map(&Map.merge(%{"tint" => nil, "icon" => nil, "uuid" => nil}, &1))
+      |> Enum.map(fn profile ->
+        hours = profile["tab_archive_hours"]
+        Map.merge(%{"tint" => nil, "icon" => nil, "uuid" => nil}, profile)
+        |> Map.put("tab_archive_hours", if(hours in @archive_hours, do: hours, else: 0))
+      end)
 
     default = Enum.find(profiles, @default, &(&1["id"] == "default"))
     [default | Enum.reject(profiles, &(&1["id"] == "default"))]
@@ -415,8 +428,7 @@ defmodule BowserBrain.Profiles do
   end
 
   defp save(profiles) do
-    File.mkdir_p!(Path.dirname(path()))
-    File.write!(path(), JSON.encode!(profiles))
+    BowserBrain.PrivateFiles.write!(path(), JSON.encode!(profiles))
     Bridge.cast_msg(%{op: "profiles", profiles: profiles})
     Registry.dispatch(BowserBrain.Events, :browser_event, fn entries ->
       for {pid, _} <- entries, do: send(pid, {:browser_event, %{"event" => "profiles_changed"}})

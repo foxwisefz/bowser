@@ -25,6 +25,22 @@ import WebKit
         guard !sweeping else { return }
         sweeping = true
         defer { sweeping = false }
+        if !underPressure && BrainBridge.shared.isConnected {
+            let now = Date()
+            for host in BrowserWindowController.all where host.profile.tabArchiveInterval != nil {
+                for view in host.tabs {
+                    do {
+                        if try await host.archiveTabIfInactive(view, now: now, save: TabArchiveStore.shared.archive) {
+                            await Task.yield()
+                        }
+                    }
+                    catch {
+                        NSLog("Bowser: could not save archived tab (%@)", error.localizedDescription)
+                        break
+                    }
+                }
+            }
+        }
         let views = EngineView.live.values.filter { !$0.isSleeping && $0.pendingRestoreURL == nil && $0.currentURLString != nil }
         let budget = underPressure ? 4 : 8
         guard views.count > budget else { return }
@@ -49,22 +65,27 @@ import WebKit
     static let editTrackingScript = """
     (() => {
       const events = ['input', 'change', 'pointerdown', 'keydown'];
-      const markEdited = () => window.webkit.messageHandlers.bowserEdited.postMessage(true);
-      function firstInteraction(event) {
+      let signal;
+      function interacted(event) {
         if (!event.isTrusted) return;
-        markEdited();
-        for (const name of events) removeEventListener(name, firstInteraction, true);
-        // WebKit can restore this document with its existing listeners. The
-        // native tab resets its protection on commit, so restore it as well.
-        addEventListener('pageshow', event => {
-          if (event.isTrusted && event.persisted) markEdited();
-        });
+        // A drawing app can update its canvas without dispatching an input event.
+        // composedPath includes the actual surface when a shadow host retargets the event.
+        const edit = event.type === 'input' || event.type === 'change' ||
+          event.target instanceof HTMLCanvasElement ||
+          (event.target?.shadowRoot && event.composedPath().some(node => node instanceof HTMLCanvasElement));
+        if (!edit && signal) return;
+        signal = edit ? 'edit' : 'gesture';
+        window.webkit.messageHandlers.bowserEdited.postMessage(signal);
+        if (edit) for (const name of events) removeEventListener(name, interacted, true);
       }
-      for (const name of events) addEventListener(name, firstInteraction, true);
+      for (const name of events) addEventListener(name, interacted, true);
+      addEventListener('pageshow', event => {
+        if (signal && event.isTrusted && event.persisted) window.webkit.messageHandlers.bowserEdited.postMessage(signal);
+      });
     })();
     """
 
-    static func pageIsSafe(_ view: WKWebView) async -> Bool {
+    static func pageIsSafe(_ view: WKWebView, forArchive: Bool = false) async -> Bool {
         await withCheckedContinuation { continuation in
             let result = SafetyResult(continuation)
             result.timeout = Task { @MainActor in
@@ -72,8 +93,8 @@ import WebKit
                 if !Task.isCancelled { result.finish(false) }
             }
             view.requestMediaPlaybackState { state in
-                guard state == .none, result.pending else { result.finish(false); return }
-                view.evaluateJavaScript(safetyProbe, in: nil, in: .defaultClient) { evaluation in
+                guard result.pending, state == .none || (forArchive && state == .paused) else { result.finish(false); return }
+                view.evaluateJavaScript(forArchive ? archiveSafetyProbe : safetyProbe, in: nil, in: .defaultClient) { evaluation in
                     if case .success(let value) = evaluation { result.finish(value as? Bool == true) }
                     else { result.finish(false) }
                 }
@@ -94,17 +115,33 @@ import WebKit
         }
     }
 
-    static let safetyProbe = """
+    private static let safetyProbe = documentProbe(protectedElements: "iframe,frame,audio,video,[contenteditable]:not([contenteditable=false])")
+    private static let archiveSafetyProbe = documentProbe(protectedElements: "[contenteditable]:not([contenteditable=false])")
+
+    private static func documentProbe(protectedElements: String) -> String { """
     (() => {
-      if (document.readyState !== 'complete') return false;
-      if (document.querySelector('iframe,frame,[contenteditable]:not([contenteditable="false"]),audio,video')) return false;
-      for (const e of document.querySelectorAll('input,textarea,select')) {
-        if (e.files && e.files.length) return false;
-        if ('defaultValue' in e && e.value !== e.defaultValue) return false;
-        if ('defaultChecked' in e && e.checked !== e.defaultChecked) return false;
-        if (e.options && [...e.options].some(o => o.selected !== o.defaultSelected)) return false;
+      const documents = [document];
+      let template;
+      while (documents.length) {
+        const doc = documents.pop();
+        if (doc.readyState !== 'complete' || doc.querySelector('\(protectedElements)')) return false;
+        for (const e of doc.querySelectorAll('input,textarea,select')) {
+          if (e.files && e.files.length) return false;
+          if ('defaultChecked' in e && e.checked !== e.defaultChecked) return false;
+          if (!e.options && e.value === e.defaultValue) continue;
+          // Reparse the markup in an inert template. Cloning an input also copies its live value.
+          // WebKit resolves implicit defaults such as a range's midpoint and a select's first option.
+          template ??= document.implementation.createHTMLDocument('').createElement('template');
+          template.innerHTML = e.outerHTML;
+          const pristine = template.content.firstElementChild;
+          if (e.value !== pristine.value) return false;
+          if (e.options && Array.from(e.options).some((o, i) => o.selected !== pristine.options[i].selected)) return false;
+        }
+        for (const frame of doc.querySelectorAll('iframe,frame')) {
+          if (frame.contentDocument) documents.push(frame.contentDocument);
+        }
       }
       return true;
     })()
-    """
+    """ }
 }

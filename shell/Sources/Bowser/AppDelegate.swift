@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var browserStarting = false
     private(set) var isTerminating = false
     private var pendingExternalURLs: [URL] = []
+    private let archivedTabsWindow = ArchivedTabsWindow()
     private lazy var externalProfilePicker = ExternalProfilePicker { [weak self] urls, profile in
         guard let self else { return }
         for url in urls {
@@ -426,6 +427,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// File → New Window In ▸ one item per profile; rebuilt when the brain
     /// pushes a changed list.
     func rebuildProfileMenu() {
+        archivedTabsWindow.profilesDidChange()
         guard let profileMenu else { return }
         let entries: [[String: Any]] = Profile.all.map { profile in
             ["id": profile.id, "label": profile.label,
@@ -546,6 +548,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         showHistory(in: currentController)
     }
 
+    @objc func openArchivedTabs(_ sender: Any?) {
+        guard !admissionRequired, SiteAppConfiguration.current == nil else { return }
+        let profile = currentController?.profile ?? archivedTabsWindow.profile ?? Profile.main
+        archivedTabsWindow.show(profile: profile) { [weak self] url, profile in
+            guard let self else { throw CocoaError(.userCancelled) }
+            try self.reopenArchivedTab(url, in: profile)
+        }
+    }
+
+    func reopenArchivedTab(_ url: URL, in profile: Profile) throws {
+        let key = TabArchiveStore.profileKey(profile)
+        guard let current = Profile.all.first(where: { $0.id == profile.id && TabArchiveStore.profileKey($0) == key })
+        else { throw CocoaError(.userCancelled) }
+        let tab: EngineView
+        if let host = BrowserWindowController.all.last(where: { $0.profile.id == profile.id && TabArchiveStore.profileKey($0.profile) == key }) {
+            tab = host.openTab()
+        } else {
+            tab = openWindow(profile: current).activeTab
+        }
+        tab.load(urlString: url.absoluteString)
+        revealTab(tab)
+    }
+
     func openHistory(forProfile profile: String) {
         let candidates = BrowserWindowController.all.filter { $0.profile.id == profile }
         let owner = candidates.last { $0.tabs.contains { $0.currentURLString == EngineView.historyURL } } ?? candidates.last
@@ -565,15 +590,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         } else {
             tab = openTab(url: EngineView.historyURL, profile: profile)
         }
-        revealHistoryDestination(tab)
+        revealTab(tab)
         tab.focusHistorySearch()
     }
 
     func reopenHistoryPage(_ url: String, profile: String) {
-        revealHistoryDestination(openTab(url: url, profile: profile))
+        revealTab(openTab(url: url, profile: profile))
     }
 
-    private func revealHistoryDestination(_ tab: EngineView) {
+    private func revealTab(_ tab: EngineView) {
         let window = BrowserWindowController.host(of: tab.webviewId)?.window
         window?.deminiaturize(nil)
         window?.makeKeyAndOrderFront(nil)

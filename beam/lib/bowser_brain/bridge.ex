@@ -139,6 +139,11 @@ defmodule BowserBrain.Bridge do
           if pid = Process.whereis(BowserBrain.ResourceController), do: send(pid, {:browser_event, event})
           state
 
+        {:ok, %{"op" => "event", "event" => "tab_inactive"} = event} ->
+          # Mount changes update session bookkeeping, including temporary WebKit mounts.
+          if pid = Process.whereis(BowserBrain.Session), do: send(pid, {:browser_event, event})
+          state
+
         {:ok, %{"op" => "event"} = event} ->
           {emit?, state} = accept_event(event, state)
           if emit?, do: broadcast(event)
