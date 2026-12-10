@@ -256,6 +256,27 @@ final class BrainBridge {
         case "reload":
             resolve(requested)?.reloadPage()
 
+        case "mod_notification":
+            guard let id = message["id"] as? Int else { return }
+            guard let title = message["title"] as? String, let body = message["body"] as? String,
+                  !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  title.utf8.count <= 256, body.utf8.count <= 4096 else {
+                reply(["op": "js_result", "id": id, "ok": false, "value": "invalid_notification"])
+                return
+            }
+            Task { @MainActor in
+                do {
+                    let allowed = try await SiteAppNotifications.shared.sendModNotification(title: title, body: body)
+                    if allowed {
+                        reply(["op": "js_result", "id": id, "ok": true, "value": true])
+                    } else {
+                        reply(["op": "js_result", "id": id, "ok": false, "value": "permission_denied"])
+                    }
+                } catch {
+                    reply(["op": "js_result", "id": id, "ok": false, "value": error.localizedDescription])
+                }
+            }
+
         case "website_layout":
             guard let id = message["id"] as? Int else { return }
             do {

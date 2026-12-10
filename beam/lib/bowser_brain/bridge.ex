@@ -220,6 +220,10 @@ defmodule BowserBrain.Bridge do
     request(%{op: "eval_js", webview: webview, code: code, world: world}, from, state)
   end
 
+  def handle_call({:notify, title, body}, from, state) do
+    request(%{op: "mod_notification", title: title, body: body}, from, state)
+  end
+
   def handle_call({:native_verify, op, args}, from, state) do
     request(Map.put(args, "op", op), from, state)
   end

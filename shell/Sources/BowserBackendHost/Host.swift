@@ -58,7 +58,7 @@ final class Host {
         init?(_ message: Message, from peer: Peer) {
             guard let id = message["id"] as? Int else { return nil }
             switch message["op"] as? String {
-            case "eval_js", "site_eval", "site_screenshot", "native_screenshot", "page_screenshot", "native_click", "website_layout":
+            case "mod_notification", "eval_js", "site_eval", "site_screenshot", "native_screenshot", "page_screenshot", "native_click", "website_layout":
                 reply = "js_result"
             case "get_cookies": reply = "cookies_result"
             case "site_app_info": reply = "site_app_info"

@@ -35,6 +35,31 @@ defmodule BowserBrain.BridgeFrameTest do
     assert {:noreply, ^state} = Bridge.handle_info({:tcp, sock, "invalid JSON"}, state)
   end
 
+  test "mod notifications preserve Unicode and report the shell permission decision", %{sock: sock, peer: peer} do
+    state = %{sock: sock, pending: %{}, next_id: 1}
+    {:noreply, state} = Bridge.handle_call({:notify, "Build ✓", "Ready"}, {self(), :result}, state)
+    {:ok, <<size::32>>} = :gen_tcp.recv(peer, 4, 1_000)
+    {:ok, bytes} = :gen_tcp.recv(peer, size, 1_000)
+    assert JSON.decode!(bytes) == %{"op" => "mod_notification", "title" => "Build ✓", "body" => "Ready", "id" => 1}
+    reply = JSON.encode!(%{op: "js_result", id: 1, ok: false, value: "permission_denied"})
+    assert {:noreply, %{pending: %{}}} = Bridge.handle_info({:tcp, sock, reply}, state)
+    assert_receive {:result, {:error, "permission_denied"}}
+
+    accepted = JSON.encode!(%{op: "js_result", id: 1, ok: true, value: true})
+    assert {:noreply, %{pending: pending}} = Bridge.handle_info({:tcp, sock, accepted}, state)
+    assert pending == %{}
+    assert_receive {:result, {:ok, true}}
+  end
+
+  test "notification API validates text and reports a disconnected shell" do
+    alias BowserBrain.Chrome
+    assert Chrome.notify(" ", "hello") == {:error, :invalid_notification}
+    assert Chrome.notify("title", <<255>>) == {:error, :invalid_notification}
+    assert Chrome.notify(String.duplicate("é", 129), "") == {:error, :invalid_notification}
+    assert Chrome.notify("title", String.duplicate("a", 4097)) == {:error, :invalid_notification}
+    assert Chrome.notify("title", "") == {:error, :not_connected}
+  end
+
   for kind <- [:tcp_closed, :tcp_error] do
     test "#{kind} completes outstanding RPCs and immediately rejects new requests", %{sock: sock} do
       calls = [

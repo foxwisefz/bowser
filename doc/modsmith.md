@@ -178,6 +178,12 @@ See `beam/example_mods/aol_skin.ex` for a blue and silver AOL-inspired skin.
 Copy it into the **desired profile's** `mods/` directory to apply it live;
 rename it to `.ex.off` or remove it to restore the previous appearance.
 
+## Mod notifications
+
+Mods can send a macOS alert with `BowserBrain.Chrome.notify("Build finished", "The checks passed.")`.
+The first call may wait for permission. It returns `:ok` when macOS accepts the
+request or `{:error, reason}`, including `{:error, "permission_denied"}`.
+
 ## Native edge toolbars and window borders
 
 `Chrome.put_toolbar(id, view, edge: :bottom, size: 32, style: %{...})`

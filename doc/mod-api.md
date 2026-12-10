@@ -11,6 +11,7 @@
 | One-off JS | `Page.eval(code)` | `evaluate_javascript`, result round-trips |
 | Persistent styles | `Page.set_styles([css])` | **engine-injected** user stylesheets — apply to every page load, survive navigation |
 | Persistent scripts | `Page.set_scripts([js])` | engine-injected user scripts (content-script equivalent) |
+| macOS notification | `Chrome.notify("Build finished", "The checks passed.")` | Returns `:ok` when macOS accepts the request, or `{:error, reason}`. First use can prompt for permission. |
 | Toolbar buttons | `Chrome.add_button(id, title, symbol: "book")` | shell inserts real NSToolbar items in every window |
 | Omnibar commands | type `:anything` in the omnibar | routed to mods, never to the web |
 | Open a tab | `Chrome.open_tab(url, activate: false)` | shell creates a detached webview in the current window |

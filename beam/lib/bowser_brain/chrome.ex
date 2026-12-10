@@ -59,6 +59,28 @@ defmodule BowserBrain.Chrome do
     })
   end
 
+  @doc """
+  Send a macOS notification through Bowser. Returns :ok when accepted or
+  {:error, reason}. First use can wait for the user's notification permission.
+  Title and body accept up to 256 and 4096 UTF-8 bytes respectively.
+  """
+  def notify(title, body)
+      when is_binary(title) and byte_size(title) in 1..256 and
+             is_binary(body) and byte_size(body) <= 4096 do
+    if String.valid?(title) and String.valid?(body) and String.trim(title) != "" do
+      case GenServer.call(Bridge, {:notify, title, body}, 120_000) do
+        {:ok, true} -> :ok
+        {:error, _} = error -> error
+      end
+    else
+      {:error, :invalid_notification}
+    end
+  catch
+    :exit, {:timeout, _} -> {:error, :timeout}
+  end
+
+  def notify(_, _), do: {:error, :invalid_notification}
+
   @doc "Remove a toolbar button by id."
   def remove_button(id) do
     Bridge.cast_msg(%{op: "chrome", chrome: "remove_button", id: id})

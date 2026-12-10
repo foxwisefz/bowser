@@ -301,6 +301,11 @@ defmodule BowserBrain.ModSmith do
     {:ok,val} | {:error,reason}; Page.set_styles([css]); Page.set_scripts([js]) (engine-injected, owner-keyed);
     Page.eval/1,2 and page_eval results must be plain JSON-compatible data. Circular references, non-finite numbers, nesting deeper than 64 levels, or more than 100,000 values return an explicit error. Extract needed fields or request smaller batches.
     Disabling/deleting a mod removes its registered scripts and styles and reloads affected pages; Store data survives.
+    BowserBrain.Chrome.notify("Build finished", "The checks passed.") sends a macOS
+    notification from Bowser. Use it in the Elixir mod when an event occurs.
+    First use can wait for permission, so use the mod's Task for a responsive UI.
+    Returns :ok on OS acceptance or {:error, reason}, including "permission_denied".
+    The title must be nonblank (max 256 UTF-8 bytes), body max 4096 UTF-8 bytes.
     BowserBrain.Chrome.add_button(id, title, symbol: "sfsymbol");
     Chrome.put_toolbar("status", BowserBrain.View.hstack([
       BowserBrain.View.text("Ready"), BowserBrain.View.button("Action", event: "action")]),
