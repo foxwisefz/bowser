@@ -100,6 +100,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = Self.browserController(eventWindow: event.window, keyWindow: NSApp.keyWindow,
                                                 mainWindow: NSApp.mainWindow)
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.keyCode == 53, flags.isEmpty, controller?.pageFindBar?.isHidden == false {
+            controller?.pageFindBar?.dismiss()
+            return nil
+        }
         // ⌘` / ⌘⇧` by PHYSICAL key (kVK_ANSI_Grave): the typed character
         // for that key varies by layout, and a miss here beeps.
         if event.keyCode == 50 || event.keyCode == 10, flags == .command || flags == [.command, .shift] {
@@ -118,6 +122,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case "]":
                 controller?.activateAdjacentTab(offset: 1)
                 return nil
+            case "g":
+                controller?.findNext(backwards: true)
+                return nil
             case "c":
                 self.copyURL(from: controller)
                 return nil
@@ -135,8 +142,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "k", "l":
             guard SiteAppConfiguration.current == nil else { return event }
             if let controller {
-                CommandBar.shared.show(for: controller)
+                if key == "k" {
+                    guard !event.isARepeat else { return nil }
+                    if CommandBar.shared.handShortcutToPage(event, for: controller) { return nil }
+                }
+                CommandBar.shared.show(for: controller, invocation: key == "l" ? .location : .commands)
             }
+            return nil
+        case "f":
+            controller?.showFindInPage()
+            return nil
+        case "g":
+            controller?.findNext()
             return nil
         case "r":
             controller?.activeTab?.reloadPage()
@@ -258,7 +275,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // resurrecting window is about to display the restored session and
         // the palette popping over the freeze-frame breaks the illusion
         // (bowser-browser-xl8).
-        if !controller.isResurrecting { controller.focusOmnibar() }
+        if !controller.isResurrecting, let tab = controller.activeTab {
+            CommandBar.shared.show(for: controller, invocation: .newTab(tab))
+        }
         if isFirstWindowForProfile { controller.restoreFullscreen() }
         return controller
     }
@@ -320,8 +339,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openWindow()
             return
         }
-        controller.openTab(opener: controller.activeTab?.webviewId, activate: true)
-        controller.focusOmnibar()
+        let tab = controller.openTab(opener: controller.activeTab?.webviewId, activate: true)
+        CommandBar.shared.show(for: controller, invocation: .newTab(tab))
     }
 
     /// ⌘N: another window of the CURRENT profile.
@@ -422,6 +441,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pb.setString(url, forType: .string)
     }
 
+    @objc func findInPage(_ sender: Any?) { currentController?.showFindInPage() }
+    @objc func findNextMatch(_ sender: Any?) { currentController?.findNext() }
+    @objc func findPreviousMatch(_ sender: Any?) { currentController?.findNext(backwards: true) }
     @objc func previousTab(_ sender: Any?) { currentController?.activateAdjacentTab(offset: -1) }
     @objc func nextTabInOrder(_ sender: Any?) { currentController?.activateAdjacentTab(offset: 1) }
 
@@ -474,6 +496,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .version: info["CFBundleVersion"] as? String ?? "Unpackaged",
             .credits: details
         ])
+    }
+
+    @objc func openHistory(_ sender: Any?) {
+        showHistory(in: currentController)
+    }
+
+    func openHistory(forProfile profile: String) {
+        let candidates = BrowserWindowController.all.filter { $0.profile.id == profile }
+        let owner = candidates.last { $0.tabs.contains { $0.currentURLString == EngineView.historyURL } } ?? candidates.last
+        showHistory(in: owner, profile: profile)
+    }
+
+    private func showHistory(in owner: BrowserWindowController?, profile: String? = nil) {
+        let tab: EngineView
+        if let owner, let existing = owner.tabs.first(where: { $0.currentURLString == EngineView.historyURL }) {
+            if let profile {
+                existing.historyTab?.selectedProfile = profile
+                existing.historyTab?.allProfiles = false
+            }
+            owner.activate(existing, focusPage: false)
+            tab = existing
+        } else if let owner {
+            tab = owner.openTab()
+            tab.load(urlString: EngineView.historyURL)
+        } else {
+            tab = openTab(url: EngineView.historyURL, profile: profile)
+        }
+        revealTab(tab)
+        tab.focusHistorySearch()
+    }
+
+    func reopenHistoryPage(_ url: String, profile: String) {
+        revealTab(openTab(url: url, profile: profile))
+    }
+
+    private func revealTab(_ tab: EngineView) {
+        let window = BrowserWindowController.host(of: tab.webviewId)?.window
+        window?.deminiaturize(nil)
+        window?.makeKeyAndOrderFront(nil)
+        CommandBar.shared.hide()
     }
 
     @objc func openWelcome(_ sender: Any?) {

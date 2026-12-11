@@ -1,4 +1,6 @@
 import AppKit
+import BowserSurfaceKit
+import SwiftUI
 import WebKit
 
 /// Relays page messages (console.* taps and window.bowser.emit) to the brain.
@@ -90,11 +92,24 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private(set) var faviconPath: String?
     private var faviconGeneration = UUID()
     private var iconCandidates: [[String: Any]] = []
-    private var faviconICNSPath: String?
+    private(set) var faviconICNSPath: String?
     /// Last sampled page tint. Cached because a tab can be mounted long
     /// after it loaded, and the chrome has to catch up on the spot.
     private(set) var themeColor: NSColor?
     private(set) var webView: WKWebView
+    private let userContentController: WKUserContentController
+    let usesPersistentDataStore: Bool
+    private let historyController: HistoryController
+    private(set) var historyNavigationCommitted = false
+    static let historyURL = "bowser://history"
+    private var historyPage: NSView?
+    private(set) var historyTab: HistoryTabModel?
+    private weak var historyScreenContext: BrowserScreenContext?
+    var isHistoryPage: Bool { historyPage != nil }
+
+    func focusHistorySearch() {
+        historyScreenContext?.focusSearchRequests.send()
+    }
 
     private let pageRelay = PageRelay()
     fileprivate var didWarmMediaRecovery = false
@@ -186,6 +201,11 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     override func layout() {
         super.layout()
+        historyPage?.frame = bounds
+        // Element fullscreen reparents the web view into WebKit's own window.
+        // Only size it while this container owns it; otherwise a background
+        // layout pass overwrites the fullscreen viewport with the inline size.
+        guard webView.superview === self else { return }
         webView.frame = bounds
     }
 
@@ -206,8 +226,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private static let tabProcessPool = WKProcessPool()
 
     init(frame frameRect: NSRect, configuration external: WKWebViewConfiguration?, profile: Profile = .defaultProfile,
-         reuseProcessPool: Bool = false) {
+         reuseProcessPool: Bool = false, historyController: HistoryController = .shared) {
         profileId = profile.id
+        self.historyController = historyController
         let configuration = external ?? {
             let c = WKWebViewConfiguration()
             // The profile's own cookies/logins/storage (default profile =
@@ -225,6 +246,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         // macOS exposes PiP through WebKit's preferences SPI (not the iOS
         // configuration property). Guard the selector and avoid unsafe KVC.
         Self.callPrivateSetter(configuration.preferences, "_setAllowsPictureInPictureMediaPlayback:", bool: true)
+        userContentController = configuration.userContentController
+        usesPersistentDataStore = configuration.websiteDataStore.isPersistent
         webView = WKWebView(frame: .zero, configuration: configuration)
 
         super.init(frame: frameRect)
@@ -265,7 +288,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
 
         urlObservation = webView.observe(\.url) { [weak self] view, _ in
             MainActor.assumeIsolated {
-                guard let self, self.pendingRestoreURL == nil, let url = self.failedNavigationURL ?? view.url?.absoluteString else { return }
+                guard let self, !self.isHistoryPage, self.pendingRestoreURL == nil, let url = self.failedNavigationURL ?? view.url?.absoluteString else { return }
+                self.historyController.urlChanged(self)
                 self.onURLChange?(url)
                 BrainBridge.shared.send([
                     "op": "event", "event": "url_changed",
@@ -273,18 +297,20 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
                 ])
             }
         }
-        mediaObservations = [webView.observe(\.isLoading) { [weak self] _, _ in
-            MainActor.assumeIsolated {
-                if let self { BrowserWindowController.host(of: self.webviewId)?.refreshToolbarLoading() }
+        let navigationKeys = [\WKWebView.isLoading, \.canGoBack, \.canGoForward]
+        mediaObservations = navigationKeys.map { key in
+            webView.observe(key) { [weak self] _, _ in
+                MainActor.assumeIsolated { if let self { BrowserWindowController.host(of: self.webviewId)?.refreshToolbarLoading() } }
             }
-        }, webView.observe(\.cameraCaptureState) { [weak self] _, _ in
-            Task { @MainActor in if let self { BrowserWindowController.host(of: self.webviewId)?.syncModButtons() } }
+        } + [webView.observe(\.cameraCaptureState) { [weak self] _, _ in
+            Task { @MainActor in if let self { BrowserWindowController.host(of: self.webviewId)?.syncModButtons() }; self?.historyController.refresh() }
         }, webView.observe(\.microphoneCaptureState) { [weak self] _, _ in
-            Task { @MainActor in if let self { BrowserWindowController.host(of: self.webviewId)?.syncModButtons() } }
+            Task { @MainActor in if let self { BrowserWindowController.host(of: self.webviewId)?.syncModButtons() }; self?.historyController.refresh() }
         }]
         titleObservation = webView.observe(\.title) { [weak self] view, _ in
             MainActor.assumeIsolated {
-                guard let self, self.pendingRestoreURL == nil else { return }
+                guard let self, !self.isHistoryPage, self.pendingRestoreURL == nil else { return }
+                self.historyController.recordVisit(self)
                 let title = view.title ?? ""
                 SiteAppBadge.shared.updateTitle(title, id: self.webviewId, url: view.url)
                 self.onTitleChange?(title)
@@ -308,10 +334,10 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private(set) var hasUnsavedInteraction = false
     private var hasSubmittedForm = false
     var isSleeping: Bool { sleepingInteractionState != nil }
-    var currentTitle: String { sleepingTitle ?? webView.title ?? "" }
+    var currentTitle: String { isHistoryPage ? "History" : sleepingTitle ?? webView.title ?? "" }
     private var requestedURL: String?
     private var failedNavigationURL: String?
-    var currentURLString: String? { pendingRestoreURL ?? failedNavigationURL ?? webView.url?.absoluteString ?? requestedURL }
+    var currentURLString: String? { isHistoryPage ? Self.historyURL : pendingRestoreURL ?? failedNavigationURL ?? webView.url?.absoluteString ?? requestedURL }
 
     /// Restored background pages keep their identity without starting a load.
     /// Mounting in a window (selection, split pane, or explicit warming) resumes it.
@@ -368,8 +394,17 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func reloadPage() {
-        if let url = failedNavigationURL { load(urlString: url) }
-        else if !resumePageIfNeeded() { webView.reload() }
+        if isHistoryPage { historyTab?.search(); return }
+        if let url = failedNavigationURL { load(urlString: url); return }
+        if resumePageIfNeeded() { return }
+        // Stopping the very first response leaves WebKit with no history item
+        // to reload. Retry the intended address unless it was a form submission.
+        if webView.url == nil, webView.backForwardList.currentItem == nil,
+           !hasSubmittedForm, let requestedURL {
+            load(urlString: requestedURL)
+        } else {
+            webView.reload()
+        }
     }
 
     var inspectionUnavailableReason: String? {
@@ -445,7 +480,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     func noteUserEdit() { hasUnsavedInteraction = true }
 
     private var canSleep: Bool {
-        guard SiteAppConfiguration.current == nil, window == nil,
+        guard !isHistoryPage, SiteAppConfiguration.current == nil, window == nil,
               !isSleeping, pendingRestoreURL == nil, !hasUnsavedInteraction, !hasSubmittedForm,
               !webView.isLoading, webView.cameraCaptureState == .none,
               webView.microphoneCaptureState == .none,
@@ -494,10 +529,34 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         dismissTabPreview()
         TabPreviewCache.shared.remove(webviewId)
         guard let url = Self.localFileURL(urlString) ?? URL(string: urlString) else { return }
+        historyNavigationCommitted = false
         sleepingInteractionState = nil
         sleepingTitle = nil
         pendingRestoreURL = nil
         requestedURL = url.absoluteString
+        if url.absoluteString == Self.historyURL {
+            webView.stopLoading(); webView.isHidden = true
+            if historyPage == nil {
+                let model = HistoryTabModel(source: historyController, profile: profileId)
+                historyTab = model
+                let screen = LiveBrowserScreen(kind: "history", model: model) { [weak self] context in
+                    self?.historyScreenContext = context
+                }
+                let page = NSHostingView(rootView: screen)
+                page.sizingOptions = []; page.frame = bounds; page.autoresizingMask = [.width, .height]
+                historyPage = page; addSubview(page)
+            }
+            loadingCover?.removeFromSuperview(); loadingCover = nil; failedNavigationURL = nil
+            hasRenderedContent = true
+            onURLChange?(Self.historyURL); onTitleChange?("History")
+            BrainBridge.shared.send(["op":"event", "event":"url_changed", "webview":webviewId, "url":Self.historyURL])
+            BrainBridge.shared.send(["op":"event", "event":"title_changed", "webview":webviewId, "title":"History"])
+            BrainBridge.shared.send(["op":"event", "event":"load_status", "webview":webviewId, "status":2])
+            historyTab?.search()
+            BrowserWindowController.host(of: webviewId)?.engineDidPaint(self)
+            return
+        }
+        historyPage?.removeFromSuperview(); historyPage = nil; historyTab = nil; webView.isHidden = false
         if !hasRenderedContent { showLoadingCover() }
         failedNavigationURL = nil
         showCachedFavicon(for: url)
@@ -627,11 +686,13 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// attributes by message.webView so a shared controller still credits
     /// the right tab.
     private func registerRelay() {
-        let controller = webView.configuration.userContentController
+        let controller = userContentController
+        historyController.attach(self)
         for world in [WKContentWorld.page, ModScript.isolatedWorld] {
             controller.removeScriptMessageHandler(forName: "bowserScriptFault", contentWorld: world)
             controller.add(pageRelay, contentWorld: world, name: "bowserScriptFault")
         }
+        let controller = webView.configuration.userContentController
         controller.removeScriptMessageHandler(forName: "bowserEdited", contentWorld: .defaultClient)
         controller.add(pageRelay, contentWorld: .defaultClient, name: "bowserEdited")
         controller.removeScriptMessageHandler(forName: "bowserConsole")
@@ -665,10 +726,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         stopMediaCapture()
         SiteAppBadge.shared.clear(id: webviewId)
         EngineView.live.removeValue(forKey: webviewId)
-        BrainBridge.shared.send([
-            "op": "event", "event": "webview_closed", "webview": webviewId,
-        ])
-        urlObservation = nil
+        historyController.forget(self)
+        historyPage?.removeFromSuperview(); historyPage = nil; historyTab = nil
+        BrainBridge.shared.send(["op": "event", "event": "webview_closed", "webview": webviewId])
         titleObservation = nil
         mediaObservations = []
         let controller = webView.configuration.userContentController
@@ -916,6 +976,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard !isHistoryPage else { return }
+        historyNavigationCommitted = false
         markNavigationTiming("provisional_ms")
         if !hasRenderedContent { showLoadingCover() }
         if failedNavigationURL == nil, let navigation {
@@ -946,6 +1008,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard !isHistoryPage else { return }
+        historyNavigationCommitted = true
+        historyController.navigationChanged(self)
         markNavigationTiming("commit_ms")
         if failedNavigationURL == nil { recordNavigationDiagnostic("committed", navigation: navigation) }
         hasRenderedContent = false
@@ -962,6 +1027,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         if navigationDiagnosticTrace.isCurrent(navigation) { navigationDiagnosticWatchdog?.cancel() }
         if failedNavigationURL == nil { recordNavigationDiagnostic("finished", navigation: navigation) }
         revealPageContent()
+        guard !isHistoryPage else { return }
+        historyController.recordVisit(self)
         guard failedNavigationURL == nil else {
             BrowserWindowController.host(of: webviewId)?.engineDidPaint(self)
             return
@@ -997,6 +1064,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func handleLoadFailure(_ error: Error, navigation: WKNavigation?, provisional: Bool) {
+        guard !isHistoryPage else { return }
         let nsError = error as NSError
         if navigationDiagnosticTrace.isCurrent(navigation) { navigationDiagnosticWatchdog?.cancel() }
         persistNavigationDiagnostic(navigationDiagnosticTrace.failure(navigation, error: nsError,

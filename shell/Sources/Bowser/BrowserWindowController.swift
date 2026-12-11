@@ -373,6 +373,40 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private(set) var pendingTabPreviewCapture: DispatchWorkItem?
 
     /// Focus a visible pane, or mount a tab and leave the current arrangement.
+    private(set) var focusedTabIDs: [UInt64] = []
+    private(set) var pageFindBar: PageFindBar?
+
+    func showFindInPage() {
+        guard let activeTab, let root = window?.contentView else { return }
+        if activeTab.isHistoryPage {
+            if pageFindBar?.isHidden == false { pageFindBar?.dismiss() }
+            activeTab.focusHistorySearch()
+            return
+        }
+        let page = activeTab.webView
+        if pageFindBar == nil {
+            let bar = PageFindBar(frame: .zero)
+            bar.isHidden = true
+            bar.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(bar, positioned: .above, relativeTo: nil)
+            let width = bar.widthAnchor.constraint(equalToConstant: 420)
+            width.priority = .defaultHigh
+            NSLayoutConstraint.activate([width,
+                bar.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -24),
+                bar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+                bar.topAnchor.constraint(equalTo: root.topAnchor, constant: 64),
+                bar.heightAnchor.constraint(equalToConstant: 48)])
+            bar.onClose = { [weak self] in self?.pageFindBar?.dismiss() }
+            pageFindBar = bar
+        }
+        pageFindBar?.present(for: page)
+    }
+
+    func findNext(backwards: Bool = false) {
+        if activeTab?.isHistoryPage == true || pageFindBar?.isHidden != false { showFindInPage() }
+        else { pageFindBar?.search(backwards: backwards) }
+    }
+
     func activate(_ view: EngineView, focusPage: Bool = true) {
         lastActivationTimings = nil
         var phases: [String: Double] = [:]
@@ -389,6 +423,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if BrainBridge.shared.resources.shouldCoordinate, activeTab != nil {
             _ = BrainBridge.shared.resources.request(["action":"activate", "tab":view.webviewId, "focus_page":focusPage]); return
         }
+        if activeTab !== view { pageFindBar?.dismiss() }
+        focusedTabIDs.removeAll { $0 == view.webviewId }
+        focusedTabIDs.insert(view.webviewId, at: 0)
         if let layout = websiteLayout, !layout.ids.contains(view.webviewId) {
             detachWebsiteLayout()
             activeTab = nil
@@ -405,7 +442,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             container.webview = view.webviewId
             // The old first responder just left the hierarchy — hand the
             // keyboard to the page that's actually on screen.
-            if focusPage { window?.makeFirstResponder(view.webView) }
+            if focusPage, !view.isHistoryPage { window?.makeFirstResponder(view.webView) }
             mark("responder_ms")
             adoptChrome(from: view)
             mark("chrome_ms")
@@ -610,6 +647,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let remainingTree = wasPane ? (try? WebsiteLayoutNode.parse(websiteLayout!.tree))?.removing(view.webviewId) : nil
         if wasPane { detachWebsiteLayout() }
         tabs.remove(at: index)
+        focusedTabIDs.removeAll { $0 == view.webviewId }
         view.removeFromSuperview()
         view.tearDown()
 

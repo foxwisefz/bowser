@@ -70,8 +70,28 @@ website data separate from an installed Bowser. The API server, marketing
 website and production deployment are maintained in a separate private project;
 they are not required for this source-build workflow.
 
-A browser window appears. `⌘K` opens the command bar: type a URL, or a
-`:command`. Useful ones out of the box: `:settings`, `:panels`, `:do`.
+A browser window appears. Type an address or search term to start browsing in
+its first tab. `⌘T` opens a fresh tab with the address field focused.
+Press `⌘K` for recent tabs and quick actions. Type to search, then use `↑` and `↓`
+to select a result and Return to open it. Use `⌘Return` in **All** to open your
+address or web search in a new tab even when a tab or command matches.
+Use Tab and Shift-Tab to cycle through **All**, **Tabs**, **History**, and
+**Commands** without losing your text. Type `:` to browse commands or go
+straight to one with `:settings`, `:panels`, or `:do`.
+For a one-off page task, type `:task <request>` and press Return. Or type your
+request and click **Run a task…** to review it in **Tasks & Mods** first.
+Press `⌘K` again while Bowser’s command bar is open to send `⌘K` to the webpage and open its own command menu, when supported.
+Use `⌘L` to select the current URL. Enter an address and press Return to navigate
+in that tab, or use `⌘⇧C` to copy its URL directly.
+
+Use `⌘Y` to open History. Scan visits by title and website, switch to Gallery
+for previews, or press `⌘F` to search within the current profile and filters.
+Visit recording is opt-in through
+History’s settings button. Lightweight visits keep saving while content capture
+pauses during calls. See [local history search](docs/history-search.md) for capture,
+privacy, and storage details.
+
+`⌘F` find in page (`Return`/`⇧Return` or `⌘G`/`⇧⌘G` for matches; `Esc` closes),
 `⌘T` new tab, `⌘⇧[`/`⌘⇧]` cycle tabs, `⌘R` reload, `⌘0/+/-` zoom.
 **View → Picture in Picture** (`⌥⌘P`) toggles a floating player for a supported
 video on the current page. Some embedded players require their own PiP control.
@@ -90,8 +110,13 @@ Bowser running; opening it from the Dock creates a window again. **Quit Bowser**
 (or ⌘Q) saves the session before closing windows and stops the backend and its
 mod processes. Backend startup failures show a retry dialog with the log path.
 
+Choose **Bowser → Show Update Progress…** to reopen a running check. You can
+cancel a check or download and try again. Closing the window keeps the update
+running. Production and staging share one pending update slot. If the other app
+has an update waiting, quit Bowser and saved apps to let it finish first.
+
 For separate `/Applications/Bowser.app` and `/Applications/Bowser-staging.app`
-using the same live sessions and website logins, run `bin/staging update`. Staging takes a verified build-and-data backup before
+using the same live sessions and website logins, run `bin/staging update`. Staging takes a verified data backup before
 activation and offers **Update Staging from Dev…** in the app menu. See
 [staging and recovery](docs/staging.md) for backup coverage and restore commands.
 

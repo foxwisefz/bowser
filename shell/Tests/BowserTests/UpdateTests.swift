@@ -138,3 +138,73 @@ final class UpdateTests: XCTestCase {
     }
 
 }
+
+extension UpdateTests {
+    func testOnlyDifferentPendingTargetBlocksPreparation() throws {
+        let pending = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: pending) }
+        let stable = URL(fileURLWithPath: "/Applications/Bowser.app")
+        XCTAssertNil(AppUpdates.conflictingTarget(pending: pending, bundle: stable))
+        try JSONSerialization.data(withJSONObject: ["bundle": stable.path]).write(to: pending)
+        XCTAssertNil(AppUpdates.conflictingTarget(pending: pending, bundle: stable))
+        XCTAssertEqual(AppUpdates.conflictingTarget(pending: pending,
+            bundle: URL(fileURLWithPath: "/Applications/Bowser-staging.app")), "Bowser.app")
+    }
+
+    @MainActor func testManualCheckJoinsBackgroundAndCancelReleasesSlot() async throws {
+        _ = NSApplication.shared
+        let updater = AppUpdates()
+        let started = expectation(description: "checking")
+        let first = Task {
+            await updater.runCheck(manual: false, staging: false) { _ in
+                started.fulfill()
+                do { try await Task.sleep(for: .seconds(5)); XCTFail("Expected cancellation") }
+                catch { XCTAssertTrue(Task.isCancelled) }
+                updater.activity.finish("Cancelled", canRetry: true)
+            }
+        }
+        await fulfillment(of: [started], timeout: 2)
+        let menu = NSMenuItem(title: "", action: #selector(AppUpdates.checkForUpdates(_:)), keyEquivalent: "")
+        XCTAssertTrue(updater.validateMenuItem(menu))
+        let runningTitle = menu.title
+        XCTAssertFalse(updater.activity.visible)
+        await updater.check(manual: true)
+        let window = try XCTUnwrap(updater.activity.window)
+        XCTAssertTrue(window.isVisible)
+        window.close()
+        await updater.check(manual: true)
+        XCTAssertTrue(window === updater.activity.window && window.isVisible)
+        updater.activity.performAction()
+        await first.value
+        XCTAssertTrue(updater.validateMenuItem(menu))
+        XCTAssertNotEqual(menu.title, runningTitle)
+        var ran = false
+        await updater.runCheck(manual: true, staging: true) { _ in
+            ran = true
+            updater.activity.performAction()
+            XCTAssertFalse(window.isVisible)
+            XCTAssertFalse(Task.isCancelled)
+            updater.activity.finish()
+        }
+        XCTAssertTrue(ran)
+    }
+
+    @MainActor func testDownloadProgressIgnoresLateCallbacksAndRetryStaysAvailable() throws {
+        _ = NSApplication.shared
+        let activity = UpdateActivity()
+        var retries = 0
+        activity.retry = { retries += 1 }
+        activity.beginDownload(try XCTUnwrap(verify(envelope())))
+        activity.show()
+        defer { activity.window?.close() }
+        activity.advance(2)
+        activity.advance(1)
+        activity.advance(4)
+        XCTAssertEqual(activity.received, 2)
+        activity.finish("Failed", canRetry: true)
+        activity.advance(3)
+        XCTAssertEqual(activity.received, 2)
+        activity.performAction()
+        XCTAssertEqual(retries, 1)
+    }
+}

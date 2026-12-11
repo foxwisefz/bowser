@@ -45,11 +45,33 @@ enum UpdateError: Error { case invalidRelease, unavailable, commandFailed }
 
 final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate, Sendable {
     let limit: Int64
-    init(limit: Int64) { self.limit = limit }
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
+    let progress: @Sendable (Int64) -> Void
+    let image: URL
+    let result: CheckedContinuation<Void, Error>
+    init(limit: Int64, image: URL, result: CheckedContinuation<Void, Error>, progress: @escaping @Sendable (Int64) -> Void) {
+        self.image = image
+        self.result = result
+        self.limit = limit
+        self.progress = progress
+    }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard (downloadTask.response as? HTTPURLResponse)?.statusCode == 200 else { return }
+        // The temporary file disappears when this callback returns. Completion
+        // below is the single resume point, including cancellation and errors.
+        try? FileManager.default.moveItem(at: location, to: image)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { result.resume(throwing: error) }
+        else if !FileManager.default.fileExists(atPath: image.path) { result.resume(throwing: UpdateError.unavailable) }
+        else { result.resume() }
+    }
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        if totalBytesWritten > limit || totalBytesExpectedToWrite > limit { downloadTask.cancel() }
+        if totalBytesWritten > limit || totalBytesExpectedToWrite > limit { downloadTask.cancel(); return }
+        let step = max(1, limit / 100)
+        if totalBytesWritten == limit || totalBytesWritten / step != (totalBytesWritten - bytesWritten) / step {
+            progress(totalBytesWritten)
+        }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) { completionHandler(nil) }
@@ -161,17 +183,34 @@ enum UpdateInstaller {
             catch { NSLog("Live module publication deferred: %@", String(describing: error)) }
         }
     }
-    static func download(_ release: UpdateRelease) async throws -> URL {
+    static func download(_ release: UpdateRelease, progress: @escaping @Sendable (Int64) -> Void) async throws -> URL {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil; config.urlCache = nil; config.httpShouldSetCookies = false
-        let session = URLSession(configuration: config, delegate: UpdateDownloadDelegate(limit: release.bytes), delegateQueue: nil)
+        config.timeoutIntervalForResource = 600
+        let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        var request = URLRequest(url: release.url); request.timeoutInterval = 300
-        let (temporary, response) = try await session.download(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw UpdateError.unavailable }
+        var request = URLRequest(url: release.url); request.timeoutInterval = 45
         let image = FileManager.default.temporaryDirectory.appendingPathComponent("bowser-" + UUID().uuidString + ".dmg")
-        try FileManager.default.moveItem(at: temporary, to: image)
-        do { try release.verifyFile(image); return image }
+        // The async download convenience API bypasses didWriteData on macOS.
+        // Use a delegate-backed task for both progress and signed size limits.
+        let task = session.downloadTask(with: request)
+        do {
+            try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                try await withCheckedThrowingContinuation { (result: CheckedContinuation<Void, Error>) in
+                    task.delegate = UpdateDownloadDelegate(limit: release.bytes, image: image, result: result, progress: progress)
+                    task.resume()
+                    // Cancellation before delegate registration must not lose
+                    // the only callback that resumes this continuation.
+                    if Task.isCancelled { task.cancel() }
+                }
+            } onCancel: {
+                if task.state == .running { task.cancel() }
+            }
+            try Task.checkCancellation()
+            try release.verifyFile(image)
+            return image
+        }
         catch { try? FileManager.default.removeItem(at: image); throw error }
     }
 }
@@ -192,11 +231,33 @@ enum PreparedUpdateStatus: Equatable {
 }
 
 @MainActor
-final class AppUpdates: NSObject {
+final class AppUpdates: NSObject, NSMenuItemValidation {
     static let shared = AppUpdates()
-    private var busy = false
+    private(set) lazy var activity = UpdateActivity()
+    private var checkTask: Task<Void, Never>?
+    private var checkID: UUID?
+
+    nonisolated static func conflictingTarget(pending: URL, bundle: URL) -> String? {
+        guard let data = try? Data(contentsOf: pending),
+              let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let path = manifest["bundle"] as? String else { return nil }
+        let target = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        return target == bundle.resolvingSymlinksInPath() ? nil : target.lastPathComponent
+    }
+
+    private func conflict() -> String? {
+        Self.conflictingTarget(pending: BowserPaths.home.appendingPathComponent("updates/pending.json"),
+                               bundle: Bundle.main.bundleURL)
+    }
+
+    @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(checkForUpdates(_:)) {
+            let staging = Bundle.main.infoDictionary?["BowserChannel"] as? String == "staging"
+            item.title = checkTask != nil ? "Show Update Progress…" : staging ? "Update Staging from Dev…" : "Check for Updates…"
+        }
+        return true
+    }
     private var timer: Timer?
-    private var developmentBuild: Process?
     private var readyTimer: Timer?
     private var offeredStage: String?
     private var restartHelper: Process?
@@ -364,13 +425,10 @@ final class AppUpdates: NSObject {
         }.value
     }
     private func updateFromDevelopment() async {
-        guard developmentBuild?.isRunning != true else { message("A staging build is already in progress."); return }
-        guard !busy else { return }
-        busy = true
-        defer { busy = false }
+        activity.status("Checking the development checkout…", "You can keep browsing while Bowser checks for changes.")
         guard let checkout = Bundle.main.infoDictionary?["BowserDevelopmentCheckout"] as? String,
               FileManager.default.isExecutableFile(atPath: checkout + "/bin/install") else {
-            message("The development checkout is unavailable. Run bin/staging update from your Bowser checkout."); return
+            activity.finish("Development checkout unavailable", "Run bin/staging update from your Bowser checkout."); return
         }
         let log = BowserPaths.home.appendingPathComponent("updates/staging-build.log")
         do {
@@ -382,11 +440,12 @@ final class AppUpdates: NSObject {
                URL(fileURLWithPath: target).resolvingSymlinksInPath() == Bundle.main.bundleURL.resolvingSymlinksInPath(),
                let stage = manifest["stage"] as? String,
                Bundle(url: URL(fileURLWithPath: stage).appendingPathComponent("bundle"))?.infoDictionary?["BowserDevelopmentFingerprint"] as? String == fingerprint {
+                activity.finish()
                 _ = offerPreparedUpdate(manual: true)
                 return
             }
             if fingerprint == Bundle.main.infoDictionary?["BowserDevelopmentFingerprint"] as? String {
-                message("You’re up to date. Staging matches your development checkout.")
+                activity.finish("You’re up to date", "Staging matches your development checkout.")
                 return
             }
             try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -404,37 +463,65 @@ final class AppUpdates: NSObject {
             process.environment = env
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = output; process.standardError = output
-            process.terminationHandler = { process in
-                try? output.close()
-                Task { @MainActor in
-                    if process.terminationStatus == 0 { _ = self.offerPreparedUpdate(manual: true) }
-                    else { self.message("Couldn’t finish preparing the staging update. See " + log.path) }
-                }
+            defer { try? output.close() }
+            activity.status("Building Bowser-staging…", "This can take several minutes. Choose Show Update Progress in the Bowser menu to return here.")
+            let result: Int32 = try await withCheckedThrowingContinuation { continuation in
+                process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
+                do { try process.run() } catch { continuation.resume(throwing: error) }
             }
-            try process.run()
-            developmentBuild = process
-            message("Preparing a staging update. You can keep browsing; compatible changes will apply automatically, and Bowser will tell you if a restart is needed.")
-        } catch { message("Couldn’t start the staging build: " + error.localizedDescription) }
+            if result == 0 {
+                activity.finish()
+                _ = offerPreparedUpdate(manual: true)
+            } else { activity.finish("Staging build failed", "See " + log.path, canRetry: true) }
+        } catch { activity.finish("Couldn’t start the staging build", error.localizedDescription, canRetry: true) }
     }
     func check(manual: Bool) async {
         // A staged generation must not prevent discovery of a newer release.
         // This matters especially when a fully live update stays staged for days.
         if restartHelper?.isRunning == true { _ = offerPreparedUpdate(manual: manual); return }
-        if Bundle.main.infoDictionary?["BowserChannel"] as? String == "staging" {
-            if manual { await updateFromDevelopment() }
-            else { _ = offerPreparedUpdate(manual: false) }
+        let staging = Bundle.main.infoDictionary?["BowserChannel"] as? String == "staging"
+        if staging && !manual { _ = offerPreparedUpdate(manual: false); return }
+        await runCheck(manual: manual, staging: staging) { [self] id in
+            if let other = conflict() {
+                activity.finish("Update waiting for " + other, "Quit Bowser and saved apps to finish that update. Then reopen this app and check again.")
+                return
+            }
+            if staging { await updateFromDevelopment() }
+            else { await checkRelease(id: id) }
+        }
+    }
+
+    func runCheck(manual: Bool, staging: Bool, operation: @escaping @MainActor (UUID) async -> Void) async {
+        if checkTask != nil {
+            if manual { activity.show() }
             return
         }
-        guard !busy else { if manual { message("An update check is already in progress.") }; return }
+        let id = UUID()
+        checkID = id
+        activity.retry = { [weak self] in self?.checkForUpdates() }
+        activity.cancel = { [weak self] in self?.checkTask?.cancel() }
+        activity.status("Checking for updates…", staging ? "Checking the development checkout." : "Contacting Bowser’s release server.", cancellable: !staging)
+        if manual { activity.show() }
+        let task = Task {
+            defer { checkTask = nil; checkID = nil }
+            await operation(id)
+        }
+        checkTask = task
+        await task.value
+    }
+
+    private func checkRelease(id: UUID) async {
         guard let encoded = Bundle.main.infoDictionary?["BowserUpdatePublicKey"] as? String,
               let key = Data(base64Encoded: encoded), key.count == 32,
               let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String else {
-            if manual, !offerPreparedUpdate(manual: true) { message("Updates are not available for this build yet.") }; return
+            if offerPreparedUpdate(manual: activity.visible) { activity.finish() }
+            else { activity.finish("Updates unavailable", "This build has no update feed.") }
+            return
         }
-        busy = true; defer { busy = false }
         do {
             var request = URLRequest(url: URL(string: "https://assets.bowser.app/updates/stable.json")!); request.timeoutInterval = 20
             let (data, response) = try await PrivateHTTP.send(request)
+            try Task.checkCancellation()
             guard response.statusCode == 200 else { throw UpdateError.unavailable }
             let pendingData = try? Data(contentsOf: BowserPaths.home.appendingPathComponent("updates/pending.json"))
             let pending = pendingData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
@@ -448,22 +535,38 @@ final class AppUpdates: NSObject {
                 osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
             guard let release else {
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "lastUpdateCheck")
-                if manual {
-                    if !offerPreparedUpdate(manual: true) { message("You’re up to date.") }
-                }
+                if offerPreparedUpdate(manual: activity.visible) { activity.finish() }
+                else { activity.finish("You’re up to date", "Bowser is running the latest release.") }
                 return
             }
             let home = BowserPaths.home, bundle = Bundle.main.bundleURL
+            activity.beginDownload(release)
+            let image = try await UpdateInstaller.download(release) { [weak self] bytes in
+                Task { @MainActor in
+                    guard let self, self.checkID == id else { return }
+                    self.activity.advance(bytes)
+                }
+            }
+            defer { try? FileManager.default.removeItem(at: image) }
+            try Task.checkCancellation()
+            activity.status("Verifying and preparing Bowser…", "You can keep browsing. Bowser will let you know if a restart is needed.")
             try await Task.detached {
-                let image = try await UpdateInstaller.download(release)
-                defer { try? FileManager.default.removeItem(at: image) }
                 try UpdateInstaller.stage(image, release: release, home: home, bundle: bundle)
             }.value
             UserDefaults.standard.set(release.build, forKey: "preparedUpdateBuild")
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "lastUpdateCheck")
-            _ = offerPreparedUpdate(manual: manual)
+            let visible = activity.visible
+            activity.finish()
+            _ = offerPreparedUpdate(manual: visible)
         } catch {
-            if manual, !offerPreparedUpdate(manual: true) { message("Couldn’t prepare the update. Please try again later.") }
+            if Task.isCancelled {
+                activity.finish("Update cancelled", "Your installed version hasn’t changed.", canRetry: true)
+            } else if activity.visible && offerPreparedUpdate(manual: true) {
+                activity.finish()
+            } else {
+                let detail = (error as? URLError)?.localizedDescription ?? "Bowser couldn’t verify or prepare the release. Your installed version hasn’t changed."
+                activity.finish("Couldn’t finish the update", detail, canRetry: true)
+            }
         }
     }
 }
