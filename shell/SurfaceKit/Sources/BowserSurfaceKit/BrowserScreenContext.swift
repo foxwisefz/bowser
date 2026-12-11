@@ -21,7 +21,7 @@ import Combine
     }
 }
 
-public enum OnboardingStep: String, CaseIterable { case email, invitation, code, recovery, thanks }
+public enum OnboardingStep: String, CaseIterable { case email, activation, recovery }
 
 @MainActor public protocol OnboardingPresentation: AnyObject {
     var recoveryCode: String { get set }
@@ -31,14 +31,8 @@ public enum OnboardingStep: String, CaseIterable { case email, invitation, code,
     var step: OnboardingStep { get }
     var canContinue: Bool { get }
     func continueWithEmail()
-    func enterInvite()
     func editEmail()
-    func backToInvitation()
-    var inviteCode: String { get set }
-    var joiningWaitlist: Bool { get set }
-    var waitlistJoined: Bool { get }
-    var canJoinWaitlist: Bool { get }
-    func joinWaitlist() async
+    func backToActivation()
     func refreshSetup() async
     var hostedAvailable: Bool { get }
     var allowance: Int { get }

@@ -63,9 +63,9 @@ enum RegistrationFailure: LocalizedError {
         case .invalidResponse: "We couldn’t finish activation. Check your connection and try again."
         case .recoveryUnavailable: "Email verification is unavailable right now. Please try again shortly."
         case .invalidRecoveryCode: "That code is incorrect or expired. Try again or request a new code."
-        case .registrationNotFound: "This email hasn’t activated Bowser yet. Go back to enter an invite or request one."
+        case .registrationNotFound: "This email hasn’t activated Bowser yet. Select Activate Bowser to get started."
         case .recoveryRateLimited: "Please wait a minute before requesting another code."
-        case .inviteUnavailable: "That invite is invalid or has already been used. Check the code or join the waitlist."
+        case .inviteUnavailable: "Activation failed. Please try again."
         }
     }
 }
@@ -105,17 +105,6 @@ struct RegistrationService: Sendable {
 
     init(endpoint: URL = BowserAPI.base.appendingPathComponent("v1/registrations")) {
         self.endpoint = endpoint
-    }
-
-    static func joinWaitlist(email: String) async throws {
-        let endpoint = BowserAPI.base.appendingPathComponent("v1/waitlist")
-        guard BowserAPI.allows(endpoint) else { throw RegistrationFailure.invalidResponse }
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"; request.timeoutInterval = 20
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(["email": email])
-        let (_, response) = try await PrivateHTTP.send(request)
-        guard response.statusCode == 202 else { throw RegistrationFailure.invalidResponse }
     }
 
     static func requestRecovery(email: String) async throws -> String {
@@ -248,26 +237,17 @@ final class OnboardingModel: ObservableObject, OnboardingPresentation {
     var canContinue: Bool { !submitting && Self.normalizedEmail(email) != nil }
     func continueWithEmail() {
         guard canContinue, let value = Self.normalizedEmail(email) else { return }
-        email = value; error = nil; step = .invitation
+        email = value; error = nil; step = .activation
         AppUsage.shared.enteredEmail()
-    }
-    func enterInvite() {
-        guard canContinue else { return }
-        joiningWaitlist = false; error = nil; step = .code
     }
     func editEmail() {
         guard !submitting else { return }
         error = nil; recoveryChallenge = nil; recoveryCode = ""; step = .email
     }
-    func backToInvitation() {
+    func backToActivation() {
         guard !submitting else { return }
-        error = nil; step = .invitation
+        error = nil; step = .activation
     }
-    @Published var inviteCode = ""
-    @Published var joiningWaitlist = false
-    @Published private(set) var waitlistJoined = false
-    var canJoinWaitlist: Bool { !submitting && !waitlistJoined && Self.normalizedEmail(email) != nil }
-    private let waitlist: @Sendable (String) async throws -> Void
     @Published var hostedAvailable = true
     @Published var allowance = 40
     @Published var setupMessage: String?
@@ -277,7 +257,7 @@ final class OnboardingModel: ObservableObject, OnboardingPresentation {
     func finish() { if completed { onFinish() } }
     @Published var email = "" {
         didSet {
-            if email != oldValue { waitlistJoined = false; acceptedTerms = false }
+            if email != oldValue { acceptedTerms = false }
         }
     }
     @Published var acceptedTerms = false
@@ -293,17 +273,15 @@ final class OnboardingModel: ObservableObject, OnboardingPresentation {
     init(policy: RegistrationPolicy, store: RegistrationStore, device: RegistrationDevice = .current(),
          requestRecoveryCode: @escaping @Sendable (String) async throws -> String = { try await RegistrationService.requestRecovery(email: $0) },
          recover: @escaping @Sendable (String, String, UUID) async throws -> RegistrationReceipt = { try await RegistrationService.verifyRecovery(challenge: $0, code: $1, requestID: $2) },
-         waitlist: @escaping @Sendable (String) async throws -> Void = { try await RegistrationService.joinWaitlist(email: $0) },
          register: @escaping @Sendable (RegistrationRequest) async throws -> RegistrationReceipt) {
         _ = OnboardingArtwork.image
         self.policy = policy; self.store = store; self.register = register
         self.device = device
-        self.waitlist = waitlist
         self.requestRecoveryCode = requestRecoveryCode; self.recover = recover
         if let request = store.loadPending() {
-            pending = request; email = request.email; inviteCode = request.inviteCode ?? ""
+            pending = request; email = request.email
             acceptedTerms = request.termsVersion == policy.termsVersion
-            step = .code
+            step = .activation
         }
     }
 
@@ -311,11 +289,11 @@ final class OnboardingModel: ObservableObject, OnboardingPresentation {
         hostedAvailable = false
         guard let version = setup["termsVersion"] as? String,
               !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            setupMessage = "Invitations aren’t ready on our server yet. Please try again shortly."
+            setupMessage = "Registration is unavailable. Please try again shortly."
             return
         }
         guard setup["hostedAI"] as? Bool == true else {
-            setupMessage = "Our AI service is temporarily unavailable. Your invite can be used when service returns."
+            setupMessage = "Our AI service is temporarily unavailable. Please try again shortly."
             return
         }
         if policy.termsVersion != version { acceptedTerms = pending?.termsVersion == version }
@@ -334,34 +312,26 @@ final class OnboardingModel: ObservableObject, OnboardingPresentation {
 
     var canSubmit: Bool {
         guard !submitting && !completed else { return false }
-        return hostedAvailable && Self.normalizedEmail(email) != nil && acceptedTerms && !normalizedInvite.isEmpty
-    }
-    private var normalizedInvite: String { inviteCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
-
-    func joinWaitlist() async {
-        guard canJoinWaitlist, let email = Self.normalizedEmail(email) else { return }
-        submitting = true; error = nil
-        defer { submitting = false }
-        do {
-            try await waitlist(email)
-            waitlistJoined = true; joiningWaitlist = true; step = .thanks
-        }
-        catch { self.error = "Couldn’t join the waitlist. Check your connection and try again." }
+        return hostedAvailable && Self.normalizedEmail(email) != nil && acceptedTerms
     }
 
-    func refreshSetup() async {
+    func refreshSetup() async { await refreshSetup(base: BowserAPI.base) }
+
+    func refreshSetup(base: URL) async {
         hostedAvailable = false
-        setupMessage = "Checking invitation availability…"
+        setupMessage = "Checking availability…"
         do {
-            var request = URLRequest(url: BowserAPI.base.appendingPathComponent("v1/setup"))
+            let endpoint = base.appendingPathComponent("v1/setup")
+                .appending(queryItems: [URLQueryItem(name: "client", value: "open-registration")])
+            var request = URLRequest(url: endpoint)
             request.timeoutInterval = 10
             guard BowserAPI.allows(request.url!) else { throw RegistrationFailure.invalidResponse }
             let (data, response) = try await PrivateHTTP.send(request)
             guard response.statusCode == 200,
                   let setup = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  setup["inviteRequired"] as? Bool == true else { throw RegistrationFailure.invalidResponse }
+                  setup["inviteRequired"] as? Bool == false else { throw RegistrationFailure.invalidResponse }
             applySetup(setup)
-        } catch { setupMessage = "Can’t reach Bowser’s invitation service. Please try again." }
+        } catch { setupMessage = "Can’t reach Bowser’s registration service. Please try again." }
     }
 
     func submit() async {
@@ -369,10 +339,10 @@ final class OnboardingModel: ObservableObject, OnboardingPresentation {
         guard let email = Self.normalizedEmail(email) else { return }
         submitting = true; error = nil
         defer { submitting = false }
-        if pending?.email != email || pending?.termsVersion != policy.termsVersion || pending?.inviteCode != normalizedInvite {
+        if pending?.email != email || pending?.termsVersion != policy.termsVersion {
             pending = RegistrationRequest(requestID: UUID(), email: email,
                 termsVersion: policy.termsVersion, acceptedAt: Date(),
-                device: device, inviteCode: normalizedInvite)
+                device: device)
         }
         guard let request = pending else { return }
         do {
@@ -391,6 +361,12 @@ final class OnboardingModel: ObservableObject, OnboardingPresentation {
                 await Telemetry.shared.record(.registration(id: result.request.requestID))
             }
         } catch {
+            // Retry an interrupted legacy registration with its original request ID
+            // once. A rejected code must not trap the user on the next attempt.
+            if request.inviteCode != nil, case RegistrationFailure.inviteUnavailable = error {
+                pending = nil
+                store.clearPending()
+            }
             // Never echo server bodies, URLs, emails or credentials into error text.
             self.error = (error as? RegistrationFailure)?.errorDescription ?? "We couldn’t finish activation. Check your connection and try again."
         }
@@ -416,7 +392,7 @@ struct OnboardingView: View {
             store: RegistrationStore(directory: BowserPaths.home)) { try await RegistrationService().submit($0) }
         model.onRegistered = { (NSApp.delegate as? AppDelegate)?.openFirstModGuide(nil) }
         model.hostedAvailable = false
-        model.setupMessage = "Checking invitation availability…"
+        model.setupMessage = "Checking availability…"
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 600), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "Welcome to Bowser"
         window.titleVisibility = .hidden

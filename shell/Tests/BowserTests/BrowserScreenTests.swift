@@ -12,15 +12,9 @@ import BowserSurfaceKit
         func verifyRecovery() async {}
         var step: OnboardingStep = .email
         var canContinue = true
-        func continueWithEmail() { step = .invitation }
-        func enterInvite() { step = .code }
+        func continueWithEmail() { step = .activation }
         func editEmail() { step = .email }
-        func backToInvitation() { step = .invitation }
-        var inviteCode = "fixture"
-        var joiningWaitlist = false
-        var waitlistJoined = false
-        var canJoinWaitlist = true
-        func joinWaitlist() async {}
+        func backToActivation() { step = .activation }
         func refreshSetup() async {}
         var hostedAvailable = true
         var allowance = 40

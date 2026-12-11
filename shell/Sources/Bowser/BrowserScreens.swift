@@ -48,16 +48,13 @@ struct OnboardingScreen: View {
                 }.foregroundStyle(mint.opacity(0.85))
             }.padding(.vertical, 44).padding(.leading, 38).padding(.trailing, 24)
                 .frame(width: 394, alignment: .leading)
-            VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 22) {
-                if model.step != .invitation && model.step != .thanks {
                 HStack {
-                    Text(model.step == .thanks ? "YOU’RE ON THE LIST" : "YOUR BOWSER STARTS HERE")
+                    Text("YOUR BOWSER STARTS HERE")
                         .font(.system(size: 11, weight: .semibold)).tracking(1.6).foregroundStyle(mint)
                     Spacer()
-                    Text(model.step == .email ? "01" : model.step == .invitation ? "02" : "03")
+                    Text(model.step == .email ? "01" : model.step == .activation ? "02" : "03")
                         .font(.system(size: 12, weight: .medium, design: .monospaced)).foregroundStyle(.white.opacity(0.45))
-                }
                 }
                 if model.completed {
                     title("You’re in.", detail: "A browser that feels like you starts with your first idea.")
@@ -74,8 +71,6 @@ struct OnboardingScreen: View {
             .padding(28).frame(width: 394, alignment: .leading)
             .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 26))
             .overlay(RoundedRectangle(cornerRadius: 26).strokeBorder(.white.opacity(0.1)))
-            if model.step == .thanks && !model.completed { earlyAccessNote }
-            }
             .padding(.trailing, 36)
         }
         .frame(width: 860, height: 600)
@@ -96,27 +91,14 @@ struct OnboardingScreen: View {
     @ViewBuilder private var stepContent: some View {
         switch model.step {
         case .email:
-            title("Make yourself\nat home.", detail: "Start with your email. We’re letting people in a few at a time.")
+            title("Make yourself\nat home.", detail: "Enter your email to activate Bowser or restore access.")
             WelcomeInput(label: "Email address", placeholder: "you@example.com",
                          text: Binding(get: { model.email }, set: { model.email = $0 }),
                          enabled: !model.submitting, initiallyFocused: true, submit: model.continueWithEmail)
             primary("Let’s go", enabled: model.canContinue, action: model.continueWithEmail)
-        case .invitation:
-            title("Got an invite?", detail: nil)
+        case .activation:
+            title("Activate Bowser.", detail: nil)
             emailSummary
-            primary("I have an invite", enabled: !model.submitting, action: model.enterInvite)
-            Button { Task { await model.joinWaitlist() } } label: {
-                HStack { Text(model.submitting ? "Saving your place…" : "Request an invite"); Spacer(); Image(systemName: "arrow.up.right") }
-                    .font(.system(size: 15, weight: .medium)).padding(.vertical, 8)
-            }.buttonStyle(.plain).disabled(!model.canJoinWaitlist)
-            Button("Restore existing access") { Task { await model.requestRecovery() } }
-                .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.white.opacity(0.65)).disabled(model.submitting)
-        case .code:
-            title("Your invite.\nYour way in.", detail: nil)
-            emailSummary
-            WelcomeInput(label: "Invite code", placeholder: "Paste your code",
-                         text: Binding(get: { model.inviteCode }, set: { model.inviteCode = $0 }),
-                         enabled: !model.submitting, initiallyFocused: true) { Task { await model.submit() } }
             HStack(spacing: 4) {
                 Toggle("I agree to the", isOn: Binding(get: { model.acceptedTerms }, set: { model.acceptedTerms = $0 }))
                     .toggleStyle(.checkbox).disabled(model.submitting)
@@ -129,8 +111,9 @@ struct OnboardingScreen: View {
                     Button("Check again") { Task { await model.refreshSetup() } }.buttonStyle(.link).tint(mint).disabled(model.submitting)
                 }
             }
-            primary("Open my Bowser", enabled: model.canSubmit) { Task { await model.submit() } }
-            Button("Back", action: model.backToInvitation).buttonStyle(.plain).foregroundStyle(.white.opacity(0.65)).disabled(model.submitting)
+            primary("Activate Bowser", enabled: model.canSubmit) { Task { await model.submit() } }
+            Button("Restore existing access") { Task { await model.requestRecovery() } }
+                .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.white.opacity(0.65)).disabled(model.submitting)
         case .recovery:
             title("Check your inbox.", detail: "Enter the 8-digit code we sent to verify your email and restore access.")
             emailSummary
@@ -139,39 +122,8 @@ struct OnboardingScreen: View {
                          enabled: !model.submitting, initiallyFocused: true) { Task { await model.verifyRecovery() } }
             primary("Restore my Bowser", enabled: model.canVerify) { Task { await model.verifyRecovery() } }
             Button("Send another code") { Task { await model.requestRecovery() } }.buttonStyle(.plain).foregroundStyle(mint).disabled(model.submitting)
-            Button("Back", action: model.backToInvitation).buttonStyle(.plain).foregroundStyle(.white.opacity(0.65)).disabled(model.submitting)
-        case .thanks:
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 30, weight: .light)).foregroundStyle(mint)
-            title("You’re on the list.", detail: nil)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("We’ll send your invite to")
-                    .foregroundStyle(.white.opacity(0.7))
-                Text(model.email).fontWeight(.medium).textSelection(.enabled)
-                    .lineLimit(2).truncationMode(.middle)
-            }.font(.system(size: 15))
-            HStack(spacing: 20) {
-                Button("Use invite code", action: model.enterInvite)
-                Button("Change email", action: model.editEmail)
-            }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.white.opacity(0.65))
+            Button("Back", action: model.backToActivation).buttonStyle(.plain).foregroundStyle(.white.opacity(0.65)).disabled(model.submitting)
         }
-    }
-
-    private var earlyAccessNote: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "bubble.left").font(.system(size: 18)).foregroundStyle(mint)
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Want in sooner?").font(.system(size: 12)).foregroundStyle(.white.opacity(0.7))
-                Link(destination: URL(string: "https://x.com/tealtoronto")!) {
-                    HStack(spacing: 6) {
-                        Text("Say hi to @tealtoronto")
-                        Image(systemName: "arrow.up.right")
-                    }.font(.system(size: 13, weight: .medium)).foregroundStyle(mint)
-                }
-            }
-            Spacer(minLength: 0)
-        }.padding(18).frame(width: 394, alignment: .leading)
-            .background(.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.07)))
     }
 
     private var emailSummary: some View {
