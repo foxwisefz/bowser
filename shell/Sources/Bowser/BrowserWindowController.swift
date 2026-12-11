@@ -373,6 +373,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private(set) var pendingTabPreviewCapture: DispatchWorkItem?
 
     /// Focus a visible pane, or mount a tab and leave the current arrangement.
+    @objc func openLocationAction(_ sender: Any?) {
+        CommandBar.shared.show(for: self, invocation: .location)
+    }
+
     private(set) var focusedTabIDs: [UInt64] = []
     private(set) var pageFindBar: PageFindBar?
 

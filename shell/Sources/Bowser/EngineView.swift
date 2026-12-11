@@ -692,7 +692,6 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
             controller.removeScriptMessageHandler(forName: "bowserScriptFault", contentWorld: world)
             controller.add(pageRelay, contentWorld: world, name: "bowserScriptFault")
         }
-        let controller = webView.configuration.userContentController
         controller.removeScriptMessageHandler(forName: "bowserEdited", contentWorld: .defaultClient)
         controller.add(pageRelay, contentWorld: .defaultClient, name: "bowserEdited")
         controller.removeScriptMessageHandler(forName: "bowserConsole")
