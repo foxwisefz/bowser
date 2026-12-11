@@ -169,31 +169,14 @@ struct OnboardingScreen: View {
     @ViewBuilder private var stepContent: some View {
         switch model.step {
         case .email:
-            heading("Get started", detail: "Enter your email to use an invite, request one, or restore access.")
+            heading("Get started", detail: "Enter your email to activate Bowser or restore access.")
             WelcomeInput(label: "Email address", placeholder: "you@example.com",
                          text: Binding(get: { model.email }, set: { model.email = $0 }),
                          enabled: !model.submitting, initiallyFocused: true, submit: model.continueWithEmail)
             primary("Continue", enabled: model.canContinue, action: model.continueWithEmail)
-        case .invitation:
-            heading("Your invitation")
+        case .activation:
+            heading("Activate Bowser")
             emailSummary
-            VStack(spacing: 8) {
-                primary("Enter invite code", enabled: !model.submitting, action: model.enterInvite)
-                Button {
-                    perform("Requesting your invite…") { await model.joinWaitlist() }
-                } label: {
-                    Text("Request an invite").frame(maxWidth: .infinity)
-                }.buttonStyle(.bordered).controlSize(.large).disabled(!model.canJoinWaitlist)
-            }
-            Button("Restore existing access") {
-                perform("Sending a verification code…") { await model.requestRecovery() }
-            }.buttonStyle(.link).disabled(model.submitting)
-        case .code:
-            heading("Enter your invite code")
-            emailSummary
-            WelcomeInput(label: "Invite code", placeholder: "Paste your code",
-                         text: Binding(get: { model.inviteCode }, set: { model.inviteCode = $0 }),
-                         enabled: !model.submitting, initiallyFocused: true, submit: activate)
             HStack(spacing: 4) {
                 Toggle("I agree to the", isOn: Binding(get: { model.acceptedTerms }, set: { model.acceptedTerms = $0 }))
                     .toggleStyle(.checkbox).disabled(model.submitting)
@@ -208,7 +191,9 @@ struct OnboardingScreen: View {
                 }
             }
             primary("Activate Bowser", enabled: model.canSubmit, action: activate)
-            back
+            Button("Restore existing access") {
+                perform("Sending a verification code…") { await model.requestRecovery() }
+            }.buttonStyle(.link).disabled(model.submitting)
         case .recovery:
             heading("Check your inbox", detail: "Enter the 8-digit verification code we sent to this address.")
             emailSummary
@@ -223,17 +208,6 @@ struct OnboardingScreen: View {
                     perform("Sending a verification code…") { await model.requestRecovery() }
                 }.buttonStyle(.link).disabled(model.submitting)
             }
-        case .thanks:
-            heading("You’re on the waitlist")
-            VStack(alignment: .leading, spacing: 4) {
-                Text("We’ll send your invite to").foregroundStyle(.secondary)
-                Text(model.email).fontWeight(.medium).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
-            }
-            primary("Use an invite code", enabled: true, action: model.enterInvite)
-            Button("Change email", action: model.editEmail).buttonStyle(.link)
-            Divider()
-            Link("Want in sooner? Say hi to @tealtoronto ↗", destination: URL(string: "https://x.com/tealtoronto")!)
-                .font(.callout)
         }
     }
 
@@ -256,7 +230,7 @@ struct OnboardingScreen: View {
     }
 
     private var back: some View {
-        Button(action: model.backToInvitation) { Label("Back", systemImage: "chevron.left") }
+        Button(action: model.backToActivation) { Label("Back", systemImage: "chevron.left") }
             .buttonStyle(.link).disabled(model.submitting)
     }
 

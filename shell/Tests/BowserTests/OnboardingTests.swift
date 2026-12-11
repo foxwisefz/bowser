@@ -11,6 +11,7 @@ final class OnboardingTests: XCTestCase {
             termsVersion: "2026-09-22", acceptedAt: Date())
         let encoded = try JSONEncoder().encode(request)
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertNil(object["inviteCode"])
         XCTAssertNil(object["trainingConsent"])
         object["trainingConsent"] = false
         let old = try JSONSerialization.data(withJSONObject: object)
@@ -42,15 +43,13 @@ final class OnboardingTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["BOWSER_LOCAL_REGISTRATION_TEST"] == "1" else {
             throw XCTSkip("Requires the local Phoenix server")
         }
-        let base = URL(string: ProcessInfo.processInfo.environment["BOWSER_TEST_API_ENDPOINT"] ?? "http://127.0.0.1:8080")!
-        let (data, response) = try await PrivateHTTP.send(URLRequest(url: base.appendingPathComponent("v1/setup")))
-        XCTAssertEqual(response.statusCode, 200)
-        let setup = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let base = try XCTUnwrap(URL(string: ProcessInfo.processInfo.environment["BOWSER_TEST_API_ENDPOINT"] ?? "http://127.0.0.1:8080"))
+        guard ["127.0.0.1", "localhost", "::1"].contains(base.host ?? "") else { return XCTFail("Expected loopback server") }
         let model = OnboardingModel(policy: policy, store: store()) {
             try await RegistrationService(endpoint: base.appendingPathComponent("v1/registrations")).submit($0)
         }
-        model.applySetup(setup)
-        model.inviteCode = try XCTUnwrap(ProcessInfo.processInfo.environment["BOWSER_TEST_INVITE"])
+        await model.refreshSetup(base: base)
+        XCTAssertNil(model.setupMessage)
         model.email = "swift-local-test@example.com"; model.acceptedTerms = true
         XCTAssertTrue(model.canSubmit)
         await model.submit()
@@ -78,15 +77,13 @@ final class OnboardingTests: XCTestCase {
 
     func testAllOnboardingStepsFitAndRender() async throws {
         _ = NSApplication.shared
-        let model = OnboardingModel(policy: policy, store: store(), requestRecoveryCode: { _ in "fixture" }, waitlist: { _ in }) { _ in throw RegistrationFailure.invalidResponse }
+        let model = OnboardingModel(policy: policy, store: store(), requestRecoveryCode: { _ in "fixture" }) { _ in throw RegistrationFailure.invalidResponse }
         for step in OnboardingStep.allCases {
             model.email = "person@example.com"
             switch step {
             case .email: model.editEmail()
-            case .invitation: model.continueWithEmail()
-            case .code: model.enterInvite(); model.hostedAvailable = false; model.setupMessage = "Can’t reach Bowser’s invitation service. Please try again."
+            case .activation: model.continueWithEmail(); model.hostedAvailable = false; model.setupMessage = "Can’t reach Bowser’s registration service. Please try again."
             case .recovery: await model.requestRecovery()
-            case .thanks: await model.joinWaitlist()
             }
             let sizes: [(name: String, rect: NSRect, appearance: NSAppearance.Name)] = [
                 ("light", NSRect(x: 0, y: 0, width: 760, height: 500), .aqua),
@@ -108,7 +105,7 @@ final class OnboardingTests: XCTestCase {
                 window.displayIfNeeded()
                 XCTAssertLessThanOrEqual(host.fittingSize.height, size.height)
                 XCTAssertLessThanOrEqual(host.fittingSize.width, size.width)
-                if [.email, .code, .recovery].contains(step) {
+                if [.email, .recovery].contains(step) {
                     let field = try XCTUnwrap(window.initialFirstResponder as? WelcomeEmailTextField)
                     XCTAssertGreaterThan(field.visibleRect.width, 100)
                     XCTAssertGreaterThan(field.visibleRect.height, 0)
@@ -122,23 +119,23 @@ final class OnboardingTests: XCTestCase {
         }
     }
 
-    func testEmailFirstBranchesAndWaitlistRetry() async {
-        let service = FailingThenSuccessfulWaitlist()
-        let model = OnboardingModel(policy: policy, store: store(), waitlist: { try await service.join($0) }) { _ in throw RegistrationFailure.invalidResponse }
-        model.continueWithEmail(); XCTAssertEqual(model.step, .email)
-        model.email = " person@example.com "; model.continueWithEmail()
-        XCTAssertEqual(model.email, "person@example.com"); XCTAssertEqual(model.step, .invitation)
-        model.enterInvite(); XCTAssertEqual(model.step, .code)
-        model.backToInvitation(); await model.joinWaitlist()
-        XCTAssertEqual(model.step, .invitation); XCTAssertNotNil(model.error)
-        await model.joinWaitlist(); XCTAssertEqual(model.step, .thanks)
-        model.editEmail(); model.email = "another@example.com"
-        XCTAssertFalse(model.waitlistJoined); XCTAssertTrue(model.canJoinWaitlist)
+    func testEmailLeadsDirectlyToActivation() async {
+        let model = OnboardingModel(policy: policy, store: store()) { request in
+            XCTAssertNil(request.inviteCode)
+            return RegistrationReceipt(registrationID: "registered", telemetryToken: "token", request: request)
+        }
+        model.continueWithEmail()
+        XCTAssertEqual(model.step, .email)
+        model.email = " person@example.com "
+        model.continueWithEmail()
+        XCTAssertEqual(model.email, "person@example.com")
+        XCTAssertEqual(model.step, .activation)
+        XCTAssertFalse(model.canSubmit)
+        model.acceptedTerms = true
+        await model.submit()
+        XCTAssertTrue(model.completed)
     }
-    actor FailingThenSuccessfulWaitlist {
-        var attempts = 0
-        func join(_ email: String) throws { attempts += 1; if attempts == 1 { throw URLError(.notConnectedToInternet) } }
-    }
+
     func testVerifiedRecoveryPersistsOriginalConsentWithoutRegisteringAgain() async throws {
         let request = RegistrationRequest(requestID: UUID(), email: "person@example.com", termsVersion: "old-terms", acceptedAt: Date())
         let disk = store()
@@ -180,8 +177,6 @@ final class OnboardingTests: XCTestCase {
 
     func testHostedSetupRequiresBothPublishedTermsAndConfiguredProvider() {
         let model = OnboardingModel(policy: policy, store: store()) { _ in throw RegistrationFailure.invalidResponse }
-        XCTAssertTrue(model.inviteCode.isEmpty)
-        model.inviteCode = "fixture"
         model.email = "person@example.com"; model.acceptedTerms = true
         model.applySetup(["hostedAI": true])
         XCTAssertFalse(model.canSubmit)
@@ -197,33 +192,18 @@ final class OnboardingTests: XCTestCase {
         XCTAssertNil(model.setupMessage)
     }
 
-    func testInviteAndSuccessfulRegistrationAreRequiredToFinish() async {
+    func testSuccessfulRegistrationIsRequiredToFinish() async {
         let model = OnboardingModel(policy: policy, store: store()) { _ in throw RegistrationFailure.inviteUnavailable }
         var finished = false
         model.onFinish = { finished = true }
         model.email = "person@example.com"; model.acceptedTerms = true
         model.finish()
         XCTAssertFalse(finished)
-        XCTAssertFalse(model.canSubmit)
-        model.inviteCode = "fixture"
         XCTAssertTrue(model.canSubmit)
         await model.submit()
         XCTAssertFalse(model.completed)
         XCTAssertFalse(finished)
         XCTAssertEqual(model.error, RegistrationFailure.inviteUnavailable.errorDescription)
-    }
-
-    func testJoiningWaitlistDoesNotActivateOrRequireHostedAI() async {
-        let model = OnboardingModel(policy: policy, store: store(), waitlist: { email in
-            XCTAssertEqual(email, "person@example.com")
-        }) { _ in XCTFail("Waitlist must not register"); throw RegistrationFailure.invalidResponse }
-        model.hostedAvailable = false
-        model.email = " person@example.com "
-        XCTAssertTrue(model.canJoinWaitlist)
-        await model.joinWaitlist()
-        XCTAssertTrue(model.waitlistJoined)
-        XCTAssertFalse(model.completed)
-        XCTAssertFalse(model.canJoinWaitlist)
     }
 
     func testEmailAndExplicitConsentAreBothRequired() async {
@@ -236,7 +216,6 @@ final class OnboardingTests: XCTestCase {
             XCTAssertFalse(model.canSubmit, bad)
             await model.submit()
         }
-        model.inviteCode = "fixture"
         model.email = " Person+tag@example.com \n"
         model.acceptedTerms = false
         XCTAssertFalse(model.canSubmit)
@@ -257,7 +236,6 @@ final class OnboardingTests: XCTestCase {
             XCTAssertNotNil(try? disk.load())
             events.append("guide")
         }
-        model.inviteCode = "fixture"
         model.email = "person@example.com"
         await model.submit()
         XCTAssertTrue(events.isEmpty, "No handoff before Terms acceptance")
@@ -273,7 +251,6 @@ final class OnboardingTests: XCTestCase {
         let model = OnboardingModel(policy: policy, store: disk) {
             RegistrationReceipt(registrationID: "fixture-id", telemetryToken: "fixture-token", request: $0)
         }
-        model.inviteCode = "fixture"
         model.email = " person@example.com "; model.acceptedTerms = true
         await model.submit()
         let receipt = try XCTUnwrap(model.receipt)
@@ -299,7 +276,6 @@ final class OnboardingTests: XCTestCase {
     func testRetryKeepsDraftConsentAndIdempotencyIdentity() async throws {
         let disk = store(), service = FailingThenSuccessfulService()
         let model = OnboardingModel(policy: policy, store: disk) { try await service.submit($0) }
-        model.inviteCode = "fixture"
         model.email = "person@example.com"; model.acceptedTerms = true
         await model.submit()
         XCTAssertNil(model.receipt)
@@ -314,10 +290,30 @@ final class OnboardingTests: XCTestCase {
         XCTAssertNotNil(model.receipt)
     }
 
-    func testPendingRedemptionSurvivesRelaunch() async throws {
+    func testRejectedLegacyInviteDoesNotBlockPublicRetry() async throws {
+        let disk = store()
+        let request = RegistrationRequest(requestID: UUID(), email: "person@example.com",
+            termsVersion: policy.termsVersion, acceptedAt: Date(), inviteCode: "OLD")
+        try disk.savePending(request)
+        let model = OnboardingModel(policy: policy, store: disk) { attempt in
+            if attempt.requestID == request.requestID {
+                XCTAssertEqual(attempt.inviteCode, "OLD")
+                throw RegistrationFailure.inviteUnavailable
+            }
+            XCTAssertNil(attempt.inviteCode)
+            return RegistrationReceipt(registrationID: "registered", telemetryToken: "token", request: attempt)
+        }
+        await model.submit()
+        XCTAssertFalse(model.completed)
+        XCTAssertNil(disk.loadPending())
+        await model.submit()
+        XCTAssertTrue(model.completed)
+    }
+
+    func testPendingRegistrationSurvivesRelaunch() async throws {
         let disk = store(), service = FailingThenSuccessfulService()
         let first = OnboardingModel(policy: policy, store: disk) { try await service.submit($0) }
-        first.email = "person@example.com"; first.inviteCode = "fixture"; first.acceptedTerms = true
+        first.email = "person@example.com"; first.acceptedTerms = true
         await first.submit()
         XCTAssertNotNil(disk.loadPending())
         let retry = OnboardingModel(policy: policy, store: disk) { try await service.submit($0) }
@@ -337,7 +333,6 @@ final class OnboardingTests: XCTestCase {
                 termsVersion: request.termsVersion, acceptedAt: request.acceptedAt)
             return RegistrationReceipt(registrationID: "wrong-request", telemetryToken: "fixture-token", request: other)
         }
-        model.inviteCode = "fixture"
         model.email = "person@example.com"; model.acceptedTerms = true
         await model.submit()
         XCTAssertNil(model.receipt)
