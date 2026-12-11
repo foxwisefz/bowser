@@ -5,7 +5,16 @@ import Darwin
 import BowserSurfaceKit
 @testable import Bowser
 
-@MainActor private final class HistoryFixture: ObservableObject, HistoryPresentation {
+@MainActor private final class HistoryFixture: ObservableObject, HistoryPresentation, HistorySettingsPresentation {
+    var allProfiles = false
+    var dateFilter = "all"
+    var hasMore = false
+    var searchError: String?
+    var recordingIssue: String?
+    func delete(_ items: [HistorySearchItem]) {}
+    func showSettings() {}
+    func showBrowser() {}
+    func loadMore() {}
     var profiles = [ProfileDisplay(id: "work", name: "Work", draft: .newProfile)]
     var selectedProfile = "work"
     var enabled = true
@@ -24,7 +33,8 @@ import BowserSurfaceKit
     var lastSaved: Date? = Date()
     func downloadModel() {}
     func search() {}
-    func open(_ item: HistorySearchItem) {}
+    var opened: String?
+    func open(_ item: HistorySearchItem) { opened = item.id }
     func delete(_ item: HistorySearchItem) {}
     func clear() {}
     func saveExclusions() {}
@@ -176,6 +186,49 @@ import BowserSurfaceKit
         try await renderSettings(enabled: true, name: "collapsed")
         try await renderSettings(enabled: false, name: "expanded")
     }
+    func testFilmstripNavigationAndFindRestoresSearch() async throws {
+        _ = NSApplication.shared
+        let model = HistoryFixture()
+        model.storageWarning = nil
+        model.results = (0..<4).map { index in
+            HistorySearchItem(id: String(index), url: "https://example.test/\(index)", title: "Page \(index)",
+                              snippet: "An orange website", seen: Date(), image: nil)
+        }
+        let context = BrowserScreenContext(kind: "history", model: model)
+        let host = NSHostingView(rootView: HistoryScreen(context: context))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 720),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        func press(_ key: String, code: UInt16) async throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+            window.sendEvent(event)
+            try await Task.sleep(for: .milliseconds(160))
+        }
+        try await Task.sleep(for: .milliseconds(230))
+        try await press("\r", code: 36)
+        XCTAssertEqual(context.values["historyPreviewID"] as? String, "0")
+        try await press("\u{f703}", code: 124)
+        XCTAssertEqual(context.values["historyPreviewID"] as? String, "1")
+        try await press("\r", code: 36)
+        XCTAssertEqual(model.opened, "1")
+        try await press("\u{f702}", code: 123)
+        XCTAssertEqual(context.values["historyPreviewID"] as? String, "0")
+        try await press("\u{1b}", code: 53)
+        XCTAssertEqual(context.values["historyPreviewID"] as? String, "")
+        try await press("\r", code: 36)
+        XCTAssertEqual(context.values["historyPreviewID"] as? String, "0")
+        context.focusSearchRequests.send()
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertEqual(context.values["historyPreviewID"] as? String, "")
+        XCTAssertTrue(window.firstResponder is NSTextView)
+        XCTAssertEqual(model.query, "orange website")
+    }
+
     func testVisualTimelineRendersAtBrowserSizes() async throws {
         _ = NSApplication.shared
         let model = HistoryFixture()
@@ -231,6 +284,12 @@ import BowserSurfaceKit
             XCTAssertLessThanOrEqual(first.maxX, collection.bounds.width + 1)
             try await savePreview(window, name: name)
         }
+        window.setContentSize(NSSize(width: 1080, height: 760))
+        window.appearance = NSAppearance(named: .aqua)
+        context.values["historyPreviewID"] = "2"
+        try await Task.sleep(for: .milliseconds(300))
+        try await savePreview(window, name: "album")
+        context.values["historyPreviewID"] = ""
         model.results = []
         model.enabled = false
         context.objectWillChange.send()

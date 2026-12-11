@@ -29,6 +29,12 @@ public struct Result: Equatable {
   }
 
 
+    public enum Scope: String, CaseIterable {
+        case all = "All", tabs = "Tabs", history = "History", commands = "Commands"
+    }
+    public var scope: Scope = .all
+    public var historyLoading = false
+    public var historyMessage: String?
     public let modScope = ModScopeChoice()
     public var results: [Result] = []
     public var historyResults: [HistorySearchItem] = []

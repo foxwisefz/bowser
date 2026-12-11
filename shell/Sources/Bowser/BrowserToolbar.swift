@@ -16,15 +16,101 @@ import AppKit
     private let loading: ToolbarLoadingLine
     private let editAddress: () -> Void
     private var controlsWidth: NSLayoutConstraint!
+    private var addressLimit: NSLayoutConstraint!
+
+    // Keep every item installed so the page and the address target never move.
+    private weak var trackingView: NSView?
+    private var trackingArea: NSTrackingArea?
+    private var hideTask: Task<Void, Never>?
+    private var pointerInside = false
+    private var capturing = false
+    private(set) var revealed = false
+
+    func trackTitlebar(in window: NSWindow) {
+        guard let frame = window.contentView?.superview else { return }
+        balanceAddress(in: window)
+        let top = window.contentLayoutRect.maxY
+        let bounds = NSRect(x: 0, y: top, width: window.frame.width, height: max(0, window.frame.height - top))
+        let rect = frame.convert(bounds, from: nil)
+        if trackingView !== frame || trackingArea?.rect != rect {
+            stopTracking()
+            trackingView = frame
+            let area = NSTrackingArea(rect: rect, options: [.activeInKeyWindow, .mouseEnteredAndExited],
+                                      owner: self, userInfo: nil)
+            frame.addTrackingArea(area)
+            trackingArea = area
+        }
+        setPointerInside(window.isKeyWindow && bounds.contains(window.mouseLocationOutsideOfEventStream))
+    }
+
+    func stopTracking() {
+        if let trackingArea { trackingView?.removeTrackingArea(trackingArea) }
+        trackingArea = nil
+        trackingView = nil
+        hideTask?.cancel()
+        hideTask = nil
+    }
+
+    @objc func mouseEntered(with event: NSEvent) {
+        guard event.trackingArea === trackingArea else { return }
+        setPointerInside(true)
+    }
+
+    @objc func mouseExited(with event: NSEvent) {
+        guard event.trackingArea === trackingArea else { return }
+        setPointerInside(false)
+    }
+
+    func setPointerInside(_ inside: Bool) {
+        pointerInside = inside
+        updateVisibility()
+    }
+
+    func setCapturing(_ active: Bool) {
+        capturing = active
+        updateVisibility()
+    }
+
+    private func updateVisibility() {
+        hideTask?.cancel()
+        hideTask = nil
+        if pointerInside || capturing || NSApp.isFullKeyboardAccessEnabled || NSWorkspace.shared.isVoiceOverEnabled {
+            setRevealed(true)
+        } else if revealed {
+            // Bridge brief excursions across the boundary without flicker.
+            hideTask = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.setRevealed(false)
+            }
+        }
+    }
+
+    private func setRevealed(_ show: Bool) {
+        guard revealed != show else { return }
+        revealed = show
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : (show ? 0.12 : 0.2)
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            for view in [controls, location.backdrop] {
+                view.animator().alphaValue = show ? 1 : 0
+            }
+        }
+    }
 
     init(controls: NSView, profile: NSView, loading: ToolbarLoadingLine,
          editAddress: @escaping () -> Void) {
         self.controls = controls; self.profile = profile; self.loading = loading
         self.editAddress = editAddress
         super.init()
+        controls.alphaValue = 0
         controls.translatesAutoresizingMaskIntoConstraints = false
         controlsWidth = controls.widthAnchor.constraint(equalToConstant: 202)
         NSLayoutConstraint.activate([controlsWidth, controls.heightAnchor.constraint(equalToConstant: 28)])
+        location.backdrop.frame = location.bounds
+        location.backdrop.autoresizingMask = [.width, .height]
+        location.backdrop.alphaValue = 0
+        location.addSubview(location.backdrop)
         location.isBordered = false
         location.font = .systemFont(ofSize: 13)
         location.lineBreakMode = .byTruncatingMiddle
@@ -39,8 +125,9 @@ import AppKit
         location.translatesAutoresizingMaskIntoConstraints = false
         let preferred = location.widthAnchor.constraint(equalToConstant: 480)
         preferred.priority = .defaultLow
+        addressLimit = location.widthAnchor.constraint(lessThanOrEqualToConstant: 480)
         NSLayoutConstraint.activate([preferred, location.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
-            location.widthAnchor.constraint(lessThanOrEqualToConstant: 600),
+            addressLimit,
             location.heightAnchor.constraint(equalToConstant: 28)])
         loading.translatesAutoresizingMaskIntoConstraints = false
         location.addSubview(loading)
@@ -57,12 +144,23 @@ import AppKit
         toolbar.allowsUserCustomization = false
         toolbar.centeredItemIdentifiers = [Self.locationID]
         updateLocation(url: nil, title: "", icon: nil)
+        updateVisibility()
     }
 
     @objc private func openAddress() { editAddress() }
 
     func setControlsWidth(_ width: CGFloat) {
-        if controlsWidth.constant != width { controlsWidth.constant = width }
+        guard controlsWidth.constant != width else { return }
+        controlsWidth.constant = width
+        if let window = trackingView?.window { balanceAddress(in: window) }
+    }
+
+    private func balanceAddress(in window: NSWindow) {
+        // Leave matching space on the right for the traffic lights and actions
+        // on the left. In small windows, favor a readable domain over symmetry.
+        let leading = controlsWidth.constant + 112
+        let width = min(480, max(210, window.frame.width - 2 * leading))
+        if addressLimit.constant != width { addressLimit.constant = width }
     }
 
     func setProfileVisible(_ visible: Bool) {
@@ -119,13 +217,19 @@ import AppKit
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: identifier)
+        item.isBordered = false
         switch identifier {
         case Self.controlsID: item.view = controls; item.label = "Browser controls"
         case Self.locationID: item.view = location; item.label = "Address and search"
-        case Self.profileID: item.view = profile; item.label = "Profile"
+        case Self.profileID:
+            // This is a status indicator, with no action for AppKit to validate.
+            item.autovalidates = false
+            item.isEnabled = true
+            item.view = profile
+            item.label = "Profile"
         default: return nil
         }
-        item.visibilityPriority = identifier == Self.locationID ? .high : .standard
+        item.visibilityPriority = identifier == Self.controlsID ? .standard : .high
         return item
     }
 }
@@ -133,6 +237,16 @@ import AppKit
 /// One native button owns the whole address target, including its focus ring.
 /// The field-shaped background distinguishes it from the toolbar's commands.
 @MainActor final class BrowserLocationButton: NSButton {
+    final class Backdrop: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func draw(_ dirtyRect: NSRect) {
+            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 9, yRadius: 9)
+            NSColor.separatorColor.setStroke()
+            path.lineWidth = 0.5
+            path.stroke()
+        }
+    }
+    let backdrop = Backdrop()
     private var hoverArea: NSTrackingArea?
     private var hovered = false
 
@@ -157,15 +271,37 @@ import AppKit
     override func draw(_ dirtyRect: NSRect) {
         let path = outline
         let hover = hovered && window?.isKeyWindow == true
-        NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.15 : hover ? 0.10 : 0.065).setFill()
+        NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.15 : hover ? 0.08 : 0).setFill()
         path.fill()
         let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-        (highContrast ? NSColor.secondaryLabelColor : NSColor.separatorColor).setStroke()
-        path.lineWidth = highContrast ? 1.5 : 0.5
-        path.stroke()
+        if highContrast { NSColor.secondaryLabelColor.setStroke(); path.lineWidth = 1.5; path.stroke() }
         super.draw(dirtyRect)
     }
 
     override func drawFocusRingMask() { outline.fill() }
     override var focusRingMaskBounds: NSRect { bounds }
+}
+
+extension Profile {
+    /// Preserve a custom emoji, or give a profile without artwork its own initial.
+    @MainActor var toolbarMark: NSImage {
+        let symbol = icon?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let initial = name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1).uppercased()
+        let text = (symbol.isEmpty ? (initial.isEmpty ? "?" : initial) : String(symbol.prefix(1))) as NSString
+        let tint = color ?? .controlAccentColor
+        return NSImage(size: NSSize(width: 22, height: 22), flipped: false) { rect in
+            if symbol.isEmpty {
+                tint.withAlphaComponent(0.26).setFill()
+                NSBezierPath(ovalIn: rect).fill()
+            }
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: symbol.isEmpty ? 12 : 17, weight: .semibold),
+                .foregroundColor: NSColor.labelColor
+            ]
+            let size = text.size(withAttributes: attributes)
+            text.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2),
+                      withAttributes: attributes)
+            return true
+        }
+    }
 }

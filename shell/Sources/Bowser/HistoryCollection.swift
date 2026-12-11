@@ -10,6 +10,7 @@ import BowserSurfaceKit
     let collapsed: Set<String>
     let gallery: Bool
     let showTopics: Bool
+    let showsMatches: Bool
     let showProfiles: Bool
     let hasMore: Bool
     let searchIdentity: [String]
@@ -60,7 +61,7 @@ import BowserSurfaceKit
             let nextItems = next.sessions.flatMap(\.items)
             let resetScroll = parent.searchIdentity != next.searchIdentity
             let layoutChanged = parent.gallery != next.gallery
-            let reload = items != nextItems || parent.collapsed != next.collapsed
+            let reload = resetScroll || items != nextItems || parent.collapsed != next.collapsed
                 || parent.showTopics != next.showTopics || parent.showProfiles != next.showProfiles
                 || parent.hasMore != next.hasMore || layoutChanged
             let selectionChanged = parent.selection != next.selection
@@ -77,6 +78,7 @@ import BowserSurfaceKit
                 items = nextItems
                 let layout = collection.collectionViewLayout as? HistoryCollectionLayout
                 layout?.gallery = next.gallery
+                layout?.showsMatches = next.showsMatches
                 layout?.sections = next.sessions.enumerated().map { section, session in
                     HistoryCollectionLayout.Section(
                         cards: cardCount(section),
@@ -152,6 +154,7 @@ import BowserSurfaceKit
         let footer: Bool
     }
     var gallery = false
+    var showsMatches = false
     var sections: [Section] = []
     private var attributes: [IndexPath: NSCollectionViewLayoutAttributes] = [:]
     private var ordered: [NSCollectionViewLayoutAttributes] = []
@@ -163,9 +166,9 @@ import BowserSurfaceKit
         let width = collection.enclosingScrollView?.contentSize.width ?? collection.bounds.width
         guard width > 0 else { attributes = [:]; ordered = []; size = .zero; return }
         let columnGap: CGFloat = 14
-        let columns = gallery ? max(1, Int((width + columnGap) / (208 + columnGap))) : 1
+        let columns = gallery ? max(1, Int((width + columnGap) / (245 + columnGap))) : 1
         let cardWidth = (width - CGFloat(columns - 1) * columnGap) / CGFloat(columns)
-        let cardHeight: CGFloat = gallery ? 198 : 60
+        let cardHeight: CGFloat = gallery ? min(214, cardWidth * 0.56) + (showsMatches ? 96 : 78) : (showsMatches ? 80 : 60)
         let rowGap: CGFloat = gallery ? 14 : 0
         var y: CGFloat = 4
         attributes = [:]; ordered = []

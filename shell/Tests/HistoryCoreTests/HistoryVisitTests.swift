@@ -30,6 +30,22 @@ final class HistoryVisitTests: XCTestCase {
         XCTAssertEqual(try reopened.stats().records, 1)
         XCTAssertEqual(try reopened.browse(query: "orange").count, 2)
     }
+    func testBrowseShowsMatchingPassageEvenAfterNewContentAndSupportsPartialWords() throws {
+        let store = try HistoryStore(directory: root, profile: "work")
+        var page = page("Reading list")
+        try store.visit(id: UUID().uuidString, record: page)
+        page.text = String(repeating: "something else ", count: 80) + "Alpine railway schedules"
+        try store.ingest(page)
+        page.seen = now.addingTimeInterval(30)
+        page.text = "Alpine weather forecast"
+        try store.ingest(page)
+        let hits = try store.browse(query: "alpine rail")
+        XCTAssertEqual(hits.count, 1)
+        XCTAssertTrue(try XCTUnwrap(hits.first).record.text.contains("railway"))
+        XCTAssertTrue(try store.browse(query: "alpine submarine").isEmpty)
+        XCTAssertTrue(try XCTUnwrap(store.browse().first).record.text.contains("forecast"))
+    }
+
     func testBrowseFiltersDatesDomainsAndTitlesWithoutModelOrContent() throws {
         let store = try HistoryStore(directory: root, profile: "work")
         for (index, url) in ["https://example.test", "https://sub.example.test:8443/page", "https://notexample.test", "https://other.test"].enumerated() {

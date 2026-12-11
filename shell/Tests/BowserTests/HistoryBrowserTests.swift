@@ -13,10 +13,9 @@ import BowserSurfaceKit
         NSApp.delegate = app
         let profiles = Profile.all
         let model = HistoryController.shared
-        let originalProfile = model.selectedProfile, originalScope = model.allProfiles
+        let originalProfile = model.selectedProfile
         defer {
             model.selectedProfile = originalProfile
-            model.allProfiles = originalScope
             Profile.all = profiles
             NSApp.delegate = originalDelegate
         }
@@ -35,14 +34,14 @@ import BowserSurfaceKit
         workWindow.orderOut(nil)
 
         model.selectedProfile = work.id
-        model.allProfiles = true
+        historyTab.historyTab?.allProfiles = true
         model.showBrowser()
         XCTAssertTrue(workWindow.isVisible)
         XCTAssertTrue(workBrowser.activeTab === historyTab)
         XCTAssertEqual(workBrowser.tabs.count, existingTabCount)
         XCTAssertEqual(personalBrowser.tabs.count, 1)
         XCTAssertEqual(model.selectedProfile, work.id)
-        XCTAssertFalse(model.allProfiles)
+        XCTAssertEqual(historyTab.historyTab?.allProfiles, false)
 
         personalWindow.orderOut(nil)
         model.open(HistorySearchItem(id: "fixture", url: "about:blank", title: "", snippet: "", seen: Date(), image: nil, profile: "default"))
@@ -50,6 +49,31 @@ import BowserSurfaceKit
         XCTAssertEqual(personalBrowser.tabs.count, 2)
         XCTAssertEqual(personalBrowser.activeTab.profileId, "default")
         XCTAssertTrue(workBrowser.activeTab === historyTab)
+    }
+
+    func testHistoryWindowsKeepIndependentQueriesAndProfiles() async throws {
+        _ = NSApplication.shared
+        let work = Profile(id: UUID().uuidString, name: "Work", tint: nil, icon: nil, uuid: UUID().uuidString)
+        let a = BrowserWindowController(profile: work)
+        let b = BrowserWindowController(profile: .defaultProfile)
+        defer { a.window?.close(); b.window?.close() }
+        a.activeTab.load(urlString: EngineView.historyURL)
+        let first = try XCTUnwrap(a.activeTab.historyTab)
+        first.query = "railway"
+        first.siteFilter = "rail.example"
+        b.activeTab.load(urlString: EngineView.historyURL)
+        let second = try XCTUnwrap(b.activeTab.historyTab)
+        XCTAssertEqual(second.selectedProfile, "default")
+        XCTAssertEqual(second.query, "")
+        second.dateFilter = "week"
+        second.allProfiles = true
+        second.query = "garden"
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(first.query, "railway")
+        XCTAssertEqual(first.siteFilter, "rail.example")
+        XCTAssertEqual(first.selectedProfile, work.id)
+        XCTAssertEqual(first.dateFilter, "all")
+        XCTAssertFalse(first.allProfiles)
     }
 
     func testFilteringRetiresPreviousResultsAndWeekIncludesTodayAndSixPriorDates() async throws {
@@ -63,7 +87,7 @@ import BowserSurfaceKit
             let url = "https://day\(age).example.test"
             try store.visit(id: UUID().uuidString, record: HistoryRecord(url: url, title: "Day \(age)", text: "", seen: date))
         }
-        let model = HistoryController(directory: root)
+        let model = HistoryTabModel(source: HistoryController(directory: root), profile: "default")
         func waitForResults() async throws {
             let deadline = Date().addingTimeInterval(5)
             while model.isSearching && Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
@@ -140,7 +164,7 @@ import BowserSurfaceKit
         let prefs: [String: Any] = [id: ["enabled": true, "images": false, "days": 90, "exclusions": []]]
         try JSONSerialization.data(withJSONObject: prefs).write(to: root.appendingPathComponent("preferences.json"))
         let controller = HistoryController(directory: root)
-        controller.selectedProfile = id
+        let browser = HistoryTabModel(source: controller, profile: id)
         let profile = Profile(id: id, name: "Fixture", tint: nil, icon: nil, uuid: id)
         if !CaptureMode.shared.isEnabled { CaptureMode.shared.toggleCaptureMode() }
         defer { if CaptureMode.shared.isEnabled { CaptureMode.shared.toggleCaptureMode() } }
@@ -159,22 +183,22 @@ import BowserSurfaceKit
             XCTAssertEqual(engine.webView.title, "Fixture \(index)")
         }
         try await Task.sleep(for: .milliseconds(150))
-        controller.search()
-        for _ in 0..<100 { if !controller.isSearching { break }; try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertEqual(controller.results.count, 2, "The private tab must not record a visit in its enabled profile")
-        XCTAssertTrue(controller.results.allSatisfy(\.isVisit))
-        XCTAssertEqual(Set(controller.results.map(\.title)), ["Fixture 0", "Fixture 1"])
-        XCTAssertNotNil(controller.lastSaved)
-        XCTAssertNil(controller.recordingIssue)
+        browser.search()
+        for _ in 0..<100 { if !browser.isSearching { break }; try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(browser.results.count, 2, "The private tab must not record a visit in its enabled profile")
+        XCTAssertTrue(browser.results.allSatisfy(\.isVisit))
+        XCTAssertEqual(Set(browser.results.map(\.title)), ["Fixture 0", "Fixture 1"])
+        XCTAssertNotNil(browser.lastSaved)
+        XCTAssertNil(browser.recordingIssue)
         let hits = await controller.search(profile: id, query: "Fixture 1")
         XCTAssertEqual(hits.count, 1)
         // A same-document navigation is a new visit, without a WebKit commit.
         _ = try await engines[0].webView.evaluateJavaScript("history.pushState({}, '', '/next');document.title='Next page'")
         try await Task.sleep(for: .milliseconds(250))
-        controller.search()
-        for _ in 0..<100 { if !controller.isSearching { break }; try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertEqual(controller.results.count, 3)
-        XCTAssertEqual(controller.results.first?.title, "Next page")
+        browser.search()
+        for _ in 0..<100 { if !browser.isSearching { break }; try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(browser.results.count, 3)
+        XCTAssertEqual(browser.results.first?.title, "Next page")
         // Loading the same URL again must remain a distinct real visit.
         engines[1].webView.loadHTMLString("<title>Revisited page</title><p>Again</p>", baseURL: URL(string: "https://history.test/1"))
         for _ in 0..<200 {
@@ -182,17 +206,18 @@ import BowserSurfaceKit
             try await Task.sleep(for: .milliseconds(20))
         }
         try await Task.sleep(for: .milliseconds(150))
-        controller.search()
-        for _ in 0..<100 { if !controller.isSearching { break }; try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertEqual(controller.results.count, 4)
-        XCTAssertEqual(controller.results.filter { $0.url == "https://history.test/1" }.count, 2)
-        controller.delete(controller.results)
-        for _ in 0..<100 { if controller.results.isEmpty { break }; try await Task.sleep(for: .milliseconds(20)) }
+        browser.search()
+        for _ in 0..<100 { if !browser.isSearching { break }; try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(browser.results.count, 4)
+        XCTAssertEqual(browser.results.filter { $0.url == "https://history.test/1" }.count, 2)
+        controller.delete(browser.results)
+        for _ in 0..<100 { if browser.results.isEmpty { break }; try await Task.sleep(for: .milliseconds(20)) }
         for engine in engines { controller.recordVisit(engine) }
-        controller.search()
-        for _ in 0..<100 { if !controller.isSearching { break }; try await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertEqual(controller.results, [])
-        XCTAssertNil(controller.lastSaved)
+        browser.search()
+        for _ in 0..<100 { if !browser.isSearching { break }; try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(browser.results, [])
+        XCTAssertNil(browser.lastSaved)
+        controller.selectedProfile = id
         controller.enabled = false
     }
 }

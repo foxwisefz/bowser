@@ -580,8 +580,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func showHistory(in owner: BrowserWindowController?, profile: String? = nil) {
         let tab: EngineView
         if let owner, let existing = owner.tabs.first(where: { $0.currentURLString == EngineView.historyURL }) {
-            HistoryController.shared.selectedProfile = owner.profile.id
-            HistoryController.shared.allProfiles = false
+            if let profile {
+                existing.historyTab?.selectedProfile = profile
+                existing.historyTab?.allProfiles = false
+            }
             owner.activate(existing, focusPage: false)
             tab = existing
         } else if let owner {

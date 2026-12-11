@@ -5,6 +5,107 @@ import BowserSurfaceKit
 @testable import Bowser
 
 final class CommandBarTests: XCTestCase {
+  @MainActor func testScopedNavigationKeepsDraftAndNeverSearchesWebOnAMiss() async throws {
+    _ = NSApplication.shared
+    let state = CommandPaletteState()
+    state.query = "studio"
+    state.placeholder = "Search tabs, history, commands, or the web"
+    state.tabs = {
+      [.init(id: 1, title: "Studio · Spring collection", url: "https://design.example/collections", profile: "default"),
+       .init(id: 2, title: "Studio calendar", url: "https://calendar.example/week", profile: "default"),
+       .init(id: 3, title: "Private studio", url: "https://private.example", profile: "other")]
+    }
+    state.historyResults = [.init(id: "a", url: "https://archive.example/photographs", title: "Inside the studio",
+        snippet: "A photo essay about the objects we keep.", seen: Date(), image: nil)]
+    state.commands = { ["settings": "Settings window (⌘,)", "mods": "Mods — Manage your mods"] }
+    var chosen: CommandPaletteState.Result?
+    state.choose = { chosen = $0 }
+    state.command = { _ in XCTFail("No matching command should run") }
+    let view = CommandPaletteRenderer(state: state)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 200),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = view
+    defer { window.close() }
+    var width: CGFloat = 640
+    state.resize = { [weak window] height in window?.setContentSize(NSSize(width: width, height: height)) }
+    view.activateScreen()
+    window.makeKeyAndOrderFront(nil)
+    state.focus()
+    let field = try XCTUnwrap(view.subviews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
+    let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+    let filters = try XCTUnwrap(view.subviews.compactMap { $0 as? NSSegmentedControl }.first)
+    let next = #selector(NSResponder.insertTab(_:))
+    let previous = #selector(NSResponder.insertBacktab(_:))
+    func press(_ selector: Selector) {
+      XCTAssertTrue(view.control(field, textView: editor, doCommandBy: selector))
+      XCTAssertEqual(field.stringValue, "studio")
+    }
+    func preview(_ name: String) async throws {
+      guard let directory = ProcessInfo.processInfo.environment["BOWSER_PALETTE_RENDER_DIR"] else { return }
+      view.layoutSubtreeIfNeeded()
+      try await writeWindowPreview(window, to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
+    }
+    window.appearance = NSAppearance(named: .aqua)
+    try await preview("all")
+    let direct = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+      timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r",
+      charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+    XCTAssertTrue(window.performKeyEquivalent(with: direct))
+    XCTAssertEqual(chosen?.query, "studio")
+    XCTAssertNil(chosen?.tab)
+    XCTAssertNil(chosen?.history)
+    chosen = nil
+    press(next)
+    XCTAssertEqual(state.scope, .tabs)
+    XCTAssertEqual(state.results.compactMap { $0.tab?.id }, [1, 2])
+    press(#selector(NSResponder.moveUp(_:)))
+    XCTAssertEqual(state.selected, 1)
+    press(#selector(NSResponder.moveDown(_:)))
+    XCTAssertEqual(state.selected, 0)
+    press(next)
+    XCTAssertEqual(state.scope, .history)
+    XCTAssertEqual(state.results.compactMap { $0.history?.id }, ["a"])
+    XCTAssertTrue(field.sendAction(field.action, to: field.target))
+    XCTAssertEqual(chosen?.history?.id, "a")
+    chosen = nil
+    press(next)
+    XCTAssertTrue(state.results.isEmpty)
+    XCTAssertTrue(field.sendAction(field.action, to: field.target))
+    XCTAssertNil(chosen)
+    press(previous)
+    XCTAssertEqual(state.scope, .history)
+    filters.selectedSegment = 0
+    XCTAssertTrue(filters.sendAction(filters.action, to: filters.target))
+    XCTAssertEqual(state.scope, .all)
+    XCTAssertTrue(field.currentEditor() === editor)
+    width = 320
+    window.appearance = NSAppearance(named: .darkAqua)
+    state.refresh()
+    view.layoutSubtreeIfNeeded()
+    XCTAssertLessThanOrEqual(filters.frame.maxX, width)
+    try await preview("narrow")
+    width = 640
+    state.query = ""
+    state.historyResults = []
+    state.results = []
+    state.refresh()
+    try await preview("start")
+    state.scope = .commands
+    state.refresh()
+    try await preview("commands")
+  }
+
+  @MainActor func testCommandDirectoryAndTabFilterExposeMatchesBeyondQuickResults() {
+    let tabs = (1...20).map { CommandBar.TabCandidate(id: UInt64($0), title: "Page \($0)",
+        url: "https://www.example.test/\($0)", profile: "default") }
+    XCTAssertEqual(PaletteSuggestions.suggestions(query: "page", tabs: tabs, profile: "default",
+        active: nil, tabsOnly: true).compactMap(\.tab).count, 20)
+    let commands = Dictionary(uniqueKeysWithValues: (1...15).map { ("tool\($0)", "Show item \($0)") })
+    XCTAssertTrue(PaletteSuggestions.actions(query: ":", commands: commands).contains { $0.query == ":tool9" })
+    XCTAssertEqual(PaletteSuggestions.actions(query: "item show 9", commands: commands, showAll: true).map(\.query), [":tool9"])
+  }
+
   @MainActor func testLocationAndNewTabUseTheirCapturedTabWhileCommandSearchUsesItsWindow() throws {
     let owner = BrowserWindowController(profile: .defaultProfile)
     let otherWindow = BrowserWindowController(profile: .defaultProfile)
@@ -172,8 +273,8 @@ final class CommandBarTests: XCTestCase {
     XCTAssertEqual(ids("changed", changed), [2])
     XCTAssertEqual(ids("cafe", []), [])
     let emptyFields = [tab(1, "Named", "https://one.test"), tab(2, "", "https://two.test"), tab(3, "New tab", "")]
-    XCTAssertEqual(ids("", emptyFields), [2, 3, 1])
-    XCTAssertEqual(CommandBar.suggestions(query: "", tabs: emptyFields, profile: "default", active: 2).compactMap { $0.tab?.id }, [3, 1])
+    XCTAssertEqual(ids("", emptyFields), [1, 2, 3], "Recent order wins over empty titles")
+    XCTAssertEqual(CommandBar.suggestions(query: "", tabs: emptyFields, profile: "default", active: 2).compactMap { $0.tab?.id }, [1, 3])
     let many = (1...10).map { tab(UInt64($0), "Mail item", "https://example.test/\($0)") }
         + [tab(11, "Mail", "https://exact.test")]
     XCTAssertEqual(ids("mail", many), [11, 1, 2, 3, 4])
@@ -188,7 +289,7 @@ final class CommandBarTests: XCTestCase {
     let commands = ["settings": "Settings", "mods": "Manage mods", "reload": "Reload page"]
     XCTAssertEqual(PaletteSuggestions.actions(query: ":set", commands: commands).map(\.query), [":settings"])
     XCTAssertEqual(PaletteSuggestions.actions(query: "reload", commands: commands).map(\.query), [":reload"])
-    XCTAssertEqual(PaletteSuggestions.actions(query: "", commands: commands).map(\.query), [":mods", ":settings", ":task"])
+    XCTAssertEqual(PaletteSuggestions.actions(query: "", commands: commands).map(\.query), [":mods", ":settings"])
   }
 
   @MainActor func testExactActionIsSelectedAndEnterRunsIt() throws {

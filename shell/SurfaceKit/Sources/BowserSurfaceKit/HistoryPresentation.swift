@@ -15,52 +15,44 @@ public struct HistorySearchItem: Equatable, Identifiable, Sendable {
         self.profile = profile; self.key = key ?? id; self.isVisit = isVisit
     }
 }
-@MainActor public protocol HistoryPresentation: AnyObject {
+@MainActor public protocol HistoryDisplay: AnyObject {
     var profiles: [ProfileDisplay] { get }
     var selectedProfile: String { get set }
+    var enabled: Bool { get }
+    var searchError: String? { get }
+    var recordingIssue: String? { get }
+    var status: String { get }
+    var storageText: String { get }
+    var storageWarning: String? { get }
+    func search()
+}
+
+public protocol HistorySettingsPresentation: HistoryDisplay {
     var enabled: Bool { get set }
     var includeImages: Bool { get set }
     var retentionDays: Int { get set }
     var excludedSites: String { get set }
+    var isDownloading: Bool { get }
+    var modelReady: Bool { get }
+    func downloadModel()
+    func showBrowser()
+    func clear()
+    func saveExclusions()
+}
+
+public protocol HistoryPresentation: HistoryDisplay {
     var query: String { get set }
     var allProfiles: Bool { get set }
     var dateFilter: String { get set }
     var siteFilter: String { get set }
     var hasMore: Bool { get }
     var lastSaved: Date? { get }
-    var searchError: String? { get }
-    var recordingIssue: String? { get }
     var results: [HistorySearchItem] { get }
-    var status: String { get }
-    var storageText: String { get }
-    var storageWarning: String? { get }
     var isSearching: Bool { get }
-    var isDownloading: Bool { get }
-    var modelReady: Bool { get }
-    func downloadModel()
-    func search()
     func open(_ item: HistorySearchItem)
-    func delete(_ item: HistorySearchItem)
     func delete(_ items: [HistorySearchItem])
     func loadMore()
     func showSettings()
-    func showBrowser()
-    func clear()
-    func saveExclusions()
-}
-
-public extension HistoryPresentation {
-    var allProfiles: Bool { get { false } set {} }
-    var dateFilter: String { get { "all" } set {} }
-    var siteFilter: String { get { "" } set {} }
-    var hasMore: Bool { false }
-    var lastSaved: Date? { nil }
-    var searchError: String? { nil }
-    var recordingIssue: String? { nil }
-    func delete(_ items: [HistorySearchItem]) { items.forEach { delete($0) } }
-    func loadMore() {}
-    func showSettings() {}
-    func showBrowser() {}
 }
 
 public struct HistorySession: Identifiable, Sendable {

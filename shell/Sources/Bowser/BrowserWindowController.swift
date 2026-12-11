@@ -136,24 +136,25 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             hosting.onAction = { [weak self] event in self?.nativeToolbarAction(event) }
             nativeToolbar = hosting
             clusterHosting = fallback
-            profileBadge.font = .systemFont(ofSize: 11, weight: .semibold)
+            profileBadge.font = .systemFont(ofSize: 12, weight: .medium)
             profileBadge.lineBreakMode = .byTruncatingTail
             profileBadge.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             profilePortrait.imageScaling = .scaleProportionallyUpOrDown
             profileIdentity.orientation = .horizontal
             profileIdentity.alignment = .centerY
-            profileIdentity.spacing = 4
+            profileIdentity.spacing = 6
             profileIdentity.addArrangedSubview(profilePortrait)
             profileIdentity.addArrangedSubview(profileBadge)
             NSLayoutConstraint.activate([
-                profilePortrait.widthAnchor.constraint(equalToConstant: 20),
-                profilePortrait.heightAnchor.constraint(equalToConstant: 20)])
+                profilePortrait.widthAnchor.constraint(equalToConstant: 22),
+                profilePortrait.heightAnchor.constraint(equalToConstant: 22)])
             let toolbar = BrowserToolbar(controls: hosting, profile: profileIdentity, loading: loadingLine) { [weak self] in
                 guard let self else { return }
                 self.openLocationAction(nil)
             }
             browserToolbar = toolbar
             window.toolbar = toolbar.toolbar
+            toolbar.trackTitlebar(in: window)
         }
         refreshProfileBadge()
 
@@ -647,17 +648,21 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func refreshProfileBadge() {
-        let hidden = Profile.all.count <= 1 || SiteAppConfiguration.current != nil
+        // A single unconfigured Default window needs no badge. A named
+        // profile is useful context even before a second profile is added.
+        let plainDefault = profile.id == "default" && profile.name == "Default" &&
+            profile.icon == nil && profile.tint == nil && (profile.character == nil || profile.character == "bowser")
+        let hidden = (Profile.all.count <= 1 && plainDefault) || SiteAppConfiguration.current != nil
         profileIdentity.isHidden = hidden || isCaptureMode
         if isCaptureMode { captureHiddenViews[ObjectIdentifier(profileIdentity)] = (profileIdentity, hidden) }
+        profileBadge.stringValue = profile.name
+        profileBadge.textColor = .labelColor
+        profileBadge.isHidden = (window?.frame.width ?? 0) < 600
+        profilePortrait.image = profile.avatar?.image ?? profile.toolbarMark
+        let identity = "\(profile.name) profile"
+        profileIdentity.toolTip = identity
+        profilePortrait.setAccessibilityLabel(identity)
         browserToolbar?.setProfileVisible(!hidden)
-        profileBadge.stringValue = profile.label
-        profileBadge.textColor = profile.color ?? .secondaryLabelColor
-        profileBadge.isHidden = hidden
-        profilePortrait.image = profile.avatar?.image
-        profilePortrait.isHidden = profileBadge.isHidden || profilePortrait.image == nil
-        profilePortrait.toolTip = profile.avatar?.title
-        profilePortrait.setAccessibilityLabel(profile.avatar.map { "\($0.title), \(profile.name) profile" })
     }
 
     /// The brain changed the profile list (edited in Settings): re-read our
@@ -768,7 +773,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         )
     }
 
-    func windowDidResize(_ notification: Notification) { syncModButtons() }
+    func windowDidResize(_ notification: Notification) {
+        if let window {
+            profileBadge.isHidden = window.frame.width < 600
+            browserToolbar?.trackTitlebar(in: window)
+        }
+        syncModButtons()
+    }
 
     func focusOmnibar() {
         CommandBar.shared.show(for: self)
@@ -805,6 +816,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         guard inputs != lastToolbarInputs else { return }
         controlsWidth = 202 + modWidth + (hasResource ? 27 : 0)
         browserToolbar.setControlsWidth(controlsWidth)
+        browserToolbar.setCapturing(inputs.capturing)
         let tint = profile.color?.usingColorSpace(.sRGB)
         let payload: [String: Any] = [
             "revealed": true, "modWidth": modWidth, "colors": theme.colors,
@@ -888,6 +900,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         pendingTabPreviewCapture?.cancel()
         pendingTabPreviewCapture = nil
+        browserToolbar?.stopTracking()
         nativeToolbar?.retire()
         container.releaseLocalState()
         detachWebsiteLayout()
@@ -900,7 +913,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         activeTab = nil
     }
 
+    func windowDidResignKey(_ notification: Notification) { browserToolbar?.setPointerInside(false) }
+
     func windowDidBecomeKey(_ notification: Notification) {
+        if let window { browserToolbar?.trackTitlebar(in: window) }
         (NSApp.delegate as? AppDelegate)?.rebuildModMenuItems()
         // Panels ride with the focused browser window (bowser-browser-fwz).
         if let window { SurfaceManager.shared.orderAllFront(parent: window) }
@@ -942,11 +958,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func windowDidFailToExitFullScreen(_ window: NSWindow) { NativeModuleRuntime.toolbar.clearTransition(window); NativeModuleRuntime.surfaces.clearTransition(window) }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
+        if let window { browserToolbar?.trackTitlebar(in: window) }
         if isCaptureMode { setCaptureMode(true) }
         UserDefaults.standard.set(true, forKey: Self.fullscreenKey(for: profile))
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
+        if let window { browserToolbar?.trackTitlebar(in: window) }
         if isCaptureMode { setCaptureMode(true) }
         guard (NSApp.delegate as? AppDelegate)?.isTerminating != true else { return }
         UserDefaults.standard.set(false, forKey: Self.fullscreenKey(for: profile))

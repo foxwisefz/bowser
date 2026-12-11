@@ -18,7 +18,7 @@ import BowserSurfaceKit
     private weak var target: BrowserWindowController?
     private weak var destinationTab: EngineView?
     private var targetURL = ""
-    private var historyQuery = ""
+    private var historyQuery: String?
     private var historyTask: Task<Void, Never>?
     func show(for controller: BrowserWindowController, invocation: Invocation = .commands) {
         guard SiteAppConfiguration.current == nil, let window = controller.window else { return }
@@ -44,11 +44,16 @@ import BowserSurfaceKit
         targetURL = source?.currentURLString ?? ""
         state.modScope.reset(url: targetURL, faviconPath: source?.faviconPath)
         state.opensInCurrentTab = destinationTab != nil
+        state.scope = .all
         state.selected = 0
         state.results = []
         state.profile = controller.profile.id; state.active = source?.webviewId
-        historyQuery = ""; state.historyResults = []; historyTask?.cancel()
-        state.placeholder = state.opensInCurrentTab ? "Search or enter an address" : "Search tabs, history, or the web"
+        historyQuery = nil
+        state.historyResults = []
+        state.historyLoading = false
+        state.historyMessage = nil
+        historyTask?.cancel()
+        state.placeholder = state.opensInCurrentTab ? "Search or enter an address" : "Search tabs, history, commands, or the web"
         panel.fit(to: window, height: panel.frame.height)
         state.refresh()
         panel.makeKeyAndOrderFront(nil)
@@ -74,7 +79,11 @@ import BowserSurfaceKit
         return true
     }
 
-    func hide() { historyTask?.cancel(); state.modScope.freeze(); panel?.orderOut(nil) }
+    func hide() {
+        historyTask?.cancel()
+        state.modScope.freeze()
+        panel?.orderOut(nil)
+    }
     func receiveScope(id: String, choice: String) {
         state.modScope.receive(id: id, choice: choice)
     }
@@ -106,11 +115,18 @@ import BowserSurfaceKit
             BrainBridge.shared.send(["op": "event", "event": "modsmith_scope", "request_id": id, "text": text, "host": host])
         }
         state.commands = { [weak self] in ChromeSurface.commands(for: self?.target?.profile.id ?? "default") }
-        state.tabs = {
-            BrowserWindowController.all.flatMap { controller in controller.tabs.map {
-                TabCandidate(id: $0.webviewId, title: $0.webView.title ?? "", url: $0.currentURLString ?? "",
-                    profile: controller.profile.id, favicon: $0.faviconPath)
-            } }
+        state.tabs = { [weak self] in
+            guard let owner = self?.target else { return [] }
+            let windows = [owner] + BrowserWindowController.all.filter { $0 !== owner && $0.profile.id == owner.profile.id }
+            return windows.flatMap { window in
+                let tabs = Dictionary(uniqueKeysWithValues: window.tabs.map { ($0.webviewId, $0) })
+                let recent = window.focusedTabIDs.compactMap { tabs[$0] }
+                let seen = Set(window.focusedTabIDs)
+                return (recent + window.tabs.filter { !seen.contains($0.webviewId) }).map {
+                    TabCandidate(id: $0.webviewId, title: $0.currentTitle, url: $0.currentURLString ?? "",
+                                 profile: window.profile.id, favicon: $0.faviconPath)
+                }
+            }
         }
         state.resize = { [weak panel] height in
             guard let panel, let window = panel.browserOwner?.window else { return }
@@ -150,16 +166,34 @@ import BowserSurfaceKit
   }
 
     private func searchHistory(_ query: String) {
-        let key = state.profile + "\n" + query
+        let scope = state.scope
+        let key = state.profile + "\n" + scope.rawValue + "\n" + query
         guard historyQuery != key else { return }
-        historyQuery = key; state.historyResults = []; historyTask?.cancel()
-        guard query.count >= 2, !query.hasPrefix(":"), !query.hasPrefix("http") else { return }
+        historyQuery = key
+        historyTask?.cancel()
+        state.historyResults = []
+        state.historyMessage = nil
+        state.historyLoading = false
+        guard scope == .history || (scope == .all && query.count >= 2 && !query.hasPrefix(":")) else { return }
         let profile = state.profile
-        historyTask = Task {
-            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            let found = await HistoryController.shared.search(profile: profile, query: query)
-            guard !Task.isCancelled, self.historyQuery == key, self.state.profile == profile else { return }
-            state.historyResults = found; state.refresh()
+        state.historyLoading = true
+        historyTask = Task { [weak self] in
+            if !query.isEmpty {
+                do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
+            }
+            guard let self, !Task.isCancelled else { return }
+            let found = await HistoryController.shared.search(profile: profile, query: query) { matches in
+                guard !Task.isCancelled, self.historyQuery == key, !matches.isEmpty else { return }
+                self.state.historyResults = matches
+                self.state.refresh()
+            }
+            guard !Task.isCancelled, self.historyQuery == key else { return }
+            self.state.historyLoading = false
+            self.state.historyResults = found
+            if scope == .history && found.isEmpty && query.isEmpty {
+                self.state.historyMessage = "No saved pages in this profile"
+            }
+            self.state.refresh()
         }
     }
 

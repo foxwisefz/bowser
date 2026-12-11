@@ -322,9 +322,13 @@ public final class HistoryStore {
     public func browse(query: String = "", after: Date? = nil, before: Date? = nil, host: String = "", limit: Int = 60) throws -> [HistoryHit] {
         let query = String(query.prefix(512)).trimmingCharacters(in: .whitespacesAndNewlines)
         let terms = query.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.prefix(20)
-        let match = terms.isEmpty ? "\"\"" : terms.map { "\"\($0)\"" }.joined(separator: " OR ")
+        let match = terms.isEmpty ? "\"\"" : terms.map { "\"\($0)\"*" }.joined(separator: " AND ")
         let stmt = try statement("""
-        WITH matching_urls AS (SELECT r.url FROM words JOIN records r ON r.rowid=words.rowid WHERE words MATCH ?1),
+        WITH matches AS MATERIALIZED (
+          SELECT r.url, r.seen, snippet(words, 1, '', '', '…', 18) AS passage
+          FROM words JOIN records r ON r.rowid=words.rowid WHERE words MATCH ?1
+        ),
+        matching_urls AS (SELECT url FROM matches),
         items AS (
           SELECT v.id,v.url,v.title,COALESCE((SELECT r.text || char(10) || r.appearance FROM records r WHERE r.url=v.url ORDER BY r.seen DESC LIMIT 1),'') AS text,
             '' AS appearance,v.seen,v.preview AS image,1 AS is_visit,v.host
@@ -336,7 +340,9 @@ public final class HistoryStore {
             AND r.rowid=(SELECT r2.rowid FROM records r2 WHERE r2.url=r.url ORDER BY r2.seen DESC LIMIT 1)
             AND (?2='' OR r.url IN matching_urls OR instr(lower(r.title || ' ' || r.url),lower(?2))>0)
         )
-        SELECT url,title,text,appearance,seen,image,id,is_visit FROM items
+        SELECT url,title,CASE WHEN ?2='' THEN text ELSE COALESCE(
+          (SELECT NULLIF(passage,'') FROM matches WHERE matches.url=items.url ORDER BY seen DESC LIMIT 1),text)
+          END,appearance,seen,image,id,is_visit FROM items
         WHERE seen>=?3 AND seen<?4
           AND (?5='' OR host=?5 OR host LIKE ?6 ESCAPE '\\')
         ORDER BY seen DESC,id LIMIT ?7

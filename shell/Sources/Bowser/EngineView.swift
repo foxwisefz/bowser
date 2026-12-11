@@ -109,6 +109,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private(set) var historyNavigationCommitted = false
     static let historyURL = "bowser://history"
     private var historyPage: NSView?
+    private(set) var historyTab: HistoryTabModel?
     private weak var historyScreenContext: BrowserScreenContext?
     var isHistoryPage: Bool { historyPage != nil }
 
@@ -445,7 +446,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func reloadPage() {
-        if isHistoryPage { historyController.search(); return }
+        if isHistoryPage { historyTab?.search(); return }
         if let url = failedNavigationURL { load(urlString: url); return }
         if resumePageIfNeeded() { return }
         // Stopping the very first response leaves WebKit with no history item
@@ -606,11 +607,11 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         pendingRestoreURL = nil
         requestedURL = url.absoluteString
         if url.absoluteString == Self.historyURL {
-            historyController.selectedProfile = profileId
-            historyController.allProfiles = false
             webView.stopLoading(); webView.isHidden = true
             if historyPage == nil {
-                let screen = LiveBrowserScreen(kind: "history", model: historyController) { [weak self] context in
+                let model = HistoryTabModel(source: historyController, profile: profileId)
+                historyTab = model
+                let screen = LiveBrowserScreen(kind: "history", model: model) { [weak self] context in
                     self?.historyScreenContext = context
                 }
                 let page = NSHostingView(rootView: screen)
@@ -623,11 +624,11 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
             BrainBridge.shared.send(["op":"event", "event":"url_changed", "webview":webviewId, "url":Self.historyURL])
             BrainBridge.shared.send(["op":"event", "event":"title_changed", "webview":webviewId, "title":"History"])
             BrainBridge.shared.send(["op":"event", "event":"load_status", "webview":webviewId, "status":2])
-            historyController.search()
+            historyTab?.search()
             BrowserWindowController.host(of: webviewId)?.engineDidPaint(self)
             return
         }
-        historyPage?.removeFromSuperview(); historyPage = nil; webView.isHidden = false
+        historyPage?.removeFromSuperview(); historyPage = nil; historyTab = nil; webView.isHidden = false
         if !hasRenderedContent { showLoadingCover() }
         failedNavigationURL = nil
         showCachedFavicon(for: url)
@@ -798,7 +799,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         SiteAppBadge.shared.clear(id: webviewId)
         EngineView.live.removeValue(forKey: webviewId)
         historyController.forget(self)
-        historyPage?.removeFromSuperview(); historyPage = nil
+        historyPage?.removeFromSuperview(); historyPage = nil; historyTab = nil
         var closed: [String: Any] = ["op": "event", "event": "webview_closed", "webview": webviewId]
         if archived { closed["archived"] = true }
         BrainBridge.shared.send(closed)

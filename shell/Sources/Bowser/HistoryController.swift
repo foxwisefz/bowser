@@ -4,20 +4,20 @@ import Combine
 import HistoryCore
 import BowserSurfaceKit
 
-private struct HistoryPreferences: Codable {
+fileprivate struct HistoryPreferences: Codable {
     var enabled = false
     var images = true
     var days = 90
     var exclusions: [String] = []
 }
 
-@MainActor final class HistoryController: NSObject, ObservableObject, HistoryPresentation, WKScriptMessageHandler {
+@MainActor final class HistoryController: NSObject, ObservableObject, HistorySettingsPresentation, WKScriptMessageHandler {
     static let shared = HistoryController()
     private let directory: URL
     private var preferencesFile: URL { directory.appendingPathComponent("preferences.json") }
-    private var preferences: [String: HistoryPreferences] = [:]
-    private let worker: HistoryWorkerClient
-    private let repository: HistoryRepository
+    fileprivate var preferences: [String: HistoryPreferences] = [:]
+    fileprivate let worker: HistoryWorkerClient
+    fileprivate let repository: HistoryRepository
     private struct Visit {
         var id = UUID().uuidString
         var url: String
@@ -30,10 +30,9 @@ private struct HistoryPreferences: Codable {
     }
     private var visits: [UInt64: Visit] = [:]
     private var urlChanges: [UInt64: Task<Void, Never>] = [:]
-    private var recordingErrors: [String: String] = [:]
-    private var settingsError: String?
+    fileprivate var recordingErrors: [String: String] = [:]
+    fileprivate var settingsError: String?
     var recordingIssue: String? { settingsError ?? recordingErrors[selectedProfile] }
-    private var resultLimit = 60
     private var timer: Timer?
     private var subscriptions: Set<AnyCancellable> = []
     private var pressure: DispatchSourceMemoryPressure?
@@ -47,29 +46,22 @@ private struct HistoryPreferences: Codable {
     private var pending: [(String, HistoryRecord)] = []
     private var processing = false
     private var indexCounts: [String: Int] = [:]
-    private var profileStats: [String: HistoryStats] = [:]
+    fileprivate var profileStats: [String: HistoryStats] = [:]
     private var suppressedPages: [UInt64: String] = [:]
-    private var lastWork = Date.distantPast
+    fileprivate var lastWork = Date.distantPast
     private var queryTask: Task<Void, Never>?
-    private var revision = 0
+    fileprivate var revision = 0
     @Published var selectedProfile = "default" {
         didSet {
             excludedSites = settings.exclusions.joined(separator: "\n")
             presentStats()
             refreshStatus()
-            search(clearResults: oldValue != selectedProfile)
+            search()
         }
     }
     @Published var excludedSites = ""
-    @Published var query = "" { didSet { search(clearResults: oldValue != query) } }
-    @Published var allProfiles = false { didSet { search(clearResults: oldValue != allProfiles) } }
-    @Published var dateFilter = "all" { didSet { search(clearResults: oldValue != dateFilter) } }
-    @Published var siteFilter = "" { didSet { search(clearResults: oldValue != siteFilter) } }
-    @Published private(set) var hasMore = false
-    @Published private(set) var lastSaved: Date?
     @Published private(set) var searchError: String?
-    @Published private(set) var results: [HistorySearchItem] = []
-    @Published private(set) var isSearching = false
+    fileprivate let historyChanged = PassthroughSubject<Void, Never>()
     @Published private(set) var status = "Enable history search to remember pages you visit."
     @Published private(set) var storageText = "Up to 128 MB and 10,000 items per profile."
     @Published private(set) var storageWarning: String?
@@ -126,6 +118,7 @@ private struct HistoryPreferences: Codable {
         }
         preferences = updated; settingsError = nil
         revision += 1; pending.removeAll { $0.0 == selectedProfile }
+        historyChanged.send()
         let profile = selectedProfile, generation = revision
         Task { await repository.invalidate(profile: profile, generation: generation) }
         if !value.enabled { visits = visits.filter { EngineView.live[$0.key]?.profileId != profile } }
@@ -212,6 +205,12 @@ private struct HistoryPreferences: Codable {
         return nil
     }
     private func refreshStatus() {
+        let message = status(for: selectedProfile)
+        if status != message { status = message }
+    }
+    fileprivate func status(for profile: String) -> String {
+        let recordingIssue = settingsError ?? recordingErrors[profile]
+        let enabled = preferences[profile]?.enabled == true
         let message: String
         if let recordingIssue { message = recordingIssue }
         else if !enabled { message = "Visit recording is off for this profile. Saved history is still available." }
@@ -220,7 +219,7 @@ private struct HistoryPreferences: Codable {
         else if let error = HistoryModelDownload.shared.error { message = error }
         else if let workerError { message = workerError }
         else { message = modelReady ? "Saving visits and page content on this Mac." : "Saving visits. Download the model to search by description and appearance." }
-        if status != message { status = message }
+        return message
     }
     func refresh() {
         let anyEnabled = preferences.values.contains(where: \.enabled)
@@ -248,7 +247,7 @@ private struct HistoryPreferences: Codable {
         if !limited, let view { capturePreview(view) }
         refreshStatus()
         if !limited { drain() }
-        if Date().timeIntervalSince(lastWork) > 30 && !processing && !isSearching { worker.stop() }
+        if Date().timeIntervalSince(lastWork) > 30 && !processing { worker.stop() }
     }
     /// One bounded preview per committed page, only after it settles in the foreground.
     /// Calls, private pages, exclusions and visible editable/sensitive content skip it.
@@ -345,19 +344,22 @@ private struct HistoryPreferences: Codable {
             } catch { if revision == generation && !isResourceLimited { workerError = "History indexing paused. It will retry automatically."; retryAfter = Date().addingTimeInterval(60) } }
         }
     }
-    private func updateStats(_ stats: HistoryStats?, profile: String) {
+    fileprivate func updateStats(_ stats: HistoryStats?, profile: String) {
         guard let stats else { return }
         indexCounts[profile] = stats.pending
         profileStats[profile] = stats
-        guard selectedProfile == profile || allProfiles else { return }
-        presentStats()
+        if selectedProfile == profile { presentStats() }
+        else { objectWillChange.send() }
     }
     private func presentStats() {
-        lastSaved = allProfiles ? profileStats.values.compactMap(\.lastVisit).max() : profileStats[selectedProfile]?.lastVisit
-        guard let stats = profileStats[selectedProfile] else {
-            storageText = "Up to 128 MB and 10,000 items per profile."; storageWarning = nil; return
+        (storageText, storageWarning) = storage(for: selectedProfile)
+    }
+    fileprivate func storage(for profile: String) -> (String, String?) {
+        guard let stats = profileStats[profile] else {
+            return ("Up to 128 MB and 10,000 items per profile.", nil)
         }
-        storageText = "\((stats.visits ?? 0).formatted()) visits · \(stats.records.formatted()) content captures · \(ByteCountFormatter.string(fromByteCount: stats.bytes, countStyle: .memory)) of 128 MB · \(stats.pending) awaiting visual search"
+        let storageText = "\((stats.visits ?? 0).formatted()) visits · \(stats.records.formatted()) content captures · \(ByteCountFormatter.string(fromByteCount: stats.bytes, countStyle: .memory)) of 128 MB · \(stats.pending) awaiting visual search"
+        let storageWarning: String?
         switch stats.capacityState {
         case .normal: storageWarning = nil
         case .nearLimit:
@@ -366,28 +368,140 @@ private struct HistoryPreferences: Codable {
             let count = cleanup.removedCount.formatted(), noun = cleanup.removedCount == 1 ? "item" : "items"
             storageWarning = "History reached its limit. \(count) older \(noun) removed in total to stay within 128 MB and 10,000 items. Last removal: \(cleanup.lastRemovedAt.formatted(date: .abbreviated, time: .shortened))."
         }
+        return (storageText, storageWarning)
     }
     static func item(_ hit: HistoryHit, profile: String = "") -> HistorySearchItem {
         HistorySearchItem(id: profile + ":" + hit.id, url: hit.record.url, title: hit.record.title,
             snippet: String(hit.record.content.prefix(240)), seen: hit.record.seen, image: hit.record.image,
             profile: profile, key: hit.id, isVisit: hit.isVisit == true)
     }
-    func search(profile: String, query: String) async -> [HistorySearchItem] {
+    func search(profile: String, query: String,
+                onLocalMatches: (([HistorySearchItem]) -> Void)? = nil) async -> [HistorySearchItem] {
         guard preferences[profile] != nil else { return [] }
         lastWork = Date()
         do {
             let (hits, stats) = try await repository.browse(profile: profile, query: query, limit: 20, days: preferences[profile]?.days ?? 90)
             updateStats(stats, profile: profile)
-            var found = hits
-            if !query.isEmpty, !isResourceLimited, modelReady {
-                if let response = try? await worker.send(HistoryRequest("search", profile: profile, query: query, days: preferences[profile]?.days ?? 90)), response.error == nil {
-                    let urls = Set(found.map { $0.record.url })
-                    found += response.hits.filter { !urls.contains($0.record.url) }
-                }
+            func uniquePages(_ hits: [HistoryHit]) -> [HistorySearchItem] {
+                var seen = Set<String>()
+                return hits.filter {
+                    seen.insert($0.record.url).inserted && HistoryPolicy.permits($0.record.url, exclusions: self.preferences[profile]?.exclusions ?? [])
+                }.prefix(20).map { Self.item($0, profile: profile) }
             }
-            var seen = Set<String>()
-            return found.filter { seen.insert($0.record.url).inserted && HistoryPolicy.permits($0.record.url, exclusions: preferences[profile]?.exclusions ?? []) }.prefix(20).map { Self.item($0, profile: profile) }
+            guard !Task.isCancelled else { return [] }
+            let local = uniquePages(hits)
+            guard !query.isEmpty, !isResourceLimited, modelReady, local.count < 20 else { return local }
+            onLocalMatches?(local)
+            let request = HistoryRequest("search", profile: profile, query: query, days: preferences[profile]?.days ?? 90)
+            guard let response = try? await worker.send(request), response.error == nil else { return local }
+            return uniquePages(hits + response.hits)
         } catch { searchError = "History could not be read. Your saved data has not been cleared."; return [] }
+    }
+    /// Settings only needs the current storage figures, never a tab's search results.
+    func search() {
+        let profile = selectedProfile
+        queryTask?.cancel()
+        searchError = nil
+        queryTask = Task {
+            do {
+                let (_, stats) = try await repository.browse(profile: profile, limit: 1, days: settings.days)
+                if !Task.isCancelled { updateStats(stats, profile: profile) }
+            } catch { if !Task.isCancelled { searchError = "History could not be read." } }
+        }
+    }
+    func open(_ item: HistorySearchItem) {
+        (NSApp.delegate as? AppDelegate)?.reopenHistoryPage(item.url, profile: item.profile.isEmpty ? selectedProfile : item.profile)
+    }
+    func delete(_ item: HistorySearchItem) { delete([item]) }
+    func delete(_ items: [HistorySearchItem], onFailure: @escaping (String) -> Void = { _ in }) {
+        revision += 1; worker.stop(); stopCapture(); pending.removeAll()
+        let generation = revision
+        let groups = Dictionary(grouping: items, by: { $0.profile.isEmpty ? selectedProfile : $0.profile })
+        let ids = Set(items.map(\.key))
+        for (id, visit) in visits.filter({ ids.contains($0.value.id) }) {
+            suppressedPages[id] = visit.url; visits.removeValue(forKey: id)
+        }
+        Task {
+            do {
+                for (profile, items) in groups {
+                    let stats = try await repository.delete(profile: profile, visits: items.filter(\.isVisit).map(\.key), records: items.filter { !$0.isVisit }.map(\.key), generation: generation)
+                    updateStats(stats, profile: profile)
+                }
+                historyChanged.send(); search()
+            } catch {
+                historyChanged.send()
+                onFailure("Some selected history could not be deleted. Retry to finish.")
+            }
+        }
+    }
+    func clear() {
+        revision += 1; pending.removeAll { $0.0 == selectedProfile }
+        for view in EngineView.live.values where view.profileId == selectedProfile {
+            suppressedPages[view.webviewId] = view.webView.url?.absoluteString
+        }
+        worker.stop(); stopCapture()
+        let profile = selectedProfile, generation = revision
+        visits = visits.filter { EngineView.live[$0.key]?.profileId != profile }
+        Task {
+            do { let stats = try await repository.delete(profile: profile, all: true, generation: generation); updateStats(stats, profile: profile); historyChanged.send(); search() }
+            catch { searchError = "History could not be cleared. Your saved data remains available." }
+        }
+    }
+    func saveExclusions() {
+        let rules = HistoryPolicy.normalizedExclusions(excludedSites)
+        change { $0.exclusions = rules }
+        guard settings.exclusions == rules else { return }
+        excludedSites = rules.joined(separator: "\n")
+        let profile = selectedProfile, generation = revision
+        Task {
+            do {
+                for host in rules { let stats = try await repository.delete(profile: profile, host: host, generation: generation); updateStats(stats, profile: profile) }
+                historyChanged.send(); search()
+            } catch { searchError = "Excluded-site history could not be removed. Retry to finish." }
+        }
+    }
+}
+
+/// A History tab owns its search task, filters and cursor. Capture, storage and
+/// the embedding worker remain shared with Settings and the command palette.
+@MainActor final class HistoryTabModel: ObservableObject, HistoryPresentation {
+    private let source: HistoryController
+    private var subscriptions = Set<AnyCancellable>()
+    private var queryTask: Task<Void, Never>?
+    private var resultLimit = 60
+    @Published var selectedProfile: String { didSet { search(clearResults: oldValue != selectedProfile) } }
+    @Published var query = "" { didSet { search(clearResults: oldValue != query) } }
+    @Published var allProfiles = false { didSet { search(clearResults: oldValue != allProfiles) } }
+    @Published var dateFilter = "all" { didSet { search(clearResults: oldValue != dateFilter) } }
+    @Published var siteFilter = "" { didSet { search(clearResults: oldValue != siteFilter) } }
+    @Published private(set) var hasMore = false
+    @Published private(set) var searchError: String?
+    @Published private(set) var results: [HistorySearchItem] = []
+    @Published private(set) var isSearching = false
+
+    init(source: HistoryController, profile: String) {
+        self.source = source
+        selectedProfile = profile
+        source.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &subscriptions)
+        source.historyChanged.sink { [weak self] in self?.search(clearResults: true) }.store(in: &subscriptions)
+    }
+
+    var profiles: [ProfileDisplay] { source.profiles }
+    var enabled: Bool { source.preferences[selectedProfile]?.enabled == true }
+    var recordingIssue: String? { source.settingsError ?? source.recordingErrors[selectedProfile] }
+    var status: String { source.status(for: selectedProfile) }
+    var storageText: String { source.storage(for: selectedProfile).0 }
+    var storageWarning: String? { source.storage(for: selectedProfile).1 }
+    var lastSaved: Date? {
+        allProfiles ? source.profileStats.values.compactMap(\.lastVisit).max() : source.profileStats[selectedProfile]?.lastVisit
+    }
+    func open(_ item: HistorySearchItem) { source.open(item) }
+    func delete(_ items: [HistorySearchItem]) {
+        source.delete(items) { [weak self] error in self?.searchError = error }
+    }
+    func showSettings() {
+        source.selectedProfile = selectedProfile
+        source.showSettings()
     }
     func search() {
         search(clearResults: false)
@@ -404,11 +518,15 @@ private struct HistoryPreferences: Codable {
     private func performSearch() {
         queryTask?.cancel()
         let profiles = allProfiles ? self.profiles.map(\.id) : [selectedProfile]
-        let query = query, generation = revision, date = dateFilter, site = siteFilter, limit = resultLimit
+        let query = query, generation = source.revision, date = dateFilter, site = siteFilter, limit = resultLimit
         isSearching = true
         searchError = nil
-        queryTask = Task {
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        queryTask = Task { [weak self] in
+            guard let self else { return }
+            if !query.isEmpty && limit == 60 {
+                do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
             let calendar = Calendar.current
             let today = calendar.startOfDay(for: Date())
             let after: Date?
@@ -422,83 +540,36 @@ private struct HistoryPreferences: Codable {
             var found: [HistorySearchItem] = []
             do {
                 for profile in profiles {
-                    let (hits, stats) = try await repository.browse(profile: profile, query: query, after: after, before: before, host: site, limit: limit + 1, days: preferences[profile]?.days ?? 90)
-                    guard !Task.isCancelled, revision == generation else { return }
-                    updateStats(stats, profile: profile)
-                    found += hits.filter { HistoryPolicy.permits($0.record.url, exclusions: preferences[profile]?.exclusions ?? []) }.map { Self.item($0, profile: profile) }
+                    let (hits, stats) = try await source.repository.browse(profile: profile, query: query, after: after, before: before, host: site, limit: limit + 1, days: source.preferences[profile]?.days ?? 90)
+                    guard !Task.isCancelled, source.revision == generation else { return }
+                    source.updateStats(stats, profile: profile)
+                    found += hits.filter { HistoryPolicy.permits($0.record.url, exclusions: source.preferences[profile]?.exclusions ?? []) }.map { HistoryController.item($0, profile: profile) }
                 }
                 found.sort { $0.seen > $1.seen }
                 hasMore = found.count > limit
                 results = Array(found.prefix(limit)); isSearching = false
                 // Publish ordinary search first; semantic enrichment never blocks the list.
-                if !query.isEmpty, !isResourceLimited, modelReady {
+                if !query.isEmpty, !source.isResourceLimited, source.modelReady {
+                    source.lastWork = Date()
                     for profile in profiles {
-                        guard !Task.isCancelled, !isResourceLimited else { return }
-                        guard let response = try? await worker.send(HistoryRequest("search", profile: profile, query: query, days: preferences[profile]?.days ?? 90)), response.error == nil else { continue }
-                        guard !Task.isCancelled, revision == generation else { return }
+                        guard !Task.isCancelled, !source.isResourceLimited else { return }
+                        guard let response = try? await source.worker.send(HistoryRequest("search", profile: profile, query: query, days: source.preferences[profile]?.days ?? 90)), response.error == nil else { continue }
+                        guard !Task.isCancelled, source.revision == generation else { return }
                         let urls = Set(found.filter { $0.profile == profile }.map(\.url))
                         let extra = response.hits.filter { hit in
                             let host = URL(string: hit.record.url)?.host ?? ""
                             return !urls.contains(hit.record.url) && (after == nil || hit.record.seen >= after!) && (before == nil || hit.record.seen < before!)
                                 && (site.isEmpty || host == site || host.hasSuffix("." + site))
-                                && HistoryPolicy.permits(hit.record.url, exclusions: preferences[profile]?.exclusions ?? [])
-                        }.map { Self.item($0, profile: profile) }
+                                && HistoryPolicy.permits(hit.record.url, exclusions: source.preferences[profile]?.exclusions ?? [])
+                        }.map { HistoryController.item($0, profile: profile) }
                         found += extra
                         results = Array(found.prefix(limit))
                     }
                 }
             } catch {
-                guard !Task.isCancelled, revision == generation else { return }
+                guard !Task.isCancelled, source.revision == generation else { return }
                 isSearching = false; searchError = "History could not be read. Retry to reconnect; your saved data has not been cleared."
             }
-        }
-    }
-    func open(_ item: HistorySearchItem) {
-        (NSApp.delegate as? AppDelegate)?.reopenHistoryPage(item.url, profile: item.profile.isEmpty ? selectedProfile : item.profile)
-    }
-    func delete(_ item: HistorySearchItem) { delete([item]) }
-    func delete(_ items: [HistorySearchItem]) {
-        revision += 1; worker.stop(); stopCapture(); pending.removeAll()
-        let generation = revision
-        let groups = Dictionary(grouping: items, by: { $0.profile.isEmpty ? selectedProfile : $0.profile })
-        let ids = Set(items.map(\.key))
-        for (id, visit) in visits.filter({ ids.contains($0.value.id) }) {
-            suppressedPages[id] = visit.url; visits.removeValue(forKey: id)
-        }
-        Task {
-            do {
-                for (profile, items) in groups {
-                    let stats = try await repository.delete(profile: profile, visits: items.filter(\.isVisit).map(\.key), records: items.filter { !$0.isVisit }.map(\.key), generation: generation)
-                    updateStats(stats, profile: profile)
-                }
-                search()
-            } catch { searchError = "Some selected history could not be deleted. Retry to finish." }
-        }
-    }
-    func clear() {
-        revision += 1; pending.removeAll { $0.0 == selectedProfile }
-        for view in EngineView.live.values where view.profileId == selectedProfile {
-            suppressedPages[view.webviewId] = view.webView.url?.absoluteString
-        }
-        worker.stop(); stopCapture()
-        let profile = selectedProfile, generation = revision
-        visits = visits.filter { EngineView.live[$0.key]?.profileId != profile }
-        Task {
-            do { let stats = try await repository.delete(profile: profile, all: true, generation: generation); updateStats(stats, profile: profile); search() }
-            catch { searchError = "History could not be cleared. Your saved data remains available." }
-        }
-    }
-    func saveExclusions() {
-        let rules = HistoryPolicy.normalizedExclusions(excludedSites)
-        change { $0.exclusions = rules }
-        guard settings.exclusions == rules else { return }
-        excludedSites = rules.joined(separator: "\n")
-        let profile = selectedProfile, generation = revision
-        Task {
-            do {
-                for host in rules { let stats = try await repository.delete(profile: profile, host: host, generation: generation); updateStats(stats, profile: profile) }
-                search()
-            } catch { searchError = "Excluded-site history could not be removed. Retry to finish." }
         }
     }
 }

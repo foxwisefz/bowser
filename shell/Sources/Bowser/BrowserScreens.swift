@@ -1031,7 +1031,7 @@ struct HistoryScreen: View {
     @ObservedObject var context: BrowserScreenContext
     private var model: any HistoryPresentation { context.model as! any HistoryPresentation }
     @State private var selection: Set<String> = []
-    @State private var preview: HistorySearchItem?
+    private var previewID: Binding<String> { context.binding("historyPreviewID", default: "") }
     @State private var pendingDeletion: [HistorySearchItem] = []
     @State private var showStatus = false
     @State private var showSiteFilter = false
@@ -1039,8 +1039,8 @@ struct HistoryScreen: View {
     @State private var collapsed: Set<String> = []
     @State private var querySelection: TextSelection?
     @FocusState private var searching: Bool
-    private var gallery: Bool { context.binding("historyGallery", default: false).wrappedValue }
-    private var showTopics: Bool { context.binding("historySiteLabels", default: true).wrappedValue }
+    private var gallery: Bool { context.binding("historyGallery", default: true).wrappedValue }
+    private var showTopics: Bool { context.binding("historySiteLabels", default: false).wrappedValue }
     private var filterIdentity: [String] { [model.selectedProfile, String(model.allProfiles), model.query, model.dateFilter, model.siteFilter] }
     private var filtered: Bool { !model.query.isEmpty || !model.siteFilter.isEmpty || model.dateFilter != "all" }
     private let dates = [("all", "All time"), ("today", "Today"), ("yesterday", "Yesterday"), ("week", "Last 7 days")]
@@ -1060,15 +1060,15 @@ struct HistoryScreen: View {
                         Image(systemName: "gearshape").frame(width: 26, height: 26)
                     }.buttonStyle(.borderless).accessibilityLabel("History settings").help("History settings")
                 }
-                .padding(.bottom, compact ? 14 : 20)
+                .padding(.bottom, 12)
                 if compact {
                     searchField
                     filterControls.padding(.top, 9)
                 } else {
                     HStack(spacing: 12) { searchField; filterControls }
                 }
-                Divider().padding(.top, compact ? 13 : 20).padding(.bottom, 12)
-                if !model.results.isEmpty { resultsToolbar }
+                Divider().padding(.top, 14).padding(.bottom, 8)
+                if !model.results.isEmpty && previewID.wrappedValue.isEmpty { resultsToolbar }
                 if !model.allProfiles, let warning = model.storageWarning {
                     Label(warning, systemImage: "externaldrive.badge.exclamationmark")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
@@ -1080,21 +1080,25 @@ struct HistoryScreen: View {
                         Button("Refresh") { model.search() }
                     }.padding(.vertical, 8)
                 }
-                if model.results.isEmpty { emptyState } else { collection }
+                if model.results.isEmpty { emptyState } else { timeline }
             }
-            .padding(.horizontal, compact ? 18 : 36).padding(.top, compact ? 18 : 26)
+            .padding(.horizontal, compact ? 18 : 36).padding(.top, 18)
             .frame(maxWidth: 1080, maxHeight: .infinity, alignment: .topLeading)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear { model.search(); searching = true }
         .onReceive(context.focusSearchRequests) {
+            previewID.wrappedValue = ""
             searching = true
             let query = model.query
             querySelection = TextSelection(range: query.startIndex..<query.endIndex)
         }
-        .onChange(of: filterIdentity) { _, _ in selection.removeAll(); collapsed.removeAll(); preview = nil }
-        .onChange(of: model.results.map(\.id)) { _, ids in selection.formIntersection(ids) }
+        .onChange(of: filterIdentity) { _, _ in selection.removeAll(); collapsed.removeAll(); previewID.wrappedValue = "" }
+        .onChange(of: model.results.map(\.id)) { _, ids in
+            selection.formIntersection(ids)
+            if !previewID.wrappedValue.isEmpty && !ids.contains(previewID.wrappedValue) { dismissPreview() }
+        }
         .alert("Delete \(pendingDeletion.count == 1 ? "this entry" : "these \(pendingDeletion.count) entries")?", isPresented: Binding(
             get: { !pendingDeletion.isEmpty }, set: { if !$0 { pendingDeletion = [] } }
         ), presenting: pendingDeletion) { entries in
@@ -1105,7 +1109,6 @@ struct HistoryScreen: View {
             let names = model.profiles.filter { profiles.contains($0.id) }.map(\.name).joined(separator: ", ")
             Text("This removes the selected history\(names.isEmpty ? "" : " from \(names)"). Deleting the last visit to a page also removes its saved content. This cannot be undone.")
         }
-        .sheet(item: $preview) { previewSheet($0) }
     }
 
     private var profilePicker: some View {
@@ -1153,8 +1156,9 @@ struct HistoryScreen: View {
     private var searchField: some View {
         HStack(spacing: 9) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search history", text: Binding(get: { model.query }, set: { model.query = $0 }), selection: $querySelection)
+            TextField("Search titles, sites and page text", text: Binding(get: { model.query }, set: { model.query = $0 }), selection: $querySelection)
                 .textFieldStyle(.plain).font(.system(size: 15)).focused($searching)
+                .onSubmit { if let first = model.results.first { inspect(first) } }
                 .accessibilityIdentifier("history-search").help("Search titles, websites and saved page content")
             if !model.query.isEmpty {
                 Button { model.query = ""; searching = true } label: { Image(systemName: "xmark.circle.fill") }
@@ -1212,13 +1216,22 @@ struct HistoryScreen: View {
                         .accessibilityLabel("\(model.results.count) entries shown")
                 }
                 Spacer(minLength: 4)
+                if let first = model.results.first {
+                    Button { inspect(first) } label: {
+                        ViewThatFits(in: .horizontal) {
+                            Label("Browse", systemImage: "rectangle.stack").fixedSize()
+                            Image(systemName: "rectangle.stack")
+                        }
+                    }
+                        .buttonStyle(.borderless).help("Browse saved pages with the arrow keys")
+                }
                 if filtered { Button("Reset", action: clearFilters).buttonStyle(.link).help("Clear search, date and website filters") }
-                Picker("History layout", selection: context.binding("historyGallery", default: false)) {
+                Picker("History layout", selection: context.binding("historyGallery", default: true)) {
                     Image(systemName: "list.bullet").tag(false).accessibilityLabel("List").help("List")
                     Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel("Gallery").help("Gallery")
                 }.labelsHidden().pickerStyle(.segmented).frame(width: 70)
                 Menu {
-                    Toggle("Show session websites", isOn: context.binding("historySiteLabels", default: true))
+                    Toggle("Show session websites", isOn: context.binding("historySiteLabels", default: false))
                 } label: { Image(systemName: "ellipsis.circle") }
                     .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Display options").help("Display options")
             } else {
@@ -1266,13 +1279,13 @@ struct HistoryScreen: View {
     private var collection: some View {
         HistoryCollection(
             sessions: HistorySession.group(model.results), selection: selection, collapsed: collapsed, gallery: gallery,
-            showTopics: showTopics, showProfiles: model.allProfiles, hasMore: model.hasMore, searchIdentity: filterIdentity,
+            showTopics: showTopics, showsMatches: !model.query.isEmpty, showProfiles: model.allProfiles, hasMore: model.hasMore, searchIdentity: filterIdentity,
             card: { item in
                 AnyView(HistoryVisitCard(
-                    item: item, gallery: gallery, selected: selection.contains(item.id),
+                    item: item, query: model.query, gallery: gallery, selected: selection.contains(item.id),
                     profileName: model.allProfiles ? model.profiles.first(where: { $0.id == item.profile })?.name : nil,
                     select: { if !selection.insert(item.id).inserted { selection.remove(item.id) } },
-                    inspect: { preview = item }, open: { model.open(item) }))
+                    inspect: { inspect(item) }, open: { model.open(item) }))
             }, header: { AnyView(sessionHeader($0)) },
             footer: { AnyView(Button("Load older history") { model.loadMore() }.disabled(model.isSearching).frame(maxWidth: .infinity)) }
         ).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1327,53 +1340,230 @@ struct HistoryScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
-    private func previewSheet(_ item: HistorySearchItem) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 10) {
-                HistorySiteMark(site: item.historySite, size: 36)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(item.historySite).font(.subheadline.weight(.semibold)).lineLimit(1)
-                    Text("\(item.isVisit ? "Visited" : "Captured") \(item.seen.formatted(date: .abbreviated, time: .shortened))")
-                        .font(.caption).foregroundStyle(.secondary)
+    private func inspect(_ item: HistorySearchItem) {
+        searching = false
+        previewID.wrappedValue = item.id
+    }
+
+    private func dismissPreview() {
+        previewID.wrappedValue = ""
+        searching = true
+    }
+
+    @ViewBuilder private var timeline: some View {
+        let pages = model.results
+        let index = pages.firstIndex { $0.id == previewID.wrappedValue }
+        ZStack {
+            collection.opacity(index == nil ? 1 : 0)
+                .allowsHitTesting(index == nil).accessibilityHidden(index != nil)
+            if let index {
+                HistoryAlbum(pages: pages, index: index, query: model.query,
+                             hasMore: model.hasMore, loading: model.isSearching,
+                             profile: model.allProfiles ? model.profiles.first { $0.id == pages[index].profile }?.name : nil,
+                             choose: inspect, close: dismissPreview, open: model.open, more: model.loadMore)
+            }
+        }
+    }
+}
+
+private struct HistoryAlbum: View {
+    let pages: [HistorySearchItem]
+    let index: Int
+    let query: String
+    let hasMore: Bool
+    let loading: Bool
+    let profile: String?
+    let choose: (HistorySearchItem) -> Void
+    let close: () -> Void
+    let open: (HistorySearchItem) -> Void
+    let more: () -> Void
+    @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var advancingFrom: String?
+    private var page: HistorySearchItem { pages[index] }
+
+    private func move(_ offset: Int) {
+        let next = index + offset
+        if pages.indices.contains(next) {
+            advancingFrom = nil
+            choose(pages[next])
+        } else if next == pages.count && hasMore && !loading {
+            advancingFrom = page.id
+            more()
+        }
+    }
+
+    var body: some View {
+        GeometryReader { size in
+            let narrow = size.size.width < 650
+            VStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    Button(action: close) { Label("Back", systemImage: "chevron.left") }
+                        .help("Back to history (Esc)")
+                    Spacer()
+                    Button { move(-1) } label: { Image(systemName: "arrow.left") }
+                        .disabled(index == 0).accessibilityLabel("Previous page")
+                    Text("\(index + 1) of \(pages.count)\(hasMore ? "+" : "")")
+                        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    Button { move(1) } label: { Image(systemName: "arrow.right") }
+                        .disabled(index + 1 == pages.count && (!hasMore || loading))
+                        .accessibilityLabel(index + 1 == pages.count && hasMore ? "Load older history" : "Next page")
+                    Spacer()
+                    Button("Open page") { open(page) }.buttonStyle(.borderedProminent).help("Open page (Return)")
+                }
+                if narrow {
+                    artwork
+                    details.frame(maxHeight: 130)
+                } else {
+                    HStack(spacing: 24) {
+                        artwork
+                        details.frame(width: min(310, size.size.width * 0.32))
+                    }
+                }
+                if size.size.height > 300 { filmstrip }
+            }
+            .padding(.bottom, 12)
+        }
+        .focusable().focusEffectDisabled().focused($focused)
+        .onAppear { focused = true }
+        .onChange(of: loading) { _, active in
+            guard !active, let id = advancingFrom else { return }
+            advancingFrom = nil
+            if id == page.id && pages.indices.contains(index + 1) { choose(pages[index + 1]) }
+        }
+        .onKeyPress(.leftArrow) { move(-1); return .handled }
+        .onKeyPress(.rightArrow) { move(1); return .handled }
+        .onKeyPress(.escape) { close(); return .handled }
+        .onKeyPress(.return) { open(page); return .handled }
+        .onKeyPress(.space) { close(); return .handled }
+    }
+
+    private var artwork: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 16).fill(Color.primary.opacity(0.045))
+            if let image = HistoryPreviewImages.load(page.image) {
+                Image(nsImage: image).resizable().scaledToFit()
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                    .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+                    .padding(16).accessibilityLabel("Saved preview of \(page.historyTitle)")
+            } else {
+                HistoryCover(item: page, large: true)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 20).onEnded { drag in
+            let distance = drag.translation
+            guard abs(distance.width) > max(45, abs(distance.height)) else { return }
+            move(distance.width < 0 ? 1 : -1)
+        })
+    }
+
+    private var details: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 7) {
+                    HistorySiteMark(site: page.historySite, size: 24)
+                    Text(page.historySite).font(.headline).lineLimit(1)
+                }
+                Text(page.historyTitle).font(.title2.weight(.semibold)).lineLimit(5)
+                Text([profile, (page.isVisit ? "Visited " : "Captured ") + page.seen.formatted(date: .abbreviated, time: .shortened)].compactMap { $0 }.joined(separator: " · "))
+                    .font(.callout).foregroundStyle(.secondary)
+                if !page.snippet.isEmpty {
+                    Divider()
+                    Text(page.matchText(query)).font(.body).lineSpacing(3)
+                }
+                Text(page.url).font(.caption).foregroundStyle(.secondary).lineLimit(4)
+                Button("Copy link") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(page.url, forType: .string)
+                }.buttonStyle(.link)
+            }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        }.scrollBounceBehavior(.basedOnSize).id(page.id)
+    }
+
+    private var filmstrip: some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 10) {
+                    ForEach(pages) { entry in
+                        Button { choose(entry); focused = true } label: {
+                            Group {
+                                if let image = HistoryPreviewImages.load(entry.image) {
+                                    HistoryThumbnail(image: image)
+                                } else {
+                                    HistorySiteMark(site: entry.historySite, size: 32)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity).background(entry.siteTint.opacity(0.12))
+                                }
+                            }
+                            .frame(width: 94, height: 60).clipShape(RoundedRectangle(cornerRadius: 6))
+                            .padding(3).overlay(RoundedRectangle(cornerRadius: 9)
+                                .strokeBorder(entry.id == page.id ? Color.accentColor : Color.clear, lineWidth: 2))
+                            .opacity(entry.id == page.id ? 1 : 0.75)
+                        }.buttonStyle(.plain).id(entry.id).help(entry.historyTitle)
+                            .accessibilityLabel(entry.historyTitle)
+                            .accessibilityAddTraits(entry.id == page.id ? .isSelected : [])
+                    }
+                    if hasMore { Button("Load older history", action: more).disabled(loading) }
+                }
+            }.scrollIndicators(.hidden).frame(height: 72)
+            .onChange(of: page.id, initial: true) { old, new in
+                withAnimation(reduceMotion || old == new ? nil : .easeOut(duration: 0.15)) {
+                    reader.scrollTo(new, anchor: .center)
                 }
             }
-            Text(item.historyTitle).font(.title2.weight(.semibold)).lineLimit(3).textSelection(.enabled)
-            Text(item.url).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(3)
-            if let image = HistoryPreviewImages.load(item.image) {
-                Image(nsImage: image).resizable().scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: 230)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .accessibilityLabel("Saved preview of \(item.historyTitle)")
-            } else {
-                Label("No saved picture", systemImage: "photo")
-                    .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct HistoryCover: View {
+    let item: HistorySearchItem
+    var large = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: large ? 16 : 9) {
+            HStack(spacing: 7) {
+                HistorySiteMark(site: item.historySite, size: large ? 42 : 24)
+                Text(item.historySite).font(large ? .headline : .caption.weight(.medium)).lineLimit(1)
             }
-            if !item.snippet.isEmpty {
-                Divider()
-                ScrollView {
-                    Text(item.snippet).font(.body).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }.scrollBounceBehavior(.basedOnSize).frame(maxHeight: 120).fixedSize(horizontal: false, vertical: true)
-            }
-            Divider()
-            HStack {
-                Spacer()
-                Button("Done") { preview = nil }.keyboardShortcut(.cancelAction)
-                Button("Open page") {
-                    model.open(item)
-                    preview = nil
-                }.keyboardShortcut(.defaultAction)
-            }
-        }.padding(22).frame(minWidth: 360, idealWidth: 500, maxWidth: 540)
+            Text(!large && !item.snippet.isEmpty ? item.snippet : item.historyTitle)
+                .font(.system(size: large ? 30 : 18, weight: .medium, design: .serif))
+                .lineLimit(large ? 5 : 3).minimumScaleFactor(0.8)
+                .multilineTextAlignment(.leading)
+        }
+        .padding(large ? 28 : 15).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(LinearGradient(colors: [item.siteTint.opacity(0.10), item.siteTint.opacity(0.24)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing))
     }
 }
 
 private extension HistorySearchItem {
+    var siteTint: Color { historySite.historyTint }
+    func matchText(_ query: String) -> AttributedString {
+        var result = AttributedString(snippet)
+        let terms = query.prefix(512).components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.prefix(20)
+        for term in terms {
+            var start = result.startIndex
+            while start < result.endIndex, let match = result[start...].range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) {
+                result[match].backgroundColor = Color.yellow.opacity(0.38)
+                start = match.upperBound
+            }
+        }
+        return result
+    }
+
     var historySite: String {
         let host = URL(string: url)?.host ?? url
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
     var historyTitle: String { title.isEmpty ? historySite : title }
+}
+
+private extension String {
+    var historyTint: Color {
+        let colors: [Color] = [.indigo, .teal, .purple, .orange, .blue, .pink, .green, .cyan]
+        return colors[utf8.reduce(0) { ($0 * 31 + Int($1)) % colors.count }]
+    }
 }
 
 private struct HistorySiteMark: View {
@@ -1382,15 +1572,16 @@ private struct HistorySiteMark: View {
     var body: some View {
         Text(site.prefix(1).uppercased())
             .font(.system(size: size * 0.44, weight: .semibold, design: .rounded))
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(site.historyTint)
             .frame(width: size, height: size)
-            .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: size * 0.24))
+            .background(site.historyTint.opacity(0.10), in: RoundedRectangle(cornerRadius: size * 0.24))
             .accessibilityHidden(true)
     }
 }
 
 private struct HistoryVisitCard: View {
     let item: HistorySearchItem
+    let query: String
     let gallery: Bool
     let selected: Bool
     let profileName: String?
@@ -1404,7 +1595,7 @@ private struct HistoryVisitCard: View {
         }
         .contextMenu {
             Button("Open page", action: open)
-            Button("Show details", action: inspect)
+            Button("Browse saved pages", action: inspect)
             Divider()
             Button(selected ? "Deselect" : "Select", action: select)
         }
@@ -1425,6 +1616,9 @@ private struct HistoryVisitCard: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(item.historyTitle).font(.system(size: 14, weight: .medium))
                         Text(metadata).font(.caption).foregroundStyle(.secondary)
+                        if !query.isEmpty && !item.snippet.isEmpty {
+                            Text(item.matchText(query)).font(.callout).foregroundStyle(.secondary)
+                        }
                     }.lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -1437,7 +1631,7 @@ private struct HistoryVisitCard: View {
                 Image(systemName: "info.circle").frame(width: 24, height: 28).contentShape(Rectangle())
             }
             .buttonStyle(.plain).foregroundStyle(.secondary)
-            .help("Show details").accessibilityLabel("Show details for \(item.historyTitle)")
+            .help("Browse saved pages").accessibilityLabel("Browse from \(item.historyTitle)")
             selectionToggle
         }
         .padding(.horizontal, 8)
@@ -1452,38 +1646,34 @@ private struct HistoryVisitCard: View {
                     if let image = HistoryPreviewImages.load(item.image) {
                         HistoryThumbnail(image: image)
                     } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 7) {
-                                HistorySiteMark(site: item.historySite, size: 24)
-                                Text("No saved picture").font(.caption).foregroundStyle(.secondary)
-                            }
-                            if !item.snippet.isEmpty {
-                                Text(item.snippet).font(.callout).foregroundStyle(.secondary)
-                                    .lineLimit(3).multilineTextAlignment(.leading)
-                            }
-                        }
-                        .padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        HistoryCover(item: item)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .background(Color(nsColor: .controlBackgroundColor))
-            .help("Show details").accessibilityLabel("Show details for \(item.historyTitle)")
+            .help("Browse saved pages").accessibilityLabel("Browse from \(item.historyTitle)")
             Divider()
             HStack(alignment: .top, spacing: 5) {
                 Button(action: open) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(item.historyTitle).font(.system(size: 13, weight: .semibold))
-                            .lineLimit(2, reservesSpace: true).multilineTextAlignment(.leading)
-                        Text(metadata).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        Text(item.seen.formatted(date: .omitted, time: .shortened))
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Text(metadata).lineLimit(1)
+                            Spacer(minLength: 0)
+                            Text(item.seen.formatted(date: .omitted, time: .shortened)).monospacedDigit().fixedSize()
+                        }.font(.caption).foregroundStyle(.secondary)
+                        if !query.isEmpty && !item.snippet.isEmpty {
+                            Text(item.historyTitle).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                            Text(item.matchText(query)).font(.callout).lineLimit(2).foregroundStyle(.secondary)
+                        } else {
+                            Text(item.historyTitle).font(.system(size: 14, weight: .semibold)).lineLimit(2, reservesSpace: true)
+                        }
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).help(item.url)
                     .accessibilityLabel("Open \(item.historyTitle), \(metadata), \(item.seen.formatted(date: .omitted, time: .shortened))")
                 selectionToggle
-            }.padding(10)
+            }.multilineTextAlignment(.leading).padding(12)
         }
         .background(selected ? Color.accentColor.opacity(0.09) : Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -1534,7 +1724,7 @@ private struct HistoryThumbnail: View {
 
 private struct HistorySettingsScreen: View {
     @ObservedObject var context: BrowserScreenContext
-    private var model: any HistoryPresentation { context.model as! any HistoryPresentation }
+    private var model: any HistorySettingsPresentation { context.model as! any HistorySettingsPresentation }
     @State private var clearTarget: ProfileDisplay?
     private var currentProfile: ProfileDisplay? { model.profiles.first { $0.id == model.selectedProfile } }
     private var draftKey: String { "excludedWebsitesDraft:" + model.selectedProfile }

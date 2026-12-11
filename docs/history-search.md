@@ -2,15 +2,22 @@
 
 Open **Go → Search History** (⌘Y) for a dedicated `bowser://history` browser tab.
 History opens in the current profile, with an **All profiles** option.
-The list shows page titles, websites and times. Click a title to reopen the
-page, or inspect an entry to see its saved details. Switch to Gallery to
-browse by page preview. Both layouts group visits by profile and start a
-new time block after 30 minutes of inactivity or at the start of a new day.
-The display menu can hide the website labels on each block.
-Press ⌘F to search titles, URLs, saved text or descriptions. Use the date
-and website filters together to narrow the results. **Reset** clears the
-search and both filters while keeping the selected profile. You can select
-individual entries or an entire time block for deletion.
+Each tab keeps its own search and filters. Gallery opens by default. Click a
+thumbnail or choose **Browse** to flip through saved pages with ← and →.
+Use the filmstrip to jump to a page. Return opens the page in its profile.
+Escape or Space takes you back to the same place in the gallery or list.
+Pages without a saved picture have a cover made from the site and title.
+
+Press ⌘F to search titles, URLs, saved text or descriptions. Return in
+the search field previews the first result. Matching passages appear with
+search terms highlighted. Use date and website filters together to narrow
+the results. **Reset** clears the search and filters within the current
+profile. Click a title to reopen it directly.
+
+Both layouts group visits by profile and start a new time block after
+30 minutes of inactivity or at the start of a new day. The display menu
+can show websites for each block. Select individual entries or an entire
+time block for deletion.
 Older captured content is labeled with its capture time rather than presented
 as a visit that was never recorded.
 

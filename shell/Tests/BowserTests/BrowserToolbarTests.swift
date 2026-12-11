@@ -27,6 +27,21 @@ import XCTest
             XCTAssertTrue(toolbar.visibleItems?.contains { $0.itemIdentifier == BrowserToolbar.controlsID } == true)
             XCTAssertTrue(root.hitTest(root.convert(NSPoint(x: pageFrame.midX, y: pageFrame.maxY - 2), from: nil))?.isDescendant(of: page) == true,
                           "The website owns clicks at its top edge")
+            let area = try XCTUnwrap(root.trackingAreas.first { $0.owner === presentation })
+            let tracked = root.convert(area.rect, to: nil)
+            XCTAssertGreaterThanOrEqual(tracked.minY, pageFrame.maxY)
+            XCTAssertTrue(tracked.contains(NSPoint(x: addressFrame.midX, y: addressFrame.midY)))
+            if width >= 900 { XCTAssertEqual(addressFrame.midX, pageFrame.midX, accuracy: 3) }
+            let controls = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier == BrowserToolbar.controlsID }?.view)
+            presentation.setPointerInside(true)
+            try await Task.sleep(for: .milliseconds(180))
+            XCTAssertEqual(controls.alphaValue, 1)
+            XCTAssertEqual(page.convert(page.bounds, to: nil), pageFrame)
+            presentation.setPointerInside(false)
+            presentation.setPointerInside(true)
+            try await Task.sleep(for: .milliseconds(350))
+            XCTAssertTrue(presentation.revealed)
+            presentation.setPointerInside(false)
             let lights = [.closeButton, .miniaturizeButton, .zoomButton].compactMap { window.standardWindowButton($0)?.frame }
             for point in [NSPoint(x: 5, y: window.frame.height - 1), NSPoint(x: 400, y: 100)] {
                 window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: point,
@@ -34,14 +49,71 @@ import XCTest
                     context: nil, eventNumber: 1, clickCount: 0, pressure: 0)))
             }
             try await Task.sleep(for: .milliseconds(650))
+            if !NSApp.isFullKeyboardAccessEnabled && !NSWorkspace.shared.isVoiceOverEnabled {
+                XCTAssertFalse(presentation.revealed)
+                XCTAssertEqual(controls.alphaValue, 0)
+            }
+            XCTAssertEqual(page.convert(page.bounds, to: nil), pageFrame)
             XCTAssertEqual(presentation.location.convert(presentation.location.bounds, to: nil), addressFrame)
             XCTAssertEqual([.closeButton, .miniaturizeButton, .zoomButton].compactMap { window.standardWindowButton($0)?.frame }, lights)
         }
         if ProcessInfo.processInfo.environment["BOWSER_TOOLBAR_PREVIEWS"] == "1" {
             for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                let dark = name == "dark"
+                let background = dark ? "#303030" : "#fafafa"
+                let web = try XCTUnwrap(browser.activeTab?.webView)
+                web.loadHTMLString("""
+                    <meta name="theme-color" content="\(background)">
+                    <style>body{margin:0;font:14px system-ui;background:\(dark ? "#222" : "white");color:\(dark ? "white" : "black")}header{background:\(background);padding:18px 22px;display:flex;gap:42px}b{margin-right:auto}</style>
+                    <header><strong>Studio</strong><b>Projects</b><span>Search</span><span>Account</span></header>
+                    """, baseURL: URL(string: "https://studio.example/projects"))
+                for _ in 0..<40 where web.isLoading { try await Task.sleep(for: .milliseconds(50)) }
+                try await Task.sleep(for: .milliseconds(200))
                 window.appearance = NSAppearance(named: appearance)
-                try await Task.sleep(for: .milliseconds(180))
-                try await writeWindowPreview(window, to: URL(fileURLWithPath: "/tmp/bowser-toolbar-\(name).png"))
+                presentation.updateLocation(url: "https://studio.example/projects", title: "Projects", icon: nil)
+                for show in [false, true] {
+                    presentation.setPointerInside(show)
+                    try await Task.sleep(for: .milliseconds(650))
+                    try await writeWindowPreview(window, to: URL(fileURLWithPath: "/tmp/bowser-toolbar-\(name)-\(show).png"))
+                }
+            }
+        }
+    }
+
+    func testProfileRemainsVisibleWhenControlsFadeAndWindowNarrows() async throws {
+        let previous = Profile.all
+        defer { Profile.all = previous }
+        let work = Profile(id: "default", name: "Work", tint: "#3388FF", icon: nil, uuid: nil)
+        let personal = Profile(id: "personal", name: "Personal", tint: "#C64D88", icon: "🌿", uuid: UUID().uuidString)
+        Profile.all = [work, personal]
+        for profile in Profile.all {
+            let browser = BrowserWindowController(profile: profile)
+            let window = try XCTUnwrap(browser.window)
+            defer { window.close() }
+            let toolbar = try XCTUnwrap(window.toolbar)
+            let presentation = try XCTUnwrap(toolbar.delegate as? BrowserToolbar)
+            window.makeKeyAndOrderFront(nil)
+            presentation.updateLocation(url: "https://studio.example/projects", title: "Projects", icon: nil)
+            for width: CGFloat in [900, 520] {
+                window.setContentSize(NSSize(width: width, height: 320))
+                presentation.setPointerInside(true)
+                try await Task.sleep(for: .milliseconds(200))
+                let item = try XCTUnwrap(toolbar.visibleItems?.first { $0.itemIdentifier == BrowserToolbar.profileID })
+                XCTAssertTrue(item.isEnabled)
+                let identity = try XCTUnwrap(item.view)
+                let icon = try XCTUnwrap(identity.subviews.compactMap { $0 as? NSImageView }.first)
+                XCTAssertNotNil(icon.image)
+                XCTAssertEqual(icon.accessibilityLabel(), "\(profile.name) profile")
+                let frame = icon.convert(icon.bounds, to: nil)
+                presentation.setPointerInside(false)
+                try await Task.sleep(for: .milliseconds(600))
+                XCTAssertEqual(identity.alphaValue, 1)
+                XCTAssertFalse(icon.isHiddenOrHasHiddenAncestor)
+                XCTAssertEqual(frame, icon.convert(icon.bounds, to: nil))
+                XCTAssertGreaterThanOrEqual(frame.minY, window.contentLayoutRect.maxY)
+                if ProcessInfo.processInfo.environment["BOWSER_TOOLBAR_PREVIEWS"] == "1" {
+                    try await writeWindowPreview(window, to: URL(fileURLWithPath: "/tmp/bowser-\(profile.name)-\(Int(width)).png"))
+                }
             }
         }
     }

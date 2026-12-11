@@ -72,8 +72,12 @@ they are not required for this source-build workflow.
 
 A browser window appears. Type an address or search term to start browsing in
 its first tab. `⌘T` opens a fresh tab with the address field focused.
-Use `⌘K` to switch to an open tab, open a search or website in a new tab,
-or run a command such as `:settings`, `:panels`, or `:do`.
+Press `⌘K` for recent tabs and quick actions. Type to search, then use `↑` and `↓`
+to select a result and Return to open it. Use `⌘Return` in **All** to open your
+address or web search in a new tab even when a tab or command matches.
+Use Tab and Shift-Tab to cycle through **All**, **Tabs**, **History**, and
+**Commands** without losing your text. Type `:` to browse commands or go
+straight to one with `:settings`, `:panels`, or `:do`.
 For a one-off page task, type `:task <request>` and press Return. Or type your
 request and click **Run a task…** to review it in **Tasks & Mods** first.
 Press `⌘K` again while Bowser’s command bar is open to send `⌘K` to the webpage and open its own command menu, when supported.
@@ -110,6 +114,11 @@ quit; installation never restarts them. The app starts its backend automatically
 Bowser running; opening it from the Dock creates a window again. **Quit Bowser**
 (or ⌘Q) saves the session before closing windows and stops the backend and its
 mod processes. Backend startup failures show a retry dialog with the log path.
+
+Choose **Bowser → Show Update Progress…** to reopen a running check. You can
+cancel a check or download and try again. Closing the window keeps the update
+running. Production and staging share one pending update slot. If the other app
+has an update waiting, quit Bowser and saved apps to let it finish first.
 
 For separate `/Applications/Bowser.app` and `/Applications/Bowser-staging.app`
 using the same live sessions and website logins, run `bin/staging update`. Staging takes a verified data backup before
