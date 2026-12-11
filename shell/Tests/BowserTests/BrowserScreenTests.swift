@@ -56,7 +56,10 @@ import BowserSurfaceKit
         let shared = BrowserScreenContext(kind: "onboarding", model: model)
         BrowserScreenContext.contexts[shared.id] = shared
         defer { BrowserScreenContext.contexts.removeValue(forKey: shared.id) }
-        let slot = NativeModuleSlot(fallback: NSView(), kind: .surfaces)
+        // Match LiveBrowserScreen, which mounts the host view before loading a renderer.
+        let fallback = NSHostingView(rootView: BrowserScreenRoot(context: shared))
+        fallback.sizingOptions = []
+        let slot = NativeModuleSlot(fallback: fallback, kind: .surfaces)
         slot.setSnapshot(try JSONSerialization.data(withJSONObject: ["screen": shared.id]))
         XCTAssertTrue(slot.install(library))
         model.email = "preserved@example.com"
