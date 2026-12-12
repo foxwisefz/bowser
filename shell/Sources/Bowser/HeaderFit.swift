@@ -56,6 +56,19 @@ enum HeaderFitScript {
         const initial = children();
         if (!initial.length || initial.length > 180) return false;
         const before = new Map(initial.map(e => [e,box(e)]));
+        // Focus rings and decorative content can already extend past a
+        // button. Only reject overflow introduced by our adjustment.
+        const overflow = e => Math.max(0, e.scrollWidth - e.clientWidth);
+        const originalOverflow = new Map(initial.map(e => [e,overflow(e)]));
+        function scaledArtwork(e, r) {
+            const art = e.matches('svg,img') ? e : e.querySelector(':scope > svg,:scope > img');
+            if (!art || !before.has(art) || (art !== e && e.children.length !== 1)) return false;
+            const a = box(art), old = before.get(art);
+            return a.width >= old.width * 0.7 && a.height >= 16 &&
+                Math.abs(a.width / old.width - a.height / old.height) <= 0.05 &&
+                a.left >= r.left - 1 && a.right <= r.right + 1 &&
+                a.top >= r.top - 1 && a.bottom <= r.bottom + 1;
+        }
         let frame = 0, ended = false, observer, resize;
         const left = 92, depth = 36;
         const moved = new Set();
@@ -125,9 +138,10 @@ enum HeaderFitScript {
                 if (r.bottom > 0 && r.top < depth &&
                     ((r.left < left - 1 && r.top < 32) || r.right > root.clientWidth - right + 1)) return false;
                 if (inRail && (r.bottom > box(rail).bottom + 1 || r.right > box(rail).right + 1 ||
-                    (old && r.width < old.width - 1))) return false;
+                    (old && r.width < old.width - 1 && !scaledArtwork(e,r)))) return false;
                 if (old && (r.height > old.height + 1 || (!inRail && Math.abs(r.top - old.top) > 2))) return false;
-                if (e.clientWidth && e.scrollWidth > e.clientWidth + 2 && e.matches('a,button,nav,[role="button"]')) return false;
+                if (e.clientWidth && e.matches('a,button,nav,[role="button"]') &&
+                    overflow(e) > (originalOverflow.get(e) ?? 0) + 2) return false;
             }
             // Reject a separate layer (for example a floating account button)
             // or text lying directly under either native control.

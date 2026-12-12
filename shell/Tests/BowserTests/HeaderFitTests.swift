@@ -163,6 +163,35 @@ import XCTest
         XCTAssertEqual(restored as? Bool, true)
     }
 
+    func testExistingOverflowAndProportionalLogoAreSafeButNewClippingIsNot() async throws {
+        _ = NSApplication.shared
+        let browser = BrowserWindowController(profile: .defaultProfile)
+        let window = try XCTUnwrap(browser.window)
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 1200, height: 420))
+        window.makeKeyAndOrderFront(nil)
+        let web = try XCTUnwrap(browser.activeTab?.webView)
+        web.loadHTMLString("""
+        <style>
+        body{margin:0;display:flex}
+        nav,header{height:60px;display:flex;align-items:center;box-sizing:border-box;padding:0 16px}
+        nav{width:250px;gap:2px}header{flex:1;justify-content:end}
+        a{display:flex;min-width:0;flex:1}svg{width:100%;max-width:134px;height:auto}
+        button{width:36px;height:36px;padding:0;border:0;flex:none;overflow:hidden}
+        span{display:block;width:42px}
+        </style>
+        <nav><a href="#"><svg viewBox="0 0 134 36"><rect width="134" height="36"/></svg></a><button>App</button></nav>
+        <header><button><span>Me</span></button></header>
+        """, baseURL: URL(string: "https://inbox.example/"))
+        for _ in 0..<60 where !browser.headerFit.sharingHeader { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(browser.headerFit.sharingHeader)
+        let width = try await web.evaluateJavaScript("document.querySelector('svg').getBoundingClientRect().width")
+        XCTAssertEqual(width as? Int, 104)
+        _ = try await web.evaluateJavaScript("document.querySelector('span').style.width='90px'; document.querySelector('nav').style.width='170px'")
+        for _ in 0..<40 where browser.headerFit.sharingHeader { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertFalse(browser.headerFit.sharingHeader)
+    }
+
     func testBoardHeaderSurvivesReplacementAndTemporaryCollision() async throws {
         _ = NSApplication.shared
         let browser = BrowserWindowController(profile: .defaultProfile)
