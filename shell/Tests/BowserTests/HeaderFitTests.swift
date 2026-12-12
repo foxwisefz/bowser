@@ -118,6 +118,51 @@ import XCTest
         XCTAssertEqual(padding as? String, "16px")
     }
 
+    func testAbsoluteHeaderGroupsRespectControlsAndUndoOnCollision() async throws {
+        _ = NSApplication.shared
+        let browser = BrowserWindowController(profile: .defaultProfile)
+        let window = try XCTUnwrap(browser.window)
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 1200, height: 420))
+        window.makeKeyAndOrderFront(nil)
+        let web = try XCTUnwrap(browser.activeTab?.webView)
+        web.loadHTMLString("""
+        <style>
+        body{margin:0;height:200vh}
+        header{position:fixed;top:0;width:100%;height:64px;display:flex;align-items:center}
+        .center{position:absolute;left:60%;transform:translateX(-50%);width:780px}
+        .actions{position:absolute;right:14px;display:flex}
+        button,input{height:32px;box-sizing:border-box;width:110px}
+        input{width:380px}
+        </style>
+        <header><button>Menu</button><div class="center"><input type="search"></div>
+        <div class="actions"><button>Account</button></div></header>
+        """, baseURL: URL(string: "https://media.example/"))
+        for _ in 0..<60 where !browser.headerFit.sharingHeader { try await Task.sleep(for: .milliseconds(50)) }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(browser.headerFit.sharingHeader)
+        let aligned = try await web.evaluateJavaScript("""
+        (() => {
+            const search = document.querySelector('input').getBoundingClientRect();
+            const account = document.querySelector('.actions').getBoundingClientRect();
+            return search.width === 380 && search.right < account.left && account.right <= innerWidth - 140 &&
+                [...document.querySelectorAll('button,input')].every(e => {
+                    const r = e.getBoundingClientRect();
+                    return document.elementFromPoint(r.x + r.width/2, r.y + r.height/2) === e;
+                });
+        })()
+        """)
+        XCTAssertEqual(aligned as? Bool, true)
+        _ = try await web.evaluateJavaScript("document.querySelector('input').style.width='780px'")
+        for _ in 0..<40 where browser.headerFit.sharingHeader { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertFalse(browser.headerFit.sharingHeader)
+        let restored = try await web.evaluateJavaScript("""
+        ['.actions','.center'].every(s => getComputedStyle(document.querySelector(s)).translate === 'none')
+            && getComputedStyle(document.querySelector('.center')).transform !== 'none'
+        """)
+        XCTAssertEqual(restored as? Bool, true)
+    }
+
     func testBoardHeaderSurvivesReplacementAndTemporaryCollision() async throws {
         _ = NSApplication.shared
         let browser = BrowserWindowController(profile: .defaultProfile)

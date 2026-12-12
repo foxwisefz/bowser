@@ -58,6 +58,24 @@ enum HeaderFitScript {
         const before = new Map(initial.map(e => [e,box(e)]));
         let frame = 0, ended = false, observer, resize;
         const left = 92, depth = 36;
+        const moved = new Set();
+        // Absolutely positioned groups ignore header padding. Shift only
+        // direct children of the bar, preserving site transforms and sizes.
+        function positionGroups() {
+            for (const e of header.children) {
+                if (!visible(e) || bars.includes(e)) continue;
+                const r = box(e), s = getComputedStyle(e);
+                if (r.bottom <= 0 || r.top >= depth || r.bottom > box(header).bottom + 1 ||
+                    s.position !== 'absolute' || s.translate !== 'none' || e.isContentEditable) continue;
+                const dx = r.left < left ? Math.ceil(left - r.left) :
+                    Math.floor(Math.min(0, root.clientWidth - right - r.right));
+                if (!dx || r.left + dx < left || r.right + dx > root.clientWidth - right) continue;
+                const id = 'group' + moved.size;
+                moved.add(e);
+                e.setAttribute(marker,id);
+                sheet.insertRule('[' + marker + '="' + id + '"]{translate:' + dx + 'px 0!important;}');
+            }
+        }
         function stop() {
             if (ended) return;
             ended = true;
@@ -68,6 +86,7 @@ enum HeaderFitScript {
             removeEventListener('scroll', checkPosition, true);
             visualViewport?.removeEventListener('resize', schedule);
             for (const bar of bars) bar.removeAttribute(marker);
+            for (const e of moved) e.removeAttribute(marker);
             document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet);
             delete globalThis.__bowserHeaderFit;
         }
@@ -80,9 +99,29 @@ enum HeaderFitScript {
             const items = children();
             if (!ended && [...before.keys()].some(e => e.isConnected && !visible(e))) return false;
             if (!items.length || items.length > 180) return false;
+            const controls = [];
             for (const e of items) {
                 const r = box(e), old = before.get(e);
                 const inRail = split && rail.contains(e);
+                // Empty wrapper bounds may overlap. The actual controls must
+                // still receive clicks and stay clear of neighboring groups.
+                if (moved.size && e.matches('button,input,select,textarea,a,[role="button"]') &&
+                    r.bottom > 0 && r.top < box(header).bottom && getComputedStyle(e).pointerEvents !== 'none') {
+                    // Within one group a site may intentionally place a clear
+                    // button inside a search field. Only groups move relative
+                    // to each other.
+                    let group = e;
+                    while (group.parentElement && group.parentElement !== header) group = group.parentElement;
+                    for (const [other,b] of controls) {
+                        if (other === group) continue;
+                        if (r.left < b.right && b.left < r.right && r.top < b.bottom && b.top < r.bottom) return false;
+                    }
+                    controls.push([group,r]);
+                    const y = r.top + r.height / 2;
+                    for (const fraction of [0.15, 0.5, 0.85]) {
+                        if (!e.contains(document.elementFromPoint(r.left + r.width * fraction,y))) return false;
+                    }
+                }
                 if (r.bottom > 0 && r.top < depth &&
                     ((r.left < left - 1 && r.top < 32) || r.right > root.clientWidth - right + 1)) return false;
                 if (inRail && (r.bottom > box(rail).bottom + 1 || r.right > box(rail).right + 1 ||
@@ -126,9 +165,19 @@ enum HeaderFitScript {
                 '[' + marker + '="rail"]{' + sizing + inset + '}'));
             apply('padding-left:92px!important;');
             document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-            // A wide logo may fit below the lights within the existing row.
-            if (split && !fits()) apply('padding-top:32px!important;padding-bottom:0!important;');
-            if (!fits()) { stop(); return false; }
+            const tryLayout = () => {
+                if (fits()) return true;
+                positionGroups();
+                return moved.size > 0 && fits();
+            };
+            if (!tryLayout()) {
+                if (!split) { stop(); return false; }
+                // A wide logo may fit below the lights within the existing row.
+                for (const e of moved) e.removeAttribute(marker);
+                moved.clear();
+                apply('padding-top:32px!important;padding-bottom:0!important;');
+                if (!tryLayout()) { stop(); return false; }
+            }
             globalThis.__bowserHeaderFit = { stop };
             resize = new ResizeObserver(schedule);
             for (const bar of bars) resize.observe(bar); resize.observe(root); resize.observe(document.body);
