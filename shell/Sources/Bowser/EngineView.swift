@@ -28,6 +28,9 @@ private final class PageRelay: NSObject, WKScriptMessageHandler {
             } else { return }
             let id = engine.webviewId
             switch name {
+            case "bowserHeaderInvalid":
+                guard message.frameInfo.isMainFrame, let token = body as? String else { return }
+                BrowserWindowController.host(of: id)?.headerFit.invalidated(token)
             case "bowserEdited":
                 // Embedded editors can change their own state on a key or pointer
                 // event without exposing a form value to the main document.
@@ -663,6 +666,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     func zoom(direction: Int) {
         webView.pageZoom = Self.steppedZoom(Double(webView.pageZoom), direction: direction)
+        if let owner = BrowserWindowController.host(of: webviewId), owner.activeTab === self {
+            owner.headerFit.refresh()
+        }
     }
 
     /// nil = leave that kind untouched; [] = clear. Applies on reload.
@@ -764,7 +770,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
             controller.removeScriptMessageHandler(forName: "bowserScriptFault", contentWorld: world)
             controller.add(pageRelay, contentWorld: world, name: "bowserScriptFault")
         }
+        controller.removeScriptMessageHandler(forName: "bowserHeaderInvalid", contentWorld: .defaultClient)
         controller.removeScriptMessageHandler(forName: "bowserEdited", contentWorld: .defaultClient)
+        controller.add(pageRelay, contentWorld: .defaultClient, name: "bowserHeaderInvalid")
         controller.add(pageRelay, contentWorld: .defaultClient, name: "bowserEdited")
         controller.removeScriptMessageHandler(forName: "bowserConsole")
         controller.removeScriptMessageHandler(forName: "bowserEmit")
@@ -807,6 +815,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         appearanceObservation = nil
         titleObservation = nil
         mediaObservations = []
+        controller.removeScriptMessageHandler(forName: "bowserHeaderInvalid", contentWorld: .defaultClient)
         controller.removeScriptMessageHandler(forName: "bowserEdited", contentWorld: .defaultClient)
         controller.removeScriptMessageHandler(forName: "bowserConsole")
         controller.removeScriptMessageHandler(forName: "bowserEmit")

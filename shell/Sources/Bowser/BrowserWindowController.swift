@@ -67,6 +67,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private var clusterHosting: NSHostingView<AnyView>?
     private var nativeToolbar: NativeModuleSlot?
     private var browserToolbar: BrowserToolbar?
+    lazy var headerFit = HeaderFit(browser: self)
+    var permitsHeaderFit: Bool {
+        browserToolbar != nil && lastToolbarInputs?.capturing != true &&
+        activeTab?.downloadableResource == nil
+    }
     private struct ToolbarInputs: Equatable {
         let navigation: ToolbarNavigationState
         let modWidth: CGFloat
@@ -301,7 +306,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             _ = BrainBridge.shared.resources.request(["action":"activate", "tab":view.webviewId, "focus_page":focusPage]); return
         }
         view.markSelected()
-        if activeTab !== view { pageFindBar?.dismiss() }
+        if activeTab !== view { headerFit.stop(); pageFindBar?.dismiss() }
         if let previous = activeTab, previous !== view {
             if pendingTabLesson == view.webviewId, let window {
                 let lesson = TabShortcutLesson.lesson(order: tabs.map(\.webviewId), from: previous.webviewId,
@@ -366,6 +371,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         guard node.ids.allSatisfy({ byID[$0] != nil }) else {
             throw layoutError("Layout leaves must reference tabs from this window")
         }
+        headerFit.stop()
         let selected = node.ids.map { byID[$0]! }
         let focused = selected.first { $0 === activeTab } ?? selected[0]
         detachWebsiteLayout()
@@ -626,6 +632,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             guard let self, let view, self.activeTab === view else { return }
             if self.loadingLine.loading != view.webView.isLoading { self.refreshToolbarLoading() }
             if self.navigationState != self.lastToolbarInputs?.navigation { self.syncModButtons() }
+            self.headerFit.refresh()
         }
         view.onTitleChange = { [weak self, weak view] title in
             guard let self, let view, self.activeTab === view else { return }
@@ -635,6 +642,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             guard let self, self.activeTab === view else { return }
             self.refreshToolbarFavicon()
             self.syncModButtons()
+            self.headerFit.refresh()
         }
         view.onFaviconChange = { [weak self, weak view] in
             guard let self, self.activeTab === view else { return }
@@ -668,9 +676,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// The brain changed the profile list (edited in Settings): re-read our
     /// profile and repaint badge, title and tint without a new window.
     func profileDidChange() {
+        headerFit.stop()
         profile = Profile.find(profile.id)
         refreshProfileBadge()
         syncModButtons()
+        headerFit.refresh()
         applyTitle(activeTab?.currentTitle ?? "")
         applyThemeColor(activeTab?.themeColor)
     }
@@ -684,6 +694,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func setCaptureMode(_ enabled: Bool) {
         guard SiteAppConfiguration.current == nil else { return }
         isCaptureMode = enabled
+        if enabled { headerFit.stop() }
         if enabled {
             for view in captureChromeViews {
                 let id = ObjectIdentifier(view)
@@ -693,6 +704,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         } else {
             for entry in captureHiddenViews.values { entry.view.isHidden = entry.hidden }
             captureHiddenViews.removeAll()
+            headerFit.refresh()
         }
     }
 
@@ -701,6 +713,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         locationIcon = nil
         applyTitle(view.currentTitle)
         applyThemeColor(view.themeColor)
+        headerFit.refresh()
     }
 
     private func refreshToolbarFavicon() {
@@ -741,6 +754,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         } else {
             window.appearance = nil
         }
+        headerFit.updateAppearance()
     }
 
     // MARK: - Chrome
@@ -776,7 +790,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func windowDidResize(_ notification: Notification) {
         if let window {
             profileBadge.isHidden = window.frame.width < 600
-            browserToolbar?.trackTitlebar(in: window)
+            if window.toolbar != nil { browserToolbar?.trackTitlebar(in: window) }
         }
         syncModButtons()
     }
@@ -797,7 +811,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         activeTab?.load(urlString: url)
     }
 
-    private var currentSiteMods: [ChromeSurface.SiteMod] {
+    var currentSiteMods: [ChromeSurface.SiteMod] {
         ChromeSurface.siteMods(for: profile.id, url: activeTab?.currentURLString)
     }
     /// Site mods are listed in a persistent toolbar dropdown.
@@ -832,11 +846,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
         lastToolbarInputs = inputs
+        if inputs.capturing || hasResource { headerFit.stop() }
         clusterHosting?.rootView = AnyView(clusterView())
         nativeToolbar?.setSnapshot(data)
     }
 
-    private func nativeToolbarAction(_ event: String) {
+    func nativeToolbarAction(_ event: String) {
         switch event {
         case "permissions":
             let capturing = tabs.first { $0.webView.cameraCaptureState != .none || $0.webView.microphoneCaptureState != .none }
@@ -867,7 +882,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    func syncToolbars() { container.setBars(ChromeSurface.toolbars(for: profile.id)) }
+    func syncToolbars() {
+        container.setBars(ChromeSurface.toolbars(for: profile.id))
+        headerFit.refresh()
+    }
 
     func syncShellTheme() {
         let theme = ChromeSurface.theme(for: profile.id)
@@ -900,6 +918,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         pendingTabPreviewCapture?.cancel()
         pendingTabPreviewCapture = nil
+        headerFit.stop()
         browserToolbar?.stopTracking()
         nativeToolbar?.retire()
         container.releaseLocalState()
@@ -916,7 +935,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) { browserToolbar?.setPointerInside(false) }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        if let window { browserToolbar?.trackTitlebar(in: window) }
+        headerFit.refresh()
+        if let window, window.toolbar != nil { browserToolbar?.trackTitlebar(in: window) }
         (NSApp.delegate as? AppDelegate)?.rebuildModMenuItems()
         // Panels ride with the focused browser window (bowser-browser-fwz).
         if let window { SurfaceManager.shared.orderAllFront(parent: window) }
@@ -939,7 +959,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidMove(_ notification: Notification) { persistWindowState() }
-    func windowDidEndLiveResize(_ notification: Notification) { persistWindowState() }
+    func windowDidEndLiveResize(_ notification: Notification) {
+        persistWindowState()
+        headerFit.refresh()
+    }
+    func windowWillEnterFullScreen(_ notification: Notification) { headerFit.stop() }
 
     static func fullscreenKey(for profile: Profile) -> String { frameKey(for: profile) + ".fullscreen" }
 
@@ -958,13 +982,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func windowDidFailToExitFullScreen(_ window: NSWindow) { NativeModuleRuntime.toolbar.clearTransition(window); NativeModuleRuntime.surfaces.clearTransition(window) }
 
     func windowDidEnterFullScreen(_ notification: Notification) {
-        if let window { browserToolbar?.trackTitlebar(in: window) }
+        if let window, window.toolbar != nil { browserToolbar?.trackTitlebar(in: window) }
         if isCaptureMode { setCaptureMode(true) }
         UserDefaults.standard.set(true, forKey: Self.fullscreenKey(for: profile))
     }
 
     func windowDidExitFullScreen(_ notification: Notification) {
-        if let window { browserToolbar?.trackTitlebar(in: window) }
+        headerFit.refresh()
+        if let window, window.toolbar != nil { browserToolbar?.trackTitlebar(in: window) }
         if isCaptureMode { setCaptureMode(true) }
         guard (NSApp.delegate as? AppDelegate)?.isTerminating != true else { return }
         UserDefaults.standard.set(false, forKey: Self.fullscreenKey(for: profile))
