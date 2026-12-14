@@ -77,6 +77,9 @@ private final class PageRelay: NSObject, WKScriptMessageHandler {
 final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private var navigationDiagnosticTrace = NavigationDiagnosticTrace()
     private var navigationDiagnosticWatchdog: Task<Void, Never>?
+    var navigationStallDelay: Duration = .seconds(10)
+    private var recoveryCandidate: (navigation: WKNavigation, request: URLRequest)?
+    private var retryNavigation: (navigation: WKNavigation, original: UUID)?
     private var scriptExecutions: [String: ModScript] = [:]
     private(set) var pausedScripts: Set<String> = []
 
@@ -521,6 +524,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     @objc(_webView:renderingProgressDidChange:)
     func renderingProgress(_ sender: WKWebView, didChange events: UInt) {
         guard sender === webView, events & (1 << 1) != 0, sender.url != nil else { return }
+        if failedNavigationURL == nil, historyNavigationCommitted, navigationDiagnosticTrace.painted() {
+            recordNavigationDiagnostic("first_paint")
+        }
         markNavigationTiming("rendering_callback_ms")
         revealPageContent()
     }
@@ -601,7 +607,29 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     private var typedNavigation: (navigation: WKNavigation, host: String)?
+    /// A GET alone isn't proof of safety. Only replay plain site roots and
+    /// canonical searches produced by a supported search engine.
+    static func canRetryStall(_ request: URLRequest) -> Bool {
+        guard request.httpMethod == "GET", request.httpBody == nil, request.httpBodyStream == nil,
+              let url = request.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              url.host != nil, url.user == nil, url.password == nil, url.fragment == nil else { return false }
+        if url.query == nil { return url.path.isEmpty || url.path == "/" }
+        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+              items.count == 1, let query = items.first?.value else { return false }
+        return SearchEngine.allCases.contains { $0.searchURL(query) == url.absoluteString }
+    }
+
+    private static func matchesStallRequest(_ action: URL?, _ original: URL?) -> Bool {
+        guard let action, let original else { return false }
+        // WebKit adds a trailing slash to bare origins in the policy callback.
+        return action == original || (original.path.isEmpty && original.query == nil &&
+            action.absoluteString == original.absoluteString + "/")
+    }
+
     func load(urlString: String, fromAddressField: Bool = false) {
+        navigationDiagnosticWatchdog?.cancel()
+        recoveryCandidate = nil
+        retryNavigation = nil
         typedNavigation = nil
         startNavigationTiming()
         dismissTabPreview()
@@ -651,7 +679,11 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
             let dir = URL(fileURLWithPath: url.path).deletingLastPathComponent()
             webView.loadFileURL(url, allowingReadAccessTo: dir)
         } else {
-            let navigation = webView.load(URLRequest(url: url))
+            let request = URLRequest(url: url)
+            let navigation = webView.load(request)
+            if fromAddressField, let navigation, Self.canRetryStall(request) {
+                recoveryCandidate = (navigation, request)
+            }
             if fromAddressField, let navigation, url.scheme == "https", url.port == nil,
                url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
                url.path.isEmpty || url.path == "/", let host = url.host?.lowercased() {
@@ -803,6 +835,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func tearDown(archived: Bool = false) {
+        navigationDiagnosticWatchdog?.cancel()
+        recoveryCandidate = nil
+        retryNavigation = nil
         let controller = userContentController
         for world in [WKContentWorld.page, ModScript.isolatedWorld] {
             controller.removeScriptMessageHandler(forName: "bowserScriptFault", contentWorld: world)
@@ -884,6 +919,11 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
+        if navigationAction.targetFrame?.isMainFrame == true, let candidate = recoveryCandidate,
+           navigationAction.navigationType != .other || !Self.matchesStallRequest(navigationAction.request.url, candidate.request.url) ||
+           navigationAction.request.httpMethod != "GET" || navigationAction.shouldPerformDownload {
+            recoveryCandidate = nil
+        }
         if recordsNavigationTimings, navigationAction.targetFrame?.isMainFrame == true {
             markNavigationTiming("action_policy_ms")
         }
@@ -955,6 +995,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     ) {
         if recordsNavigationTimings, navigationResponse.isForMainFrame { markNavigationTiming("response_policy_ms") }
         if navigationResponse.isForMainFrame, failedNavigationURL == nil {
+            recoveryCandidate = nil
+            navigationDiagnosticTrace.response()
             recordNavigationDiagnostic("response", status: (navigationResponse.response as? HTTPURLResponse)?.statusCode)
         }
         if navigationResponse.isForMainFrame,
@@ -1108,14 +1150,33 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         markNavigationTiming("provisional_ms")
         if !hasRenderedContent { showLoadingCover() }
         if failedNavigationURL == nil, let navigation {
+            if recoveryCandidate?.navigation !== navigation { recoveryCandidate = nil }
+            let original = retryNavigation?.navigation === navigation ? retryNavigation?.original : nil
+            retryNavigation = nil
             navigationDiagnosticTrace.start(navigation, now: ProcessInfo.processInfo.systemUptime,
-                network: navigationNetwork.snapshot, revision: navigationNetwork.revision)
+                network: navigationNetwork.snapshot, revision: navigationNetwork.revision, retryOf: original)
             recordNavigationDiagnostic("started", navigation: navigation)
             navigationDiagnosticWatchdog?.cancel()
-            navigationDiagnosticWatchdog = Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .seconds(10)) } catch { return }
-                guard let self, self.webView.isLoading else { return }
+            let delay = navigationStallDelay
+            navigationDiagnosticWatchdog = Task { @MainActor [weak self, weak webView] in
+                do { try await Task.sleep(for: delay) } catch { return }
+                guard let self, self.webView === webView, self.webView.isLoading,
+                      self.navigationDiagnosticTrace.isCurrent(navigation), !self.isHistoryPage else { return }
                 self.recordNavigationDiagnostic("still_loading", navigation: navigation)
+                guard let candidate = self.recoveryCandidate, candidate.navigation === navigation,
+                      self.navigationDiagnosticTrace.phase == "waiting_for_response",
+                      self.failedNavigationURL == nil, self.pendingRestoreURL == nil else { return }
+                // Consume before loading. The replacement gets diagnostic events
+                // but never a second attempt, even if the network stays down.
+                self.recoveryCandidate = nil
+                let id = self.navigationDiagnosticTrace.recordID
+                self.recordNavigationDiagnostic("retry_stalled", navigation: navigation)
+                if let retry = self.webView.load(candidate.request) {
+                    self.retryNavigation = (retry, id)
+                    if let typed = self.typedNavigation, typed.navigation === navigation {
+                        self.typedNavigation = (retry, typed.host)
+                    }
+                }
             }
         }
         cancelMediaPermission?()
@@ -1129,6 +1190,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {
         if let navigation {
+            if recoveryCandidate?.navigation === navigation { recoveryCandidate = nil }
             navigationDiagnosticTrace.redirect(navigation)
             recordNavigationDiagnostic("redirect", navigation: navigation)
         }
@@ -1136,6 +1198,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard !isHistoryPage else { return }
+        recoveryCandidate = nil
+        navigationDiagnosticTrace.commit(navigation)
         historyNavigationCommitted = true
         let typedHost = typedNavigation?.navigation === navigation ? typedNavigation?.host : nil
         typedNavigation = nil
@@ -1157,7 +1221,10 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard !isHistoryPage else { return }
         markNavigationTiming("finish_ms")
-        if navigationDiagnosticTrace.isCurrent(navigation) { navigationDiagnosticWatchdog?.cancel() }
+        if navigationDiagnosticTrace.isCurrent(navigation) {
+            navigationDiagnosticWatchdog?.cancel()
+            if recoveryCandidate?.navigation === navigation { recoveryCandidate = nil }
+        }
         if failedNavigationURL == nil { recordNavigationDiagnostic("finished", navigation: navigation) }
         revealPageContent()
         historyController.recordVisit(self)
@@ -1200,7 +1267,10 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private func handleLoadFailure(_ error: Error, navigation: WKNavigation?, provisional: Bool) {
         guard !isHistoryPage else { return }
         let nsError = error as NSError
-        if navigationDiagnosticTrace.isCurrent(navigation) { navigationDiagnosticWatchdog?.cancel() }
+        if navigationDiagnosticTrace.isCurrent(navigation) {
+            navigationDiagnosticWatchdog?.cancel()
+            if recoveryCandidate?.navigation === navigation { recoveryCandidate = nil }
+        }
         persistNavigationDiagnostic(navigationDiagnosticTrace.failure(navigation, error: nsError,
             stage: provisional ? "before_commit" : "after_commit", now: ProcessInfo.processInfo.systemUptime,
             network: navigationNetwork.snapshot, revision: navigationNetwork.revision))
@@ -1413,6 +1483,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     // Apple's WebContent process. Reload and move on; the window never blinks.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         navigationDiagnosticWatchdog?.cancel()
+        recoveryCandidate = nil
         recordNavigationDiagnostic("webcontent_terminated")
         guard pendingRestoreURL == nil else { return }
         Task { await Telemetry.shared.record(.crash(.native)) }

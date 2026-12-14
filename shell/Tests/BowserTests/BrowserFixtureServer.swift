@@ -14,7 +14,10 @@ final class BrowserFixtureServer: @unchecked Sendable {
     func requests(_ path: String) -> Int {
         lock.lock(); defer { lock.unlock() }; return counts[path, default: 0]
     }
-    init() throws {
+    enum RootMode { case normal, delayed, slowImage, redirect }
+    private let rootMode: RootMode
+    init(rootMode: RootMode = .normal) throws {
+        self.rootMode = rootMode
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
@@ -43,16 +46,19 @@ final class BrowserFixtureServer: @unchecked Sendable {
             }
             let path = request.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
             lock.lock(); counts[path, default: 0] += 1; lock.unlock()
+            let root = path == "/" ? self.rootMode : .normal
             let image = path == "/delayed-image"
             let body = image ? "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='red'/></svg>" : """
             <!doctype html><html><head><title>Browser fixture</title>
             <style>html { background:#203040;color:white } body { margin:24px } p { height:32px }</style></head>
-            <body><h1>Ready to read</h1>\(path == "/slow-image" ? "<img src='/delayed-image'>" : "")
+            <body><h1>Ready to read</h1>\(path == "/slow-image" || root == .slowImage ? "<img src='/delayed-image'>" : "")
             \((0..<200).map { "<p>Row \($0)</p>" }.joined())</body></html>
             """
             let type = image ? "image/svg+xml" : "text/html"
-            let response = "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\nCache-Control: max-age=3600\r\nConnection: close\r\n\r\n\(body)"
-            let delay = image ? 2.0 : path == "/slow" ? 0.5 : 0
+            let response = root == .redirect
+                ? "HTTP/1.1 302 Found\r\nLocation: /slow\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                : "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\nCache-Control: max-age=3600\r\nConnection: close\r\n\r\n\(body)"
+            let delay = image ? 2.0 : root == .delayed ? 0.9 : path == "/slow" ? 0.5 : 0
             DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
                 connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
             }

@@ -223,7 +223,7 @@ at approximately 256 KiB. Files are private (0600), in a private directory
 
 Records include the app/OS version, timestamp, process session and navigation
 identifiers, tab/profile IDs, loading progress and window visibility. Events cover
-start, redirects, response (with HTTP status), commit, finish, WebContent termination,
+start, redirects, response (with HTTP status), commit, first visual paint when reported by WebKit, finish, WebContent termination,
 and a still-loading checkpoint after ten seconds. Failures include cancellations,
 pre/post-commit stage, monotonic elapsed time, redirect count, and up to five
 underlying error domain/code pairs plus numeric CF stream error codes when supplied. Network snapshots include path availability,
@@ -234,6 +234,14 @@ page contents, headers, credentials, IP addresses, interface names or free-form
 error descriptions are stored. Synthetic error-page loads do not start a new
 trace. Correlate records by session, tab and navigation IDs; an unfinished start
 remains evidence even if the process exits before a failure callback.
+
+The checkpoint records whether WebKit is waiting for the main response, commit,
+first paint or remaining resources. The first interval includes connection setup
+and server time. Bowser retries once at ten seconds if an address-field GET for
+a bare site root or a canonical search has received no response or redirect.
+A replacement navigation consumes eligibility and carries the original
+`retry_stalled` navigation ID in `retryOf`. Links, form submissions, history
+restoration and slow subresources cannot trigger this retry.
 
 A satisfied network path and DNS support are capability signals, not proof that
 DNS lookup, TLS negotiation or the destination server succeeded. WebKit does not

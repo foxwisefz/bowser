@@ -64,6 +64,8 @@ struct NavigationDiagnosticRecord: Codable {
     var isLoading: Bool?
     var estimatedProgress: Double?
     var httpStatus: Int?
+    var retryOf: UUID?
+    var phase: String?
     var visible: Bool?
     let navigationID: UUID
     let stage: String
@@ -78,12 +80,16 @@ struct NavigationDiagnosticRecord: Codable {
 /// Tracks by navigation identity so an older callback cannot borrow a newer load's timing.
 struct NavigationDiagnosticTrace {
     private var id: ObjectIdentifier?
-    private var recordID = UUID()
+    private(set) var recordID = UUID()
+    private var retryOf: UUID?
+    private(set) var phase = "waiting_for_response"
     private var started: TimeInterval?
     private var network = NavigationNetworkSnapshot()
     private var revision = 0
     private var redirects = 0
-    mutating func start(_ navigation: AnyObject, now: TimeInterval, network: NavigationNetworkSnapshot, revision: Int) {
+    mutating func start(_ navigation: AnyObject, now: TimeInterval, network: NavigationNetworkSnapshot, revision: Int, retryOf: UUID? = nil) {
+        phase = "waiting_for_response"
+        self.retryOf = retryOf
         id = ObjectIdentifier(navigation); recordID = UUID(); started = now
         self.network = network; self.revision = revision; redirects = 0
     }
@@ -93,10 +99,22 @@ struct NavigationDiagnosticTrace {
     mutating func redirect(_ navigation: AnyObject) {
         if id == ObjectIdentifier(navigation) { redirects += 1 }
     }
+    mutating func response() {
+        if phase == "waiting_for_response" { phase = "waiting_for_commit" }
+    }
+    mutating func commit(_ navigation: AnyObject?) {
+        if isCurrent(navigation) { phase = "waiting_for_paint" }
+    }
+    mutating func painted() -> Bool {
+        guard phase == "waiting_for_paint" else { return false }
+        phase = "loading_resources"
+        return true
+    }
     func event(_ navigation: AnyObject? = nil, stage: String, now: TimeInterval,
                network current: NavigationNetworkSnapshot, revision currentRevision: Int) -> NavigationDiagnosticRecord {
         let matches = navigation.map { id == ObjectIdentifier($0) } ?? (id != nil)
-        return NavigationDiagnosticRecord(navigationID: matches ? recordID : UUID(), stage: stage,
+        return NavigationDiagnosticRecord(retryOf: matches ? retryOf : nil, phase: matches ? phase : nil,
+            navigationID: matches ? recordID : UUID(), stage: stage,
             elapsedMilliseconds: matches ? started.map { Int(max(0, now - $0) * 1000) } : nil,
             redirects: matches ? redirects : 0, networkAtStart: matches ? network : NavigationNetworkSnapshot(),
             networkAtFailure: current, networkUpdates: matches ? max(0, currentRevision - revision) : 0,
@@ -105,7 +123,8 @@ struct NavigationDiagnosticTrace {
     func failure(_ navigation: AnyObject?, error: NSError, stage: String, now: TimeInterval,
                  network current: NavigationNetworkSnapshot, revision currentRevision: Int) -> NavigationDiagnosticRecord {
         let matches = navigation.map { id == ObjectIdentifier($0) } ?? false
-        return NavigationDiagnosticRecord(navigationID: matches ? recordID : UUID(), stage: stage,
+        return NavigationDiagnosticRecord(retryOf: matches ? retryOf : nil, phase: matches ? phase : nil,
+            navigationID: matches ? recordID : UUID(), stage: stage,
             elapsedMilliseconds: matches ? started.map { Int(max(0, now - $0) * 1000) } : nil,
             redirects: matches ? redirects : 0, networkAtStart: matches ? network : NavigationNetworkSnapshot(),
             networkAtFailure: current, networkUpdates: matches ? max(0, currentRevision - revision) : 0,
