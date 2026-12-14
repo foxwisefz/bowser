@@ -133,6 +133,33 @@ final class CommandBarTests: XCTestCase {
     XCTAssertEqual(otherWindow.tabs.count, 1)
   }
 
+  @MainActor func testOpenTabOutranksEarlierSiteAndSearchAcrossInvocations() throws {
+    for location in [true, false] {
+      let state = CommandPaletteState()
+      state.query = "gmail"
+      state.opensInCurrentTab = location
+      state.active = 1
+      state.tabs = { [
+        .init(id: 1, title: "Other", url: "https://unrelated.example/", profile: "default"),
+        .init(id: 2, title: "Inbox", url: "https://mail.google.com/mail/u/0/", profile: "work"),
+        .init(id: 3, title: "Inbox", url: "https://mail.google.com/mail/u/1/", profile: "default")
+      ] }
+      var chosen: CommandPaletteState.Result?
+      state.choose = { chosen = $0 }
+      let renderer = CommandPaletteRenderer(state: state)
+      renderer.activateScreen()
+      state.siteResults = ["gmail.example", "mail.google.com"].map {
+        .init(id: $0, url: "https://" + $0 + "/", title: $0, snippet: "", seen: Date(), image: nil)
+      }
+      state.refresh()
+      XCTAssertEqual(state.results.first?.tab?.id, 3)
+      XCTAssertEqual(state.results.filter { $0.tab?.id == 3 }.count, 1)
+      let field = try XCTUnwrap(renderer.subviews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
+      XCTAssertTrue(field.sendAction(field.action, to: field.target))
+      XCTAssertEqual(chosen?.tab?.id, 3)
+    }
+  }
+
   @MainActor func testWebsiteBeatsImplicitSearchButHonorsExplicitReturnTarget() throws {
     for location in [true, false] {
       let state = CommandPaletteState()
@@ -152,7 +179,7 @@ final class CommandBarTests: XCTestCase {
     }
   }
 
-  @MainActor func testHistoryArrivalPreservesReturnTargetAndLocationPrioritizesTypedAddress() async throws {
+  @MainActor func testHistoryArrivalPreservesReturnTargetAndLocationPrioritizesOpenTab() async throws {
     let state = CommandPaletteState()
     state.query = "studio"
     state.tabs = { [.init(id: 42, title: "Studio notes", url: "https://notes.example/studio", profile: "default")] }
@@ -174,7 +201,7 @@ final class CommandBarTests: XCTestCase {
     state.selected = 0
     state.results = []
     state.refresh()
-    XCTAssertEqual(state.results.first, original)
+    XCTAssertEqual(state.results.first?.tab?.id, 42)
     XCTAssertEqual(state.selected, 0)
 
     for width: CGFloat in [360, 640] {

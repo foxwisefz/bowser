@@ -422,34 +422,42 @@ struct PaletteRequest {
         commandLabels = PaletteSuggestions.commandLabels(commands)
         switch model.scope {
         case .all:
-            results = request == nil ? PaletteSuggestions.results(query: query, tabs: explicitCommand ? [] : model.tabs(),
+            let tabs = explicitCommand || request != nil ? [] : model.tabs()
+            results = request == nil ? PaletteSuggestions.results(query: query, tabs: tabs,
                 profile: model.profile, active: model.active, commands: commands) : []
             if !explicitCommand {
-                // A website match is a navigation shortcut, independent of slower
-                // content matches. A fully typed address always keeps its exact URL.
                 let sites = model.siteResults
-                let promote = !sites.isEmpty && !query.contains(".") && results.first?.query.hasPrefix(":") != true
                 let siteHosts = Set(sites.compactMap { URL(string: $0.url)?.host })
                 let openURLs = Set(results.compactMap { $0.tab?.url })
                 let history = model.historyResults.filter {
                     !openURLs.contains($0.url) && !siteHosts.contains(URL(string: $0.url)?.host ?? "")
                 }.prefix(3).map { Result(history: $0, query: query) }
-                let insertion = results.firstIndex { $0.tab == nil && !$0.query.hasPrefix(":") } ?? results.endIndex
-                results.insert(contentsOf: history, at: insertion)
-                var destinations: [Result] = []
+
+                // Resolve site aliases against live tabs first, including tabs
+                // whose title doesn't contain the service name (e.g. an inbox).
+                var switches: [Result] = []
+                var shortcuts: [Result] = []
                 for site in sites {
-                    if !model.opensInCurrentTab, let tab = model.tabs().first(where: {
-                        $0.profile == model.profile && $0.id != model.active && $0.url.hasPrefix(site.url)
+                    if let tab = tabs.first(where: {
+                        $0.profile == model.profile && $0.id != model.active &&
+                            ($0.url.hasPrefix(site.url) || $0.url + "/" == site.url)
                     }) {
                         results.removeAll { $0.tab?.id == tab.id }
-                        destinations.append(Result(tab: tab, query: query))
+                        switches.append(Result(tab: tab, query: query))
                     } else {
-                        destinations.append(Result(history: site, query: query))
+                        shortcuts.append(Result(history: site, query: query))
                     }
                 }
-                results.insert(contentsOf: destinations, at: promote ? 0 : min(insertion, results.count))
-                if (model.opensInCurrentTab && !promote) || query.contains("."), let direct = results.firstIndex(where: { $0.tab == nil && $0.history == nil && $0.query == query }) {
-                    results.insert(results.remove(at: direct), at: 0)
+                let direct = results.firstIndex { $0.tab == nil && !$0.query.hasPrefix(":") } ?? results.endIndex
+                results.insert(contentsOf: shortcuts + history, at: direct)
+                let commandFirst = !model.opensInCurrentTab && results.first?.query.hasPrefix(":") == true
+                results.insert(contentsOf: switches, at: commandFirst ? 1 : 0)
+                // Keep literal navigation available below matching tabs, above
+                // weaker history matches in the location field.
+                if (model.opensInCurrentTab && sites.isEmpty) || query.contains("."),
+                   let index = results.firstIndex(where: { $0.tab == nil && $0.history == nil && $0.query == query }) {
+                    let literal = results.remove(at: index)
+                    results.insert(literal, at: results.prefix { $0.tab != nil }.count)
                 }
             }
         case .tabs:
@@ -463,7 +471,7 @@ struct PaletteRequest {
 
         // Only a fast site completion may replace the implicit search default.
         // Preserve deliberate keyboard/mouse selection as slower results arrive.
-        let preferSite = !userSelected && model.scope == .all && !model.siteResults.isEmpty && !query.contains(".")
+        let preferSite = !userSelected && model.scope == .all && !model.siteResults.isEmpty
         let selection = preferSite ? 0 : previous.flatMap { prior in results.firstIndex { $0.destination == prior.destination } } ?? model.selected
         refreshing = true
         defer { refreshing = false }

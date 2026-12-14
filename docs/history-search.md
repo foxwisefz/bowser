@@ -33,8 +33,8 @@ last visit actually persisted to disk, with an explicit error if saving fails.
 The address field and ⌘K suggest HTTPS sites using visits in the active profile.
 Typing a bare HTTPS site saves the original hostname with the committed visit
 even when the site redirects. Clearing either site removes the association.
-Completions open the site root or switch to an open tab in ⌘K. A complete
-address keeps its own destination. Site matches can also use a frequent
+The address field and ⌘K prioritize matching open tabs over site shortcuts
+and web searches. Select the address row to navigate directly. Site matches can also use a frequent
 service's parent initial and subdomain, such as “gmail” for mail.google.com.
 Use the History filter to find specific messages or pages.
 
