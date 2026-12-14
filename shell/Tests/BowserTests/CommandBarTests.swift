@@ -509,6 +509,37 @@ final class CommandBarTests: XCTestCase {
     XCTAssertEqual(command, "new-task Export this table as CSV")
   }
 
+  @MainActor func testKeepCommandUsesCapturedTabAndOffersInverse() throws {
+    _ = NSApplication.shared
+    let owner = BrowserWindowController(profile: .defaultProfile)
+    let bar = CommandBar.shared
+    defer { bar.hide(); owner.window?.close() }
+    let page = try XCTUnwrap(owner.activeTab)
+    func editor(_ view: NSView) -> NSTextField? {
+      if let field = view as? NSTextField, field.isEditable { return field }
+      return view.subviews.lazy.compactMap(editor).first
+    }
+    func run(_ queries: [String], expecting command: String, beforeSubmit: () -> Void = {}) throws {
+      bar.show(for: owner)
+      let panel = try XCTUnwrap(NSApp.windows.first { $0 is NSPanel && ($0 as? BrowserOwnedPanel)?.browserOwner === owner })
+      let field = try XCTUnwrap(editor(try XCTUnwrap(panel.contentView)))
+      for query in queries {
+        field.stringValue = query
+        field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+        XCTAssertEqual(bar.results.first?.query, command, query)
+      }
+      beforeSubmit()
+      XCTAssertTrue(field.sendAction(field.action, to: field.target))
+    }
+    try run(["pin", "keep tab", ":keep", "keep"], expecting: ":keep") { _ = owner.openTab() }
+    XCTAssertTrue(page.isKept)
+    XCTAssertFalse(try XCTUnwrap(owner.activeTab).isKept)
+    _ = owner.activateTab(id: page.webviewId)
+    try run(["keep", "unpin", "allow tab to close", "unkeep"], expecting: ":unkeep")
+    XCTAssertFalse(page.isKept)
+    XCTAssertEqual(owner.tabs.count, 2)
+  }
+
   @MainActor func testCommandBarTaskUsesPageCapturedWhenPaletteOpened() throws {
     let controller = BrowserWindowController(profile: .defaultProfile)
     let workspace = ModSmithWindow.shared.model

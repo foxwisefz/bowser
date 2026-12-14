@@ -99,6 +99,13 @@ import BowserSurfaceKit
         state.choose = { [weak self] in self?.choose($0) }
         state.searchHistory = { [weak self] query in self?.searchHistory(query) }
         state.command = { [weak self] text in
+            if ["keep", "unkeep"].contains(text) {
+                guard let id = self?.state.active, let owner = self?.target,
+                      let tab = owner.tabs.first(where: { $0.webviewId == id }) else { return }
+                tab.setKept(text == "keep")
+                SurfaceManager.shared.pulseDock()
+                return
+            }
             if let request = PaletteRequest(command: text) {
                 if request.kind == "task" {
                     guard let id = self?.state.active, let owner = BrowserWindowController.host(of: id) else { return }
@@ -121,7 +128,18 @@ import BowserSurfaceKit
         state.modScope.request = { id, text, host in
             BrainBridge.shared.send(["op": "event", "event": "modsmith_scope", "request_id": id, "text": text, "host": host])
         }
-        state.commands = { [weak self] in ChromeSurface.commands(for: self?.target?.profile.id ?? "default") }
+        state.commands = { [weak self] in
+            guard let owner = self?.target else { return [:] }
+            var commands = ChromeSurface.commands(for: owner.profile.id)
+            if let id = self?.state.active, let tab = owner.tabs.first(where: { $0.webviewId == id }) {
+                if tab.isKept {
+                    commands["unkeep"] = "Allow Tab to Close — Unpin this tab"
+                } else {
+                    commands["keep"] = "Keep Tab — Pin this tab to prevent closing"
+                }
+            }
+            return commands
+        }
         state.tabs = { [weak self] in
             guard let owner = self?.target else { return [] }
             let windows = [owner] + BrowserWindowController.all.filter { $0 !== owner && $0.profile.id == owner.profile.id }

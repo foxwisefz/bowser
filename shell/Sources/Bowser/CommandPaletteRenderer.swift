@@ -66,14 +66,32 @@ struct PaletteRequest {
     static func results(query: String, tabs: [TabCandidate], profile: String, active: UInt64?, commands: [String: String]) -> [Result] {
         let navigation = suggestions(query: query, tabs: tabs, profile: profile, active: active)
         let actions = actions(query: query, commands: commands)
-        let exact = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let exact = keepAction(text, commands: commands) ?? text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ":"))
         // Full action names are intentional; partial words still prefer tabs/search.
         let preferred = actions.filter { $0.query.lowercased() == ":" + exact }
         return preferred + navigation + actions.filter { $0.query.lowercased() != ":" + exact }
     }
 
+    private static func keepAction(_ text: String, commands: [String: String]) -> String? {
+        let explicit = text.hasPrefix(":")
+        let name = (explicit ? String(text.dropFirst()) : text).lowercased()
+        switch name {
+        case "keep", "keep tab", "pin", "pin tab":
+            if commands["keep"] != nil { return "keep" }
+            if !explicit && commands["unkeep"] != nil { return "unkeep" }
+        case "unkeep", "unkeep tab", "unpin", "unpin tab", "allow tab to close":
+            if commands["unkeep"] != nil { return "unkeep" }
+        default: break
+        }
+        return nil
+    }
+
     static func actions(query: String, commands: [String: String], showAll: Bool = false) -> [Result] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let action = keepAction(text, commands: commands) {
+            return [Result(tab: nil, query: ":" + action)]
+        }
         if text.hasPrefix(":"), text.contains(where: \.isWhitespace) { return [] }
         let needle = (text.hasPrefix(":") ? String(text.dropFirst()) : text).lowercased()
         var commands = commandLabels(commands)
@@ -596,6 +614,7 @@ struct PaletteRequest {
             badge = result.query
             symbol = ["settings": "gearshape", "profiles": "person.2", "profile": "person.crop.circle",
                       "ask": "bubble.left", "do": "sparkles", "do+": "sparkles",
+                      "keep": "pin", "unkeep": "pin.slash",
                       "mods": "puzzlepiece.extension", "panels": "sidebar.right"][command] ?? "command"
             color = .systemPurple
         } else {
