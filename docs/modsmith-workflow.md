@@ -133,34 +133,27 @@ Security rejections return the bounded auditor finding to the generator so it ca
 Results claiming an external dependency also receive independent review before stopping. This review checks the blocker and summary against tool receipts, including executable discovery and audit findings; it does not require installing a genuinely missing dependency. Unsupported blockers and claims that a failed action is working go back through the bounded repair loop. Owner choices and permission requests do not imply consent and are not automatically fulfilled. If review cannot establish the claim, the result stays unfinished rather than reporting success or presenting an unsupported prerequisite as fact.
 
 
-## One-off page tasks
+## Ask Bowser
 
-Task activity describes page work, answer review and file exports in everyday language.
-Repeated identical activity updates are folded together; tool receipts remain in the
-saved execution history. Task continuations and result review use the page-task contract,
-including text answers and writing drafts, rather than installed-mod testing. Review checks
-the requested result against observed evidence and names a specific gap when one remains.
-When a task reaches a run limit or its result cannot be verified, it keeps the drafted
-answer, clearly marked as unfinished or not fully checked. Follow-ups continue the same
-task conversation.
+Open **Ask Bowser** with ⌘J, the View menu, or ⌘K → Ask Bowser. The `:ask`
+command sends a request directly. The older `:task` alias still works. Use
+Return to send, Escape to dismiss, and the pin to reserve space beside the
+page in wide windows. Each tab owns its draft and conversation. Switching
+websites starts fresh. The assistant menu lists saved conversations for this
+tab and previous conversations for the same URL when the original tab is gone.
 
-**⌘K → Run a task…** opens a Run once draft with the text already typed and
-the page where the command bar opened. Type `:task <request>` and press Return
-to run directly; bare `:task` opens an empty draft. Ordinary searches retain
-their navigation behavior, and `:do` / **Create a mod…** select a reusable mod.
+Bowser uses the configured provider for questions and actions. The selected
+passage appears above the input and can be removed before sending. On supported
+Macs, select **On My Mac** before asking to stream a read-only answer using the
+selection or the first 6,500 characters of page text. Local conversations stay
+in memory and never fall back to the provider.
 
-**Tasks & Mods → New request** defaults to **Run once**. The editable intent
-suggestion can recommend **Keep as a mod** for reusable behavior. Explicit choices
-win and unavailable suggestions leave Run once selected. Existing mods and the
-omnibar's explicit Create a mod command retain their mod behavior.
-
-Tasks use the selected tab only; switching focus does not redirect execution and
-closing that tab never falls back to another tab. This first version does not
-select additional tabs. Tasks have their own history tab, progress, Stop, Resume,
-and checked results. Temporary DOM edits can disappear on navigation or a site
-rerender. Website actions can persist; deleting history does not undo them.
-**Run again on current page** starts a fresh task. **Make reusable** opens an
-editable mod draft; it does not install or rerun anything until submitted.
+**Show me where** finds a quoted passage in the page. **Undo** removes the
+latest recognized temporary stylesheet. Website actions and exports can persist
+after a conversation is deleted. **Always do this** opens an editable mod draft
+based on recent requests and the result. Review it before creating the mod.
+**Mods** manages reusable changes. The internal task protocol still handles
+one-off actions, verification, saved exports, stopping and resuming.
 
 Task completion uses live page observations and export receipts, with the same
 independent outcome reviewer as mods. It does not require source installation,

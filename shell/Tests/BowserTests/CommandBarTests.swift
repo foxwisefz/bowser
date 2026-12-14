@@ -417,7 +417,7 @@ final class CommandBarTests: XCTestCase {
   }
 
   @MainActor func testTaskActionIsDiscoverableAndTaskPromptSubmitsWithoutSearch() throws {
-    for query in ["task", ":task", ":task Export this table as CSV"] {
+    for query in ["ask", ":ask", ":ask Export this table as CSV", ":task Export this table as CSV"] {
       let state = CommandPaletteState()
       state.modScope.reset(url: "https://example.com/report")
       state.query = query
@@ -426,10 +426,10 @@ final class CommandBarTests: XCTestCase {
       state.choose = { _ in XCTFail("A task must not navigate or search") }
       let renderer = CommandPaletteRenderer(state: state)
       renderer.activateScreen()
-      if query == "task" {
-        XCTAssertEqual(state.results.first?.query, ":task")
+      if query == "ask" {
+        XCTAssertEqual(state.results.first?.query, ":ask")
         let cell = try XCTUnwrap(renderer.tableView(NSTableView(), viewFor: nil, row: 0) as? NSTableCellView)
-        XCTAssertEqual(cell.textField?.stringValue, "Run a task…")
+        XCTAssertEqual(cell.textField?.stringValue, "Ask Bowser…")
       } else {
         XCTAssertTrue(state.results.isEmpty)
       }
@@ -471,7 +471,6 @@ final class CommandBarTests: XCTestCase {
     defer {
       CommandBar.shared.hide()
       controller.window?.close()
-      NSApp.windows.first { $0.title == "Tasks & Mods" }?.close()
       workspace.send = originalSend
       workspace.connected = originalConnected
     }
@@ -488,10 +487,10 @@ final class CommandBarTests: XCTestCase {
       return view.subviews.lazy.compactMap(findButton).first
     }
     try XCTUnwrap(findButton(try XCTUnwrap(panel.contentView))).performClick(nil)
-    XCTAssertEqual(workspace.requestKind, "task")
-    XCTAssertEqual(workspace.targetWebview, target.webviewId)
-    XCTAssertEqual(workspace.targetURL, "https://example.com/report")
-    XCTAssertNil(workspace.snapshot.selected)
+    XCTAssertTrue(target.ask?.visible == true)
+    XCTAssertEqual(target.ask?.host, "example.com")
+    XCTAssertTrue(controller.activeTab === target)
+    XCTAssertNotNil(controller.askHost)
   }
 
   @MainActor func testChoosingTabPreservesWebviewAndDoesNotOpenDuplicate() async throws {

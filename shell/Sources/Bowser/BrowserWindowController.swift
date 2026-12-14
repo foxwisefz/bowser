@@ -19,7 +19,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// Every webview this window owns, in open order — mounted or not.
     private(set) var tabs: [EngineView] = []
     /// The focused tab; other panes may also be mounted. Closing the last tab closes the window.
-    private(set) var activeTab: EngineView!
+    var askHost: NSHostingView<AskPanel>?
+    private(set) var activeTab: EngineView! {
+        didSet {
+            if oldValue !== activeTab { restoreAsk() }
+        }
+    }
     private(set) var focusedTabIDs: [UInt64] = []
     private var lastFocusedTab: EngineView? {
         guard let previous = focusedTabIDs.first(where: { $0 != activeTab?.webviewId }) else { return nil }
@@ -30,6 +35,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private(set) var pageFindBar: PageFindBar?
 
     func showFindInPage() {
+        if askHost != nil { dismissAsk() }
         guard let activeTab, let root = window?.contentView else { return }
         if activeTab.isHistoryPage {
             if pageFindBar?.isHidden == false { pageFindBar?.dismiss() }
@@ -61,7 +67,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// The page area hosts one tab or a mod-defined website layout.
-    private let container = ToolbarContainerView()
+    let container = ToolbarContainerView()
     private(set) var websiteLayout: WebsiteLayout?
     private var paneFocusMonitor: Any?
     private var clusterHosting: NSHostingView<AnyView>?
@@ -639,6 +645,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             self.applyTitle(title)
         }
         view.onURLChange = { [weak self, weak view] url in
+            if let view, let session = view.ask, URL(string: url)?.host != session.host {
+                session.stopLocal()
+                view.ask = nil
+                if self?.activeTab === view { self?.restoreAsk() }
+            }
             guard let self, self.activeTab === view else { return }
             self.refreshToolbarFavicon()
             self.syncModButtons()
@@ -788,6 +799,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) {
+        layoutAsk()
         if let window {
             profileBadge.isHidden = window.frame.width < 600
             if window.toolbar != nil { browserToolbar?.trackTitlebar(in: window) }

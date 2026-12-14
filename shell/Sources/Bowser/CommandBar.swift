@@ -99,13 +99,19 @@ import BowserSurfaceKit
         state.searchHistory = { [weak self] query in self?.searchHistory(query) }
         state.command = { [weak self] text in
             if let request = PaletteRequest(command: text) {
+                if request.kind == "task" {
+                    guard let id = self?.state.active, let owner = BrowserWindowController.host(of: id) else { return }
+                    if owner.activeTab?.webviewId != id { owner.activateTab(id: id) }
+                    guard owner.activeTab?.webviewId == id else { return }
+                    owner.showAsk(draft: request.draft, start: request.start)
+                    return
+                }
                 let workspace = ModSmithWindow.shared
                 workspace.model.targetWebview = self?.state.active
                 workspace.model.targetURL = self?.targetURL ?? ""
                 workspace.show(captureTarget: false)
                 workspace.model.prepareNewDraft(request.draft,
-                    scope: request.kind == "task" ? "site" : self?.state.modScope.selected ?? "site",
-                    kind: request.kind, start: request.start)
+                    scope: self?.state.modScope.selected ?? "site", start: request.start)
                 return
             }
             ChromeSurface.emit(["op": "event", "event": "omnibar_command", "text": text,

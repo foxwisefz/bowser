@@ -91,6 +91,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private static var nextId: UInt64 = 1
 
     var onTitleChange: ((String) -> Void)?
+    var ask: AskSession?
     var onURLChange: ((String) -> Void)?
     var onNavigationChange: (() -> Void)?
     var onThemeColor: ((NSColor?) -> Void)?
@@ -805,6 +806,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         TabPreviewCache.shared.remove(webviewId)
         stopMediaCapture()
         SiteAppBadge.shared.clear(id: webviewId)
+        ask?.stopLocal()
+        ask = nil
         EngineView.live.removeValue(forKey: webviewId)
         historyController.forget(self)
         historyPage?.removeFromSuperview(); historyPage = nil; historyTab = nil

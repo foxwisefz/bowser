@@ -124,6 +124,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let controller = Self.browserController(eventWindow: event.window, keyWindow: NSApp.keyWindow,
                                                 mainWindow: NSApp.mainWindow)
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.keyCode == 53, flags.isEmpty, let controller, event.window === controller.window, controller.askHost != nil {
+            controller.dismissAsk()
+            return nil
+        }
         if event.keyCode == 53, flags.isEmpty, controller?.pageFindBar?.isHidden == false {
             controller?.pageFindBar?.dismiss()
             return nil
@@ -176,6 +180,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 }
                 CommandBar.shared.show(for: controller, invocation: key == "l" ? .location : .commands)
             }
+            return nil
+        case "j":
+            if !event.isARepeat { controller?.showAsk() }
             return nil
         case "f":
             controller?.showFindInPage()
@@ -486,6 +493,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         pb.setString(url, forType: .string)
     }
 
+    @objc func askBowser(_ sender: Any?) { currentController?.showAsk() }
     @objc func findInPage(_ sender: Any?) { currentController?.showFindInPage() }
     @objc func findNextMatch(_ sender: Any?) { currentController?.findNext() }
     @objc func findPreviousMatch(_ sender: Any?) { currentController?.findNext(backwards: true) }

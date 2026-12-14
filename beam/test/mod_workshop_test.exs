@@ -832,6 +832,27 @@ defmodule BowserBrain.ModWorkshopTest do
     assert %{ok: true, active: 9, tabs: [%{webview: 9}]} = ModWorkshop.tool(resumed_token, "list_tabs", %{})
   end
 
+  test "inline questions stay on their tab and leave the mod editor selection intact" do
+    mod = ModWorkshop.new_project("Existing", "site", "https://example.com", nil)
+    :sys.replace_state(ModWorkshop, fn state -> put_in(state, [:data, "projects"], [mod]) end)
+    event("select", %{"project" => mod["id"]})
+    request = %{"text" => "Explain this", "selection" => "Selected phrase", "webview" => 7,
+      "kind" => "task", "inline" => true, "request_id" => "ask-id"}
+    state = event("submit", request)
+    assert_receive {:runner, _, token, prompt, _, _}, 1000
+    assert prompt =~ "Selected phrase"
+    assert ModWorkshop.snapshot(state, "main").selected == mod["id"]
+    [p | _] = state.data["projects"]
+    assert p["ask_request"] == "ask-id"
+    assert p["target_webview"] == 7
+    assert hd(p["turns"])["text"] == "Explain this"
+    event("cancel", %{"run" => token})
+    :sys.replace_state(ModWorkshop, fn state -> %{state | active: 9, urls: Map.put(state.urls, 9, p["url"])} end)
+    rejected = event("submit", Map.merge(request, %{"webview" => 9, "project" => p["id"]}))
+    assert rejected.error
+    refute rejected.run
+  end
+
   test "legacy mod histories cannot be converted into tasks by a submit flag" do
     p = ModWorkshop.new_project("Existing mod", "site", "https://example.com", nil)
     :sys.replace_state(ModWorkshop, fn state -> put_in(state, [:data, "projects"], [p]) end)

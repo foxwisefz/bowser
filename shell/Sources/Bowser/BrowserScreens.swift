@@ -485,14 +485,12 @@ struct ModSmithScreen: View {
     @State private var deletingPath: String?
     private var query: Binding<String> { context.binding("modsSearch", default: "") }
     private var filter: Binding<String> { context.binding("modsFilter", default: "all") }
-    private var historyKind: Binding<String> { context.binding("requestHistoryKind", default: "task") }
-    private var deletingTask: Bool { model.snapshot.projects.first(where: { $0.id == deletingProject })?.isTask == true }
     private var runningProject: ModSmithProject? {
         model.snapshot.projects.first(where: { $0.id == model.snapshot.running_project })
             ?? model.snapshot.projects.first(where: { $0.status == "working" })
     }
     private var listedProjects: [ModSmithProject] {
-        model.snapshot.projects.filter { ($0.isTask ? "task" : "mod") == historyKind.wrappedValue && matches($0.name, scope: $0.scope, url: $0.url) }
+        model.snapshot.projects.filter { !$0.isTask && matches($0.name, scope: $0.scope, url: $0.url) }
     }
     private var guideBinding: Binding<Bool> { Binding(get: { model.instructionsOpen }, set: { model.instructionsOpen = $0 }) }
     var body: some View {
@@ -522,19 +520,18 @@ struct ModSmithScreen: View {
             Color(nsColor: .windowBackgroundColor)
             LinearGradient(colors: [Color.purple.opacity(0.045), .clear], startPoint: .topLeading, endPoint: .bottomTrailing)
         }
-        .alert(deletingTask ? "Delete this task history?" : "Delete this mod?", isPresented: Binding(
+        .alert("Delete this mod?", isPresented: Binding(
             get: { deletingProject != nil || deletingPath != nil }, set: { if !$0 { deletingProject = nil; deletingPath = nil } }
         )) {
-            Button(deletingTask ? "Delete history" : "Delete mod", role: .destructive) {
+            Button("Delete mod", role: .destructive) {
                 if let id = deletingProject { model.action("delete", project: id, path: nil) }
                 if let path = deletingPath { model.action("delete_existing", path: path) }
                 deletingProject = nil; deletingPath = nil
             }
             Button("Cancel", role: .cancel) { deletingProject = nil; deletingPath = nil }
         } message: {
-            Text(deletingTask ? "This removes the saved task conversation. Exported files and website actions stay as they are." : "This removes the mod’s files and all its ModSmith conversation and undo history. This can’t be undone. Website actions and saved mod data stay as they are.")
+            Text("This removes the mod’s files and all its ModSmith conversation and undo history. This can’t be undone. Website actions and saved mod data stay as they are.")
         }
-        .onChange(of: historyKind.wrappedValue) { _, _ in filter.wrappedValue = "all" }
         .onChange(of: model.draft) { _, text in
             if model.project == nil && !model.isSiteApp { model.scopeChoice.update(text) }
         }
@@ -560,12 +557,12 @@ struct ModSmithScreen: View {
         return true
     }
 
-    private var remainingMods: [ModSmithExisting] { historyKind.wrappedValue == "mod" ? model.snapshot.unrepresentedMods : [] }
+    private var remainingMods: [ModSmithExisting] { model.snapshot.unrepresentedMods }
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
-                Text("Tasks & Mods").font(.largeTitle.weight(.semibold))
+                Text("Mods").font(.largeTitle.weight(.semibold))
                 Spacer()
                 if !model.isSiteApp {
                     Menu {
@@ -574,22 +571,18 @@ struct ModSmithScreen: View {
                         }
                     } label: { Text(model.snapshot.workspace_profile?.name ?? "Profile") }
                 }
-                Button("New request", systemImage: "plus") {
+                Button("New mod", systemImage: "plus") {
                     model.instructionsOpen = false; model.action("new"); composerFocused = true
                 }.buttonStyle(.borderedProminent)
             }
             HStack {
-                Picker("History", selection: historyKind) {
-                    Text("Tasks").tag("task")
-                    Text("Mods").tag("mod")
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 190)
-                TextField(historyKind.wrappedValue == "task" ? "Search tasks" : "Search mods", text: query).textFieldStyle(.roundedBorder)
+                TextField("Search mods", text: query).textFieldStyle(.roundedBorder)
                 if !model.isSiteApp {
                     Picker("Show", selection: filter) {
                         Text("All").tag("all")
                         Text("This website").tag("site")
-                        if historyKind.wrappedValue == "mod" { Text("Across Bowser").tag("browser") }
-                    }.pickerStyle(.segmented).labelsHidden().frame(width: historyKind.wrappedValue == "task" ? 230 : 350)
+                        Text("Across Bowser").tag("browser")
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 350)
                 }
             }
             ScrollView {
@@ -608,7 +601,7 @@ struct ModSmithScreen: View {
                                 projectMenu(project)
                             }
                             HStack(spacing: 18) {
-                                Button(project.isTask ? "View result" : "Build history") { openHistory(project.id) }
+                                Button("Build history") { openHistory(project.id) }
                                 if !project.files.isEmpty { Button("How to use") { openHistory(project.id, guide: true) } }
                             }.buttonStyle(.link).padding(.leading, 40)
                         }.padding(.vertical, 18)
@@ -646,7 +639,7 @@ struct ModSmithScreen: View {
                         Divider()
                     }
                     if listedProjects.isEmpty && remainingMods.isEmpty {
-                        ContentUnavailableView(historyKind.wrappedValue == "task" ? "Do something with this page" : "Make Bowser yours", systemImage: "sparkles", description: Text(historyKind.wrappedValue == "task" ? "Run a task once. Its results and saved files will be here." : "Create a mod to change how a website or your browser works."))
+                        ContentUnavailableView("Make Bowser yours", systemImage: "sparkles", description: Text("Create a mod to change how a website or your browser works."))
                     } else if listedProjects.isEmpty && remainingMods.filter({ matches($0.name, scope: $0.scope == "Across Bowser" ? "browser" : "site", url: "https://" + $0.scope) }).isEmpty {
                         ContentUnavailableView("No matching results", systemImage: "magnifyingglass", description: Text("Try a different search or filter."))
                     }
@@ -672,11 +665,7 @@ struct ModSmithScreen: View {
     }
     private func projectMenu(_ project: ModSmithProject) -> some View {
         Menu {
-            if project.isTask {
-                Button("Run again on current page") { model.action("run_again", project: project.id) }
-                Button("Make reusable…") { model.action("make_reusable", project: project.id) }
-            }
-            if !project.isTask && !model.isSiteApp && profileServices.profiles.count > 1 {
+            if !model.isSiteApp && profileServices.profiles.count > 1 {
                 Menu("Copy to profile") {
                     ForEach(profileServices.profiles.filter { $0.id != model.snapshot.workspace_profile?.id }, id: \.id) { profile in
                         Button(profile.name) { model.action("copy", project: project.id, path: profile.id) }
@@ -687,7 +676,7 @@ struct ModSmithScreen: View {
                 Button("Undo last change") { model.action("undo", project: project.id) }
                     .help("Restores mod files. Website actions and saved data stay as they are.")
             }
-            Button(project.isTask ? "Delete history…" : "Delete mod…", role: .destructive) { deletingProject = project.id }
+            Button("Delete mod…", role: .destructive) { deletingProject = project.id }
         } label: { Image(systemName: "ellipsis") }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 24).disabled(model.snapshot.busy)
     }
@@ -749,14 +738,14 @@ struct ModSmithScreen: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Button("Tasks & Mods", systemImage: "chevron.left") { composerFocused = false; model.action("overview") }.buttonStyle(.plain).foregroundStyle(.secondary)
+            Button("Mods", systemImage: "chevron.left") { composerFocused = false; model.action("overview") }.buttonStyle(.plain).foregroundStyle(.secondary)
             if let project = model.project {
                 HStack(spacing: 12) {
                     modIcon(project.favicon, fallback: project.scope == "browser" ? "macwindow" : "globe")
                     VStack(alignment: .leading, spacing: 4) {
                         Text(project.name).font(.title2.weight(.semibold)).lineLimit(2)
                         Text("\(model.snapshot.workspace_profile?.name ?? "This app") · \(project.scopeLabel)").font(.caption).foregroundStyle(.secondary)
-                        Text(project.isTask ? project.statusLabel : "Latest request: \(project.statusLabel)").font(.caption).foregroundStyle(.secondary)
+                        Text("Latest request: \(project.statusLabel)").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     if !project.files.isEmpty {
@@ -766,17 +755,8 @@ struct ModSmithScreen: View {
                     projectMenu(project)
                 }
             } else {
-                Text("What would you like to do?").font(.title.weight(.semibold))
-                Picker("Keep this request", selection: Binding(get: { model.requestKind }, set: { model.action("choose_kind", path: $0) })) {
-                    Text("Run once").tag("task")
-                    Text("Keep as a mod").tag("mod")
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 320).accessibilityIdentifier("request-kind")
-                if model.requestKind == "task" {
-                    Label(URL(string: model.targetURL)?.host ?? "Open a page to start", systemImage: "doc")
-                        .font(.callout).foregroundStyle(.secondary)
-                    Text("Work on this tab now. Temporary page changes last until navigation or a site refresh.")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else if model.isSiteApp { Label("Only this app", systemImage: "app") }
+                Text("Create a mod").font(.title.weight(.semibold))
+                if model.isSiteApp { Label("Only this app", systemImage: "app") }
                 else { ModScopeCards(choice: model.scopeChoice) }
             }
         }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
@@ -861,30 +841,8 @@ struct ModSmithScreen: View {
                             Text("Describe the next change below. Your existing files will be refined in place.").foregroundStyle(.secondary)
                         }
                         ForEach(project.turns) { turn in turnView(turn).id(turn.id) }
-                        if let files = project.artifacts, !files.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("Saved files").font(.headline)
-                                ForEach(files) { file in
-                                    HStack {
-                                        Image(systemName: "doc")
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(file.name).font(.callout.weight(.medium))
-                                            Text(ByteCountFormatter.string(fromByteCount: Int64(file.bytes), countStyle: .file)).font(.caption).foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        Button("Show in Finder") { model.action("reveal_file", path: file.path) }
-                                    }.padding(12).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
-                                }
-                            }
-                        }
-                        if project.isTask && project.status == "active" {
-                            HStack {
-                                Button("Run again on current page") { model.action("run_again", project: project.id) }
-                                Button("Make reusable…") { model.action("make_reusable", project: project.id) }
-                            }.disabled(model.snapshot.busy)
-                        }
                         if project.canRetry {
-                            Text(project.isTask ? "Your progress is saved. Resume to continue the task." : "Your request is saved. Try again to build the mod; you don’t need to retype it.")
+                            Text("Your request is saved. Try again to build the mod; you don’t need to retype it.")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                         if project.status == "interrupted" || project.status == "restored" {
@@ -893,7 +851,7 @@ struct ModSmithScreen: View {
                     } else {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("START WITH AN IDEA").font(.system(size: 10, weight: .semibold)).tracking(1.5).foregroundStyle(.secondary)
-                            ForEach(model.requestKind == "task" ? ["Export the table on this page as CSV", "Make this page easier to read"] : ["Always hide distractions on this site", "Add a button to export tables as CSV"], id: \.self) { example in
+                            ForEach(["Always hide distractions on this site", "Add a button to export tables as CSV"], id: \.self) { example in
                                 Button { model.draft = example; composerFocused = true } label: {
                                     HStack(spacing: 12) {
                                         Image(systemName: "sparkles").foregroundStyle(.purple)
@@ -906,9 +864,9 @@ struct ModSmithScreen: View {
                         }.padding(.vertical, 8)
                     }
                     if !model.snapshot.progress.isEmpty && model.project?.status == "working" {
-                        DisclosureGroup(model.project?.isTask == true ? "Activity" : "Activity details", isExpanded: context.binding("showDetails", default: false)) {
+                        DisclosureGroup("Activity details", isExpanded: context.binding("showDetails", default: false)) {
                             Text(model.snapshot.progress.joined(separator: "\n"))
-                                .font(model.project?.isTask == true ? .callout : .system(size: 10, design: .monospaced)).textSelection(.enabled)
+                                .font(.system(size: 10, design: .monospaced)).textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }.font(.caption).foregroundStyle(.secondary)
                     }
@@ -929,7 +887,7 @@ struct ModSmithScreen: View {
     }
 
     private func turnView(_ turn: ModSmithTurn) -> some View {
-        ModSmithTurnCard(turn: turn, assistantName: model.project?.isTask == true ? "Bowser" : "ModSmith")
+        ModSmithTurnCard(turn: turn, assistantName: "ModSmith")
     }
 
     @ViewBuilder private var activeBuild: some View {
@@ -961,12 +919,12 @@ struct ModSmithScreen: View {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
             if let notice = model.snapshot.notice { Text(notice).foregroundStyle(.secondary) }
-            TextField(model.requestKind == "task" ? (model.project == nil ? "What would you like me to do?" : "Ask a follow-up…") : model.project == nil ? "Describe what you want to change…" : "What should we change next?", text: Binding(get: { model.draft }, set: { model.draft = $0 }), axis: .vertical)
+            TextField(model.project == nil ? "Describe what you want to change…" : "What should we change next?", text: Binding(get: { model.draft }, set: { model.draft = $0 }), axis: .vertical)
                 .textFieldStyle(.plain).lineLimit(3...6).focused($composerFocused)
                 .padding(13).background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(.quaternary))
             HStack {
-                Text(model.snapshot.busy ? (model.requestKind == "task" ? "You can draft a follow-up while this runs." : "You can draft the next change.") : "⌘ Return to send")
+                Text(model.snapshot.busy ? "You can draft the next change." : "⌘ Return to send")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if let project = model.project {
@@ -976,15 +934,15 @@ struct ModSmithScreen: View {
                     }
                 }
                 if model.snapshot.busy {
-                    Button(runningProject?.isTask == true ? "Stop task" : runningProject == nil ? "Stop request" : "Stop build", systemImage: "stop.fill", role: .destructive) {
+                    Button(runningProject == nil ? "Stop request" : "Stop build", systemImage: "stop.fill", role: .destructive) {
                         model.action("cancel", project: model.snapshot.running_project ?? runningProject?.id)
                     }
                     .buttonStyle(.borderedProminent).tint(.red).fixedSize()
                     .disabled(!model.snapshot.canStop)
-                    .help(model.snapshot.canStop ? (runningProject?.isTask == true ? "Stop the task and keep its progress and saved files" : "Stop generation, verification and repairs") : "A request is running in another app window. Stop it there.")
+                    .help(model.snapshot.canStop ? (runningProject?.isTask == true ? "Stop Ask Bowser and keep saved files" : "Stop generation, verification and repairs") : "A request is running in another app window. Stop it there.")
                     .accessibilityIdentifier("modsmith-stop-build")
                 } else {
-                    Button(model.requestKind == "task" ? (model.project == nil ? "Run task" : "Send follow-up") : model.project == nil ? "Create mod" : "Make changes", systemImage: "arrow.up") { model.submit() }
+                    Button(model.project == nil ? "Create mod" : "Make changes", systemImage: "arrow.up") { model.submit() }
                         .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
                         .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }

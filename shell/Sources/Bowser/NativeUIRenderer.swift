@@ -86,7 +86,8 @@ import BowserSurfaceKit
 
         let viewMenuItem = NSMenuItem()
         let view = NSMenu(title: "View")
-        let modsmith = NSMenuItem(title: "Tasks & Mods…", action: NSSelectorFromString("open:"), keyEquivalent: "")
+        view.addItem(withTitle: "Ask Bowser…", action: NSSelectorFromString("askBowser:"), keyEquivalent: "j")
+        let modsmith = NSMenuItem(title: "Mods…", action: NSSelectorFromString("open:"), keyEquivalent: "")
         modsmith.target = context.targets["modsmith"]
         view.addItem(modsmith)
         let permissions = view.addItem(withTitle: "Website Permissions…", action: NSSelectorFromString("show:"), keyEquivalent: "")

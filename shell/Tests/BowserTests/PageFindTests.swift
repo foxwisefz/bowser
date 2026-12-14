@@ -58,6 +58,66 @@ import XCTest
         XCTAssertTrue(try XCTUnwrap(first.pageFindBar).isHidden)
     }
 
+    func testAskSelectionLayoutAndReversibleStyles() async throws {
+        let host = BrowserWindowController(profile: .defaultProfile)
+        defer { host.window?.close() }
+        host.window?.makeKeyAndOrderFront(nil)
+        let tab = try XCTUnwrap(host.activeTab)
+        let page = tab.webView
+        page.loadHTMLString("<style id='bowser-ask-request'>aside { display:none }</style><p>The refund window is 30 days.</p><aside>Extra</aside>", baseURL: URL(string:"https://example.org/"))
+        try await wait { !page.isLoading }
+        _ = try await page.evaluateJavaScript("window.getSelection().selectAllChildren(document.querySelector('p'))")
+        let app = AppDelegate()
+        func key(_ text: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: host.window!.windowNumber, context: nil, characters: text,
+                charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+        }
+        XCTAssertNil(app.handleShortcut(try key("j", 38, .command)))
+        let session = try XCTUnwrap(tab.ask)
+        try await wait { session.selection.contains("30 days") }
+        let excerpt = await AskSession.excerpt(page)
+        XCTAssertTrue(excerpt.contains("30 days"))
+        let initial = host.container.pageArea.frame.width
+        session.pinned = true
+        host.layoutAsk()
+        host.container.layoutSubtreeIfNeeded()
+        XCTAssertLessThan(host.container.pageArea.frame.width, initial)
+        let fixture: [String:Any] = ["id":"result","kind":"task","name":"Hide aside","url":"https://example.org/",
+            "scope":"site","files":[],"enabled":false,"can_undo":false,"status":"active","summary":"Hidden",
+            "turns":[["id":"request","role":"user","text":"Hide the aside"]]]
+        let project = try JSONDecoder().decode(ModSmithProject.self, from: JSONSerialization.data(withJSONObject: fixture))
+        session.open(project)
+        try await wait { session.undoID == "request" }
+        session.undo()
+        let visible = try await page.evaluateJavaScript("getComputedStyle(document.querySelector('aside')).display !== 'none'")
+        XCTAssertEqual(visible as? Bool, true)
+        XCTAssertNil(app.handleShortcut(try key("\u{1b}", 53, [])))
+        XCTAssertNil(host.askHost)
+        host.container.layoutSubtreeIfNeeded()
+        XCTAssertEqual(host.container.pageArea.frame.width, initial)
+    }
+
+    func testAskOnMacUsesPageWithoutProvider() async throws {
+        guard ProcessInfo.processInfo.environment["BOWSER_TEST_LOCAL_ASK"] == "1", AskSession.localAvailable else {
+            throw XCTSkip("Requires an available Apple Intelligence model")
+        }
+        let host = BrowserWindowController(profile: .defaultProfile)
+        defer { host.window?.close() }
+        let tab = try XCTUnwrap(host.activeTab)
+        let page = tab.webView
+        page.loadHTMLString("<p>The refund window is 30 days.</p>", baseURL: URL(string: "https://example.org/"))
+        try await wait { !page.isLoading }
+        let session = AskSession(tab: tab)
+        session.local = true
+        session.draft = "How many days is the refund window? Use a number."
+        session.submit()
+        let deadline = Date().addingTimeInterval(45)
+        while session.generating && Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertNil(session.error)
+        XCTAssertTrue(session.answers.last?.answer.contains("30") == true, session.answers.last?.answer ?? "No result")
+    }
+
     func testFindInHistoryFocusesItsSearchField() async throws {
         let host = BrowserWindowController(profile: .defaultProfile)
         let window = try XCTUnwrap(host.window)

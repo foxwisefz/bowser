@@ -9,9 +9,9 @@ struct PaletteRequest {
 
     init?(command: String) {
         let parts = command.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-        guard let name = parts.first, ["task", "new-task", "do", "do+", "new-mod"].contains(name) else { return nil }
+        guard let name = parts.first, ["ask", "task", "new-task", "do", "do+", "new-mod"].contains(name) else { return nil }
         draft = parts.count == 2 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        kind = ["task", "new-task"].contains(name) ? "task" : "mod"
+        kind = ["ask", "task", "new-task"].contains(name) ? "task" : "mod"
         start = !name.hasPrefix("new-") && !draft.isEmpty
     }
 }
@@ -93,7 +93,7 @@ struct PaletteRequest {
     }
 
     static func commandLabels(_ commands: [String: String]) -> [String: String] {
-        commands.merging(["task": "Run a task…", "do": "Create a mod…", "do+": "Create a mod…"]) { _, builtIn in builtIn }
+        commands.merging(["ask": "Ask Bowser…", "do": "Create a mod…", "do+": "Create a mod…"]) { _, builtIn in builtIn }
     }
 }
 
@@ -105,7 +105,7 @@ struct PaletteRequest {
     private let dismissButton = NSButton()
     private let table = NSTableView()
     private let createMod = NSButton(title: "Create a mod…", target: nil, action: nil)
-    private let runTask = NSButton(title: "Run a task…", target: nil, action: nil)
+    private let runTask = NSButton(title: "Ask Bowser…", target: nil, action: nil)
     private let filters = NSSegmentedControl(labels: CommandPaletteState.Scope.allCases.map(\.rawValue),
         trackingMode: .selectOne, target: nil, action: nil)
     private let filterHint = NSTextField(labelWithString: "⇥  Change filter")
@@ -200,7 +200,7 @@ struct PaletteRequest {
         footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         for (button, symbol, action, identifier) in [
             (createMod, "sparkles", #selector(createModClicked), "palette-create-mod"),
-            (runTask, "play.circle", #selector(runTaskClicked), "palette-run-task")
+            (runTask, "bubble.left", #selector(runTaskClicked), "palette-run-task")
         ] {
             button.bezelStyle = .push
             button.controlSize = .regular
@@ -213,7 +213,7 @@ struct PaletteRequest {
             button.setAccessibilityLabel(button.title)
         }
         createMod.toolTip = "Build a reusable mod from this request"
-        runTask.toolTip = "Run this request once on the current page"
+        runTask.toolTip = "Ask about this page (⌘J)"
         rule.boxType = .separator
         let headerRule = NSBox()
         headerRule.boxType = .separator
@@ -349,7 +349,7 @@ struct PaletteRequest {
     model.query = field.stringValue
     field.setAccessibilityLabel(model.placeholder)
     let symbol: String
-    if request?.kind == "task" { symbol = "play.circle" }
+    if request?.kind == "task" { symbol = "bubble.left" }
     else if modPrompt != nil { symbol = "sparkles" }
     else { symbol = model.opensInCurrentTab ? "globe" : "magnifyingglass" }
     searchIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
@@ -490,7 +490,7 @@ struct PaletteRequest {
         else if (selected?.query ?? field.stringValue).hasPrefix(":") { action = "Run command" }
         else { action = model.opensInCurrentTab ? "Open here" : "Open in new tab" }
         if request?.kind == "task" {
-            return model.modScope.host != nil ? "This page only · ↵ Run once" : "Open a website to run a task"
+            return model.modScope.host != nil ? "This page · ↵ Ask Bowser" : "Open a website to ask Bowser"
         }
         if modPrompt != nil {
             return model.modScope.valid ? "Choose where it applies · ↵ Create mod" : "Choose Across Bowser, or open a website"
@@ -551,7 +551,7 @@ struct PaletteRequest {
             detail = parts.dropFirst().joined(separator: " — ")
             badge = result.query
             symbol = ["settings": "gearshape", "profiles": "person.2", "profile": "person.crop.circle",
-                      "task": "play.circle", "do": "sparkles", "do+": "sparkles",
+                      "ask": "bubble.left", "do": "sparkles", "do+": "sparkles",
                       "mods": "puzzlepiece.extension", "panels": "sidebar.right"][command] ?? "command"
             color = .systemPurple
         } else {

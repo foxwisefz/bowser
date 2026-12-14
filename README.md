@@ -78,8 +78,12 @@ address or web search in a new tab even when a tab or command matches.
 Use Tab and Shift-Tab to cycle through **All**, **Tabs**, **History**, and
 **Commands** without losing your text. Type `:` to browse commands or go
 straight to one with `:settings`, `:panels`, or `:do`.
-For a one-off page task, type `:task <request>` and press Return. Or type your
-request and click **Run a task…** to review it in **Tasks & Mods** first.
+Press `⌘J` to **Ask Bowser** about this tab or selected text. Return sends
+a question, Escape dismisses the panel, and `⌘J` brings it back. Pin the panel
+to keep the page alongside your conversation. In `⌘K`, choose **Ask Bowser…**
+or type `:ask <request>` to send directly. **Always do this** opens a site mod
+draft for review. Choose **On My Mac** in a new conversation for read-only
+answers using Apple Intelligence on supported Macs.
 Press `⌘K` again while Bowser’s command bar is open to send `⌘K` to the webpage and open its own command menu, when supported.
 Use `⌘L` to select the current URL. Enter an address and press Return to navigate
 in that tab, or use `⌘⇧C` to copy its URL directly.

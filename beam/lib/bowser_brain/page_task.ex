@@ -97,7 +97,12 @@ defmodule BowserBrain.PageTask do
     Use page_html or page_eval to inspect the live page, page_eval to interact with it,
     and page_screenshot for visual checks. page_eval accepts {js: JavaScript}; it is pinned
     to the task's tab. Prefer small bounded operations. Temporary DOM changes may disappear
-    on navigation or a site rerender. Do not install persistent scripts, service workers,
+    on navigation or a site rerender. For temporary visual edits such as hiding or
+    restyling elements, use a single new style element with id bowser-ask-#{get_in(project, ["revisions", Access.at(0), "id"])}.
+    Keep prior styles intact so the browser can remove just this change. Never claim
+    other website actions can be undone. For factual questions include a short exact
+    quote from the page in double quotes when it helps locate the evidence.
+    Do not install persistent scripts, service workers,
     recurring timers or observers. Do not repeatedly poll or capture screenshots.
     A page task can have real website effects: clicks, submissions and account changes are
     not automatically reversible. Do only what the owner authorized. Ask a necessary choice
