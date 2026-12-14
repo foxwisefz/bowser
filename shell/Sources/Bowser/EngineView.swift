@@ -563,7 +563,19 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         return canReleaseInBackground
     }
 
+    var isKept: Bool { SurfaceServices.shared.keptTabs.contains(webviewId) }
+
+    func setKept(_ kept: Bool, restoring: Bool = false) {
+        guard Self.live[webviewId] === self, kept != isKept else { return }
+        if kept { SurfaceServices.shared.keptTabs.insert(webviewId) }
+        else { SurfaceServices.shared.keptTabs.remove(webviewId) }
+        if !restoring {
+            BrainBridge.shared.send(["op": "event", "event": "tab_kept", "webview": webviewId, "kept": kept])
+        }
+    }
+
     func archiveURL(for profile: Profile) -> URL? {
+        guard !isKept else { return nil }
         let expectedStore = profile.id == "default" ? nil : Profile.storeUUID(id: profile.id, uuid: profile.uuid)
         guard profile.id == profileId, usesPersistentDataStore, dataStoreIdentifier == expectedStore,
               !hasDocumentEdit, canReleaseInBackground,
@@ -850,6 +862,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         SiteAppBadge.shared.clear(id: webviewId)
         ask?.stopLocal()
         ask = nil
+        if isKept { SurfaceServices.shared.keptTabs.remove(webviewId) }
         EngineView.live.removeValue(forKey: webviewId)
         historyController.forget(self)
         historyPage?.removeFromSuperview(); historyPage = nil; historyTab = nil

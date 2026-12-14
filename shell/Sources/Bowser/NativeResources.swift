@@ -94,6 +94,7 @@ import Foundation
                 guard let order = command["order"] as? [UInt64], let active = command["active"] as? UInt64,
                       host.arrangeTabs(order: order, active: active, focusPage: command["focus_page"] as? Bool ?? true) else { return ["ok":false, "error":"invalid_arrangement"] }
             case "close":
+                guard EngineView.live[id]?.isKept != true else { return ["ok": false, "error": "tab_kept"] }
                 let remaining = host.tabs.filter { $0.webviewId != id }
                 let next = command["active"] as? UInt64
                 guard remaining.isEmpty || remaining.contains(where: { $0.webviewId == next }) else { return ["ok":false, "error":"invalid_successor"] }

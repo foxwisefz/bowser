@@ -106,6 +106,29 @@ defmodule BowserBrain.SessionTest do
     assert state.tabs == %{}
   end
 
+  test "keeping a tab survives restore without affecting duplicates or other profiles" do
+    url = "https://same.example/"
+    state = base_state() |> event(%{"event" => "hello", "tabs" => [
+      %{"id" => 1, "url" => url, "kept" => true},
+      %{"id" => 2, "url" => url, "profile" => "work"},
+      %{"id" => 3, "url" => url, "profile" => "work"}
+    ]}) |> event(%{"event" => "tab_kept", "webview" => 2, "kept" => true})
+    assert state.kept == %{1 => true, 2 => true}
+    disk = Session.load_disk()
+    assert Enum.map(disk.tabs, & &1[:kept]) == [true, true, nil]
+    fresh = base_state(%{disk: disk}) |> event(%{"event" => "hello", "tabs" => [%{"id" => 11}], "deferred_restore" => true})
+    assert fresh.kept == %{11 => true}
+    assert Session.restore_message(hd(fresh.pending_restore), true).kept
+    restored = fresh |> event(%{"event" => "tab_opened", "webview" => 12})
+      |> event(%{"event" => "tab_opened", "webview" => 13})
+    assert restored.kept == %{11 => true, 12 => true}
+    event(restored, %{"event" => "tab_kept", "webview" => 12, "kept" => false})
+    assert Enum.map(Session.load_disk().tabs, & &1[:kept]) == [true, nil, nil]
+    launch = base_state(%{disk: disk}) |> event(%{"event" => "hello", "engine_session_id" => "fresh",
+      "tabs" => [%{"id" => 21, "url" => url, "profile" => "work"}, %{"id" => 22, "url" => url, "profile" => "work"}]})
+    assert launch.kept == %{21 => true}
+  end
+
   test "inactivity follows the specific tab across quit and restore, including duplicate URLs", %{path: path} do
     url = "https://same.example/"
     saved = [

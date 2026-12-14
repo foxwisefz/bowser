@@ -455,6 +455,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// ⌘W closes the TAB now; the window goes with the last one. When the
     /// key window is not a browser window (Settings, a panel), ⌘W closes
     /// THAT — not a tab in some browser window behind it.
+    @objc func toggleKeepTab(_ sender: Any?) {
+        guard let tab = currentController?.activeTab else { return }
+        tab.setKept(!tab.isKept)
+        SurfaceManager.shared.pulseDock()
+    }
+
     @objc func closeTab(_ sender: Any?) {
         if let key = NSApp.keyWindow, !(key.windowController is BrowserWindowController),
            !(key is NSPanel) || key.styleMask.contains(.closable) {
@@ -462,10 +468,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             return
         }
         guard let controller = currentController, let view = controller.activeTab else { return }
+        guard !view.isKept else { SurfaceManager.shared.pulseDock(); return }
         controller.closeTab(view)
     }
 
     @objc func closeWindow(_ sender: Any?) {
+        guard currentController?.tabs.contains(where: { $0.isKept }) != true else { SurfaceManager.shared.pulseDock(); return }
         currentController?.window?.close()
     }
 
@@ -478,6 +486,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleKeepTab(_:)) {
+            let tab = currentController?.activeTab
+            menuItem.title = tab?.isKept == true ? "Allow Tab to Close" : "Keep Tab"
+            return tab != nil
+        }
+        if menuItem.action == #selector(closeWindow(_:)) {
+            return currentController?.tabs.contains(where: { $0.isKept }) != true
+        }
         if menuItem.action == #selector(saveResource(_:)) { return currentController?.activeTab?.downloadableResource != nil }
         return true
     }

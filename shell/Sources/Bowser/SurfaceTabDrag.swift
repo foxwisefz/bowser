@@ -73,6 +73,11 @@ class TabAppDragView: NSView, NSDraggingSource, SurfaceTabDragSource, NSMenuDele
         guard isAuthorized(), SurfaceServices.shared.tabSnapshot(webviewID) != nil else { return nil }
         let menu = NSMenu()
         menu.delegate = self
+        let kept = SurfaceServices.shared.keptTabs.contains(webviewID)
+        let keep = menu.addItem(withTitle: kept ? "Allow Tab to Close" : "Keep Tab", action: #selector(toggleKeepFromMenu), keyEquivalent: "")
+        keep.target = self
+        keep.image = NSImage(systemSymbolName: kept ? "pin.slash" : "pin", accessibilityDescription: nil)
+        if kept { return menu }
         let close = menu.addItem(withTitle: "Close Tab", action: #selector(closeFromMenu), keyEquivalent: "")
         close.target = self
         close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
@@ -80,6 +85,10 @@ class TabAppDragView: NSView, NSDraggingSource, SurfaceTabDragSource, NSMenuDele
     }
     func menuWillOpen(_ menu: NSMenu) { beginInteraction() }
     func menuDidClose(_ menu: NSMenu) { endInteraction() }
+    @objc func toggleKeepFromMenu() {
+        guard isAuthorized() else { return }
+        SurfaceServices.shared.toggleKeepTab(webviewID)
+    }
     @objc func closeFromMenu() {
         guard isAuthorized() else { return }
         _ = SurfaceServices.shared.closeTab(webviewID)
@@ -305,7 +314,7 @@ class TabAppDragView: NSView, NSDraggingSource, SurfaceTabDragSource, NSMenuDele
 
     private func updateCloseCue(at point: NSPoint) {
         guard !cancelled else { return }
-        let ready = Self.shouldRemove(closing: true, operation: [], cancelled: false,
+        let ready = Self.shouldRemove(closing: !SurfaceServices.shared.keptTabs.contains(webviewID), operation: [], cancelled: false,
             mouseButtons: 0, exportFailed: false, point: point, dock: dragFrame)
         let panel = closeCue ?? NSPanel(contentRect: NSRect(x: 0, y: 0, width: 170, height: 36),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)

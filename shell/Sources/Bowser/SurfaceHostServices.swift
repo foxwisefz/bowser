@@ -24,7 +24,12 @@ import BowserSurfaceKit
             return SurfaceTabSnapshot(icon: tab.faviconPath.flatMap { NSImage(contentsOfFile: $0) },
                 canExport: ["http", "https"].contains(tab.currentURLString.flatMap(URL.init(string:))?.scheme ?? ""))
         }
+        SurfaceServices.shared.toggleKeepTab = { id in
+            guard let tab = EngineView.live[id] else { return }
+            tab.setKept(!tab.isKept)
+        }
         SurfaceServices.shared.closeTab = { id in
+            guard EngineView.live[id]?.isKept == false else { return false }
             guard let host = BrowserWindowController.host(of: id) else { return false }
             host.closeTab(id: id); return true
         }

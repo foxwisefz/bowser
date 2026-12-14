@@ -31,6 +31,10 @@ import XCTest
             XCTAssertEqual(savedURL.absoluteString, url)
             saved.append(profile.id)
         }
+        eligible.setKept(true, restoring: true)
+        let protected = try await halfDay.archiveTabIfInactive(eligible, now: now, save: save)
+        XCTAssertFalse(protected)
+        eligible.setKept(false)
         let early = try await halfDay.archiveTabIfInactive(eligible, now: now.addingTimeInterval(-1), save: save)
         let later = try await day.archiveTabIfInactive(tomorrow, now: now, save: save)
         let off = try await never.archiveTabIfInactive(permanent, now: now.addingTimeInterval(86400), save: save)

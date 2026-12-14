@@ -559,6 +559,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     /// Close one tab. The window goes with the last one.
     func closeTab(_ view: EngineView, selecting preferred: UInt64? = nil) {
+        guard !view.isKept else { return }
         if BrainBridge.shared.resources.shouldCoordinate {
             var intent: [String: Any] = ["action":"close", "tab":view.webviewId]
             if let preferred { intent["selecting"] = preferred }
@@ -922,6 +923,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// The traffic light (and performClose:) means Close Tab, just like ⌘W.
     /// Explicit Close Window and application teardown call close() directly.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if activeTab?.isKept == true { SurfaceManager.shared.pulseDock(); return false }
         guard tabs.count > 1, let active = activeTab else { return true }
         closeTab(active)
         return false

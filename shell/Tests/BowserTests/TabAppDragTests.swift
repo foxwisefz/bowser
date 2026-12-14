@@ -192,6 +192,12 @@ final class TabAppDragTests: XCTestCase {
                 modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber,
                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         }
+        view.toggleKeepFromMenu()
+        view.mouseDown(with: try event(.leftMouseDown, x: 16))
+        view.mouseDragged(with: try event(.leftMouseDragged, x: 180))
+        view.mouseUp(with: try event(.leftMouseUp, x: 180))
+        XCTAssertTrue(host.tabs.contains { $0 === target })
+        view.toggleKeepFromMenu()
         view.mouseDown(with: try event(.leftMouseDown, x: 16))
         view.mouseDragged(with: try event(.leftMouseDragged, x: 180))
         XCTAssertEqual(pasteboard.changeCount, changeCount)

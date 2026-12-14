@@ -569,6 +569,7 @@ struct MagnifyStripView: View {
                         let index = entry.index
                         let item = entry.value
                         let active = item["active"] as? Bool ?? false
+                        let kept = surfaceId == "edge_dock" && UInt64(entry.id).map { profileServices.keptTabs.contains($0) } == true
                         // Visual aging (tab rot): dim fades idle icons; glow is
                         // the warm halo of recently-used tabs. Both animate so
                         // decay ticks crossfade instead of snapping.
@@ -595,6 +596,15 @@ struct MagnifyStripView: View {
                                     // dimmed items.
                                     icon(for: item, opacity: dim)
                                         .frame(width: baseSize * s, height: baseSize * s)
+                                        .overlay(alignment: .bottomLeading) {
+                                            if kept {
+                                                Image(systemName: "pin.fill")
+                                                    .font(.system(size: 8, weight: .bold))
+                                                    .foregroundStyle(.white).frame(width: 13, height: 13)
+                                                    .background(Color.accentColor, in: Circle())
+                                                    .accessibilityHidden(true)
+                                            }
+                                        }
                                         .animation(active ? nil : .easeOut(duration: 1.2), value: dim)
                                         .shadow(color: .black.opacity(0.18), radius: 1, y: 1)
 
@@ -625,7 +635,7 @@ struct MagnifyStripView: View {
                                 }
                             }
                             .help(item["title"] as? String ?? "")
-                            .accessibilityValue(active ? "Active tab" : "")
+                            .accessibilityValue(kept ? (active ? "Active, kept tab" : "Kept tab") : (active ? "Active tab" : ""))
                         }
                         .offset(y: row.offset)
                         .frame(height: baseSize)

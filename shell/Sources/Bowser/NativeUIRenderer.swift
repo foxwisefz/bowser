@@ -56,6 +56,7 @@ import BowserSurfaceKit
         fileMenu.addItem(inItem)
         profileMenu = inMenu
 
+        fileMenu.addItem(withTitle: "Keep Tab", action: NSSelectorFromString("toggleKeepTab:"), keyEquivalent: "")
         fileMenu.addItem(withTitle: "Close Tab", action: NSSelectorFromString("closeTab:"), keyEquivalent: "w")
         let closeWindowItem = fileMenu.addItem(
             withTitle: "Close Window", action: NSSelectorFromString("closeWindow:"), keyEquivalent: "w"
