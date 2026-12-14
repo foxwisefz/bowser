@@ -23,6 +23,7 @@ fileprivate struct HistoryPreferences: Codable {
         var url: String
         var title: String
         var seen = Date()
+        var typedHost: String?
         var previewAttempted = false
         var savedTitle: String?
         var saving = false
@@ -141,11 +142,11 @@ fileprivate struct HistoryPreferences: Codable {
     private func canRecordVisits(_ view: EngineView) -> Bool {
         preferences[view.profileId]?.enabled == true && view.usesPersistentDataStore
     }
-    func navigationChanged(_ view: EngineView) {
+    func navigationChanged(_ view: EngineView, typedHost: String? = nil) {
         urlChanges.removeValue(forKey: view.webviewId)?.cancel()
         if captureID == view.webviewId { stopCapture() }
         suppressedPages.removeValue(forKey: view.webviewId)
-        recordVisit(view, committed: true)
+        recordVisit(view, committed: true, typedHost: typedHost)
     }
     func urlChanged(_ view: EngineView) {
         let id = view.webviewId
@@ -164,7 +165,7 @@ fileprivate struct HistoryPreferences: Codable {
         urlChanges.removeValue(forKey: view.webviewId)?.cancel()
         visits.removeValue(forKey: view.webviewId); suppressedPages.removeValue(forKey: view.webviewId)
     }
-    func recordVisit(_ view: EngineView, committed: Bool = false, allowURLChange: Bool = false) {
+    func recordVisit(_ view: EngineView, committed: Bool = false, allowURLChange: Bool = false, typedHost: String? = nil) {
         guard canRecordVisits(view), !view.isHistoryPage, (committed || (view.historyNavigationCommitted && !view.webView.isLoading)),
               let url = view.webView.url?.absoluteString, permits(profile: view.profileId, url: url),
               suppressedPages[view.webviewId] != url else { return }
@@ -177,13 +178,14 @@ fileprivate struct HistoryPreferences: Codable {
             guard !previous.saving, Date() >= previous.retryAfter, previous.savedTitle != title else { return }
             visit = previous; visit.title = title
         } else { visit = Visit(url: url, title: title) }
+        if let typedHost, permits(profile: view.profileId, url: "https://" + typedHost) { visit.typedHost = typedHost }
         visit.saving = true
         visits[view.webviewId] = visit
         let profile = view.profileId, generation = revision, days = preferences[profile]?.days ?? 90, viewID = view.webviewId
         Task {
             do {
                 let stats = try await repository.record(profile: profile, id: visit.id,
-                    value: HistoryRecord(url: url, title: title, text: "", seen: visit.seen), days: days, generation: generation)
+                    value: HistoryRecord(url: url, title: title, text: "", seen: visit.seen), typedHost: visit.typedHost, days: days, generation: generation)
                 if visits[viewID]?.id == visit.id { visits[viewID]?.saving = false; visits[viewID]?.savedTitle = stats == nil ? nil : title }
                 guard revision == generation else { return }
                 recordingErrors.removeValue(forKey: profile); updateStats(stats, profile: profile); refreshStatus()
@@ -375,6 +377,17 @@ fileprivate struct HistoryPreferences: Codable {
             snippet: String(hit.record.content.prefix(240)), seen: hit.record.seen, image: hit.record.image,
             profile: profile, key: hit.id, isVisit: hit.isVisit == true)
     }
+    func sites(profile: String, query: String) async -> [HistorySearchItem] {
+        guard let pref = preferences[profile] else { return [] }
+        let generation = revision
+        let sites = try? await repository.sites(profile: profile, query: query, days: pref.days, exclusions: pref.exclusions)
+        guard generation == revision, !Task.isCancelled else { return [] }
+        return (sites ?? []).map {
+            HistorySearchItem(id: "site:" + $0.url, url: $0.url, title: $0.title,
+                              snippet: "", seen: $0.seen, image: nil, profile: profile)
+        }
+    }
+
     func search(profile: String, query: String,
                 onLocalMatches: (([HistorySearchItem]) -> Void)? = nil) async -> [HistorySearchItem] {
         guard preferences[profile] != nil else { return [] }

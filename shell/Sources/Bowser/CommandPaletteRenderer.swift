@@ -117,6 +117,8 @@ struct PaletteRequest {
     private let rule = NSBox()
     private var scopeCards: NSHostingView<ModScopeCards>!
     private var results: [Result] = []
+    private var userSelected = false
+    private var refreshing = false
     private var inputHeight: NSLayoutConstraint!
     private var footerTrailing: NSLayoutConstraint!
     private static let rowHeight: CGFloat = 56
@@ -335,6 +337,7 @@ struct PaletteRequest {
     {
       guard request == nil else { return false }
       guard !results.isEmpty else { return true }
+      userSelected = true
       let delta = selector == #selector(NSResponder.moveDown(_:)) ? 1 : -1
       let index = (table.selectedRow + delta + results.count) % results.count
       table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
@@ -399,6 +402,7 @@ struct PaletteRequest {
     private func refreshResults() {
         let query = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let explicitCommand = query.hasPrefix(":")
+        if model.results.isEmpty { userSelected = false }
         let previous = model.results.indices.contains(model.selected) ? model.results[model.selected] : nil
         if !showsFilters { model.scope = .all }
         filters.isHidden = !showsFilters
@@ -421,11 +425,30 @@ struct PaletteRequest {
             results = request == nil ? PaletteSuggestions.results(query: query, tabs: explicitCommand ? [] : model.tabs(),
                 profile: model.profile, active: model.active, commands: commands) : []
             if !explicitCommand {
+                // A website match is a navigation shortcut, independent of slower
+                // content matches. A fully typed address always keeps its exact URL.
+                let sites = model.siteResults
+                let promote = !sites.isEmpty && !query.contains(".") && results.first?.query.hasPrefix(":") != true
+                let siteHosts = Set(sites.compactMap { URL(string: $0.url)?.host })
                 let openURLs = Set(results.compactMap { $0.tab?.url })
-                let history = model.historyResults.filter { !openURLs.contains($0.url) }.prefix(3).map { Result(history: $0, query: query) }
+                let history = model.historyResults.filter {
+                    !openURLs.contains($0.url) && !siteHosts.contains(URL(string: $0.url)?.host ?? "")
+                }.prefix(3).map { Result(history: $0, query: query) }
                 let insertion = results.firstIndex { $0.tab == nil && !$0.query.hasPrefix(":") } ?? results.endIndex
                 results.insert(contentsOf: history, at: insertion)
-                if model.opensInCurrentTab, let direct = results.firstIndex(where: { $0.tab == nil && $0.history == nil && $0.query == query }) {
+                var destinations: [Result] = []
+                for site in sites {
+                    if !model.opensInCurrentTab, let tab = model.tabs().first(where: {
+                        $0.profile == model.profile && $0.id != model.active && $0.url.hasPrefix(site.url)
+                    }) {
+                        results.removeAll { $0.tab?.id == tab.id }
+                        destinations.append(Result(tab: tab, query: query))
+                    } else {
+                        destinations.append(Result(history: site, query: query))
+                    }
+                }
+                results.insert(contentsOf: destinations, at: promote ? 0 : min(insertion, results.count))
+                if (model.opensInCurrentTab && !promote) || query.contains("."), let direct = results.firstIndex(where: { $0.tab == nil && $0.history == nil && $0.query == query }) {
                     results.insert(results.remove(at: direct), at: 0)
                 }
             }
@@ -438,8 +461,12 @@ struct PaletteRequest {
             results = PaletteSuggestions.actions(query: query, commands: commands, showAll: true)
         }
 
-        // Never let a late history match steal Return from an existing result.
-        let selection = previous.flatMap { prior in results.firstIndex { $0.destination == prior.destination } } ?? model.selected
+        // Only a fast site completion may replace the implicit search default.
+        // Preserve deliberate keyboard/mouse selection as slower results arrive.
+        let preferSite = !userSelected && model.scope == .all && !model.siteResults.isEmpty && !query.contains(".")
+        let selection = preferSite ? 0 : previous.flatMap { prior in results.firstIndex { $0.destination == prior.destination } } ?? model.selected
+        refreshing = true
+        defer { refreshing = false }
         model.results = results
         table.reloadData()
         if !results.isEmpty {
@@ -475,7 +502,10 @@ struct PaletteRequest {
         needsLayout = true
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
-        if results.indices.contains(table.selectedRow) { model.selected = table.selectedRow }
+        if results.indices.contains(table.selectedRow) {
+            if !refreshing { userSelected = true }
+            model.selected = table.selectedRow
+        }
         updateFooter()
     }
     private func updateFooter() {
@@ -536,6 +566,12 @@ struct PaletteRequest {
             badge = tab.id == model.active ? "Current tab" : "Tab"
             symbol = "macwindow"
             color = .systemBlue
+        } else if let site = result.history, model.siteResults.contains(where: { $0.id == site.id }) {
+            title = site.title
+            detail = model.opensInCurrentTab ? "Open website here" : "Open website in a new tab"
+            badge = "Website"
+            symbol = "globe"
+            color = .controlAccentColor
         } else if let history = result.history {
             title = result.title
             let site = URL(string: history.url)?.host ?? Self.displayAddress(history.url)

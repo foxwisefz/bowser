@@ -37,6 +37,7 @@ public struct Result: Equatable {
     public var historyMessage: String?
     public let modScope = ModScopeChoice()
     public var results: [Result] = []
+    public var siteResults: [HistorySearchItem] = []
     public var historyResults: [HistorySearchItem] = []
     public var searchHistory: (String) -> Void = { _ in }
     public var query = ""

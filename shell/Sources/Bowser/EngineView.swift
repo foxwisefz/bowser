@@ -600,7 +600,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
     }
 
-    func load(urlString: String) {
+    private var typedNavigation: (navigation: WKNavigation, host: String)?
+    func load(urlString: String, fromAddressField: Bool = false) {
+        typedNavigation = nil
         startNavigationTiming()
         dismissTabPreview()
         TabPreviewCache.shared.remove(webviewId)
@@ -649,7 +651,12 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
             let dir = URL(fileURLWithPath: url.path).deletingLastPathComponent()
             webView.loadFileURL(url, allowingReadAccessTo: dir)
         } else {
-            webView.load(URLRequest(url: url))
+            let navigation = webView.load(URLRequest(url: url))
+            if fromAddressField, let navigation, url.scheme == "https", url.port == nil,
+               url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+               url.path.isEmpty || url.path == "/", let host = url.host?.lowercased() {
+                typedNavigation = (navigation, host)
+            }
         }
         markNavigationTiming("request_return_ms")
     }
@@ -1123,7 +1130,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard !isHistoryPage else { return }
         historyNavigationCommitted = true
-        historyController.navigationChanged(self)
+        let typedHost = typedNavigation?.navigation === navigation ? typedNavigation?.host : nil
+        typedNavigation = nil
+        historyController.navigationChanged(self, typedHost: typedHost)
         uncommittedPopup = false
         downloadableResource = pendingDownloadableResource
         markNavigationTiming("commit_ms")

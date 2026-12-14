@@ -8,6 +8,37 @@ final class HistoryStoreTests: XCTestCase {
     private func record(_ text: String, url: String = "https://example.test/post/1", appearance: String = "", seen: Date = Date()) -> HistoryRecord {
         HistoryRecord(url: url, title: "A visited page", text: text, appearance: appearance, seen: seen)
     }
+    func testSiteCompletionsUsePriorVisitsWithoutReplayingSearchOrInboxURLs() throws {
+        let store = try HistoryStore(directory: root, profile: "work")
+        try store.visit(id: UUID().uuidString, record: record("", url: "https://www.google.com/search?q=gmail"))
+        for number in 1...3 {
+            try store.visit(id: UUID().uuidString, record: record("", url: "https://mail.google.com/mail/u/0/#inbox/\(number)"))
+        }
+        for query in ["gma", "GMAIL", "mail"] {
+            XCTAssertEqual(try store.sites(matching: query, days: 90, exclusions: []).map(\.url), ["https://mail.google.com/"])
+        }
+        XCTAssertTrue(try store.sites(matching: "gmail", days: 90, exclusions: ["google.com"]).isEmpty)
+        let personal = try HistoryStore(directory: root, profile: "personal")
+        XCTAssertTrue(try personal.sites(matching: "gmail", days: 90, exclusions: []).isEmpty)
+    }
+
+    func testTypedRedirectFollowsDeletionAndRetention() throws {
+        let store = try HistoryStore(directory: root, profile: "work")
+        let id = UUID().uuidString
+        let page = record("", url: "https://login.example.com/callback?code=secret")
+        try store.visit(id: id, record: page, typedHost: "short.test")
+        try store.visit(id: id, record: page)
+        XCTAssertEqual(try store.sites(matching: "short", days: 90, exclusions: []).first?.url, "https://short.test/")
+        XCTAssertTrue(try store.sites(matching: "short", days: 90, exclusions: ["login.example.com"]).isEmpty)
+        try store.delete(host: "short.test")
+        XCTAssertTrue(try store.sites(matching: "short", days: 90, exclusions: []).isEmpty)
+        let next = UUID().uuidString
+        try store.visit(id: next, record: page, typedHost: "short.test")
+        try store.deleteVisit(id: next)
+        try store.visit(id: UUID().uuidString, record: record("", seen: Date().addingTimeInterval(-172800)), typedHost: "short.test")
+        XCTAssertTrue(try store.sites(matching: "short", days: 1, exclusions: []).isEmpty)
+    }
+
     func testStyleSearchDeduplicationAndPersistence() throws {
         let store = try HistoryStore(directory: root, profile: "work")
         let page = record("Network services", appearance: "white background; orange accents")

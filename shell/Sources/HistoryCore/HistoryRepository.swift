@@ -19,10 +19,13 @@ public actor HistoryRepository {
         return true
     }
     public func invalidate(profile: String, generation: Int) { _ = accepts(profile, generation: generation) }
-    public func record(profile: String, id: String, value: HistoryRecord, days: Int, generation: Int) throws -> HistoryStats? {
+    public func sites(profile: String, query: String, days: Int, exclusions: [String]) throws -> [HistoryRecord] {
+        try store(profile).sites(matching: query, days: days, exclusions: exclusions)
+    }
+    public func record(profile: String, id: String, value: HistoryRecord, typedHost: String? = nil, days: Int, generation: Int) throws -> HistoryStats? {
         guard accepts(profile, generation: generation) else { return nil }
         let store = try store(profile)
-        try store.visit(id: id, record: value); try store.prune(days: days)
+        try store.visit(id: id, record: value, typedHost: typedHost); try store.prune(days: days)
         return try store.stats()
     }
     public func preview(profile: String, id: String, data: Data, days: Int, generation: Int) throws -> HistoryStats? {

@@ -49,6 +49,7 @@ import BowserSurfaceKit
         state.results = []
         state.profile = controller.profile.id; state.active = source?.webviewId
         historyQuery = nil
+        state.siteResults = []
         state.historyResults = []
         state.historyLoading = false
         state.historyMessage = nil
@@ -164,9 +165,9 @@ import BowserSurfaceKit
       let url = result.history?.url ?? BrowserWindowController.normalize(result.query)
       if let destinationTab, target.tabs.contains(where: { $0 === destinationTab }) {
         if target.activeTab !== destinationTab { target.activate(destinationTab) }
-        destinationTab.load(urlString: url)
+        destinationTab.load(urlString: url, fromAddressField: result.history == nil)
       } else {
-        target.openTab().load(urlString: url)
+        target.openTab().load(urlString: url, fromAddressField: result.history == nil)
       }
     }
   }
@@ -177,6 +178,7 @@ import BowserSurfaceKit
         guard historyQuery != key else { return }
         historyQuery = key
         historyTask?.cancel()
+        state.siteResults = []
         state.historyResults = []
         state.historyMessage = nil
         state.historyLoading = false
@@ -184,6 +186,14 @@ import BowserSurfaceKit
         let profile = state.profile
         state.historyLoading = true
         historyTask = Task { [weak self] in
+            if scope == .all {
+                let sites = await HistoryController.shared.sites(profile: profile, query: query)
+                guard !Task.isCancelled, self?.historyQuery == key else { return }
+                if !sites.isEmpty {
+                    self?.state.siteResults = sites
+                    self?.state.refresh()
+                }
+            }
             if !query.isEmpty {
                 do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
             }

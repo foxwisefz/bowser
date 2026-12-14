@@ -133,6 +133,25 @@ final class CommandBarTests: XCTestCase {
     XCTAssertEqual(otherWindow.tabs.count, 1)
   }
 
+  @MainActor func testWebsiteBeatsImplicitSearchButHonorsExplicitReturnTarget() throws {
+    for location in [true, false] {
+      let state = CommandPaletteState()
+      state.query = "gmail"
+      state.opensInCurrentTab = location
+      let renderer = CommandPaletteRenderer(state: state)
+      renderer.activateScreen()
+      state.siteResults = [.init(id: "site", url: "https://mail.google.com/", title: "mail.google.com", snippet: "", seen: Date(), image: nil)]
+      state.refresh()
+      XCTAssertEqual(state.results[state.selected].history?.url, "https://mail.google.com/")
+      let field = try XCTUnwrap(renderer.subviews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
+      XCTAssertTrue(renderer.control(field, textView: NSTextView(), doCommandBy: #selector(NSResponder.moveDown(_:))))
+      state.historyResults = [.init(id: "search", url: "https://www.google.com/search?q=gmail", title: "www.google.com", snippet: "", seen: Date(), image: nil)]
+      state.refresh()
+      XCTAssertNil(state.results[state.selected].history)
+      XCTAssertEqual(state.results[state.selected].query, "gmail")
+    }
+  }
+
   @MainActor func testHistoryArrivalPreservesReturnTargetAndLocationPrioritizesTypedAddress() async throws {
     let state = CommandPaletteState()
     state.query = "studio"

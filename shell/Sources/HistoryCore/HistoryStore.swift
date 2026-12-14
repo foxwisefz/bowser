@@ -37,6 +37,11 @@ public final class HistoryStore {
         """)
         // Populate the normalized host once for content saved before visit logging.
         try transaction {
+            let visitColumns = try statement("PRAGMA table_info(visits)")
+            var hasTypedHost = false
+            while sqlite3_step(visitColumns) == SQLITE_ROW { if string(visitColumns, 1) == "typed_host" { hasTypedHost = true } }
+            sqlite3_finalize(visitColumns)
+            if !hasTypedHost { try execute("ALTER TABLE visits ADD COLUMN typed_host TEXT") }
             let columns = try statement("PRAGMA table_info(records)")
             var hasHost = false
             while sqlite3_step(columns) == SQLITE_ROW { if string(columns, 1) == "host" { hasHost = true } }
@@ -200,6 +205,9 @@ public final class HistoryStore {
                 let domain = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 guard !domain.isEmpty else { return }
                 let predicate = " WHERE host=? OR host LIKE ? ESCAPE '\\'"
+                let aliases = try statement("UPDATE visits SET typed_host=NULL WHERE typed_host=? OR typed_host LIKE ? ESCAPE '\\'")
+                defer { sqlite3_finalize(aliases) }
+                bind(domain, 1, aliases); bind("%." + Self.likeLiteral(domain), 2, aliases); try step(aliases)
                 for table in ["records", "visits"] {
                     let stmt = try statement("DELETE FROM " + table + predicate)
                     defer { sqlite3_finalize(stmt) }
@@ -269,13 +277,74 @@ public final class HistoryStore {
 
     /// A navigation identity is independent of the URL/content hash. Repeated visits
     /// survive deduplication of the much larger captured-content records.
-    public func visit(id: String, record: HistoryRecord) throws {
+    public func visit(id: String, record: HistoryRecord, typedHost: String? = nil) throws {
         guard UUID(uuidString: id) != nil, let value = record.validated(requireContent: false), value.seen.timeIntervalSince1970.isFinite else { throw Failure.invalidRecord }
-        let stmt = try statement("INSERT INTO visits(id,url,title,host,seen) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title WHERE visits.url=excluded.url")
+        let stmt = try statement("INSERT INTO visits(id,url,title,host,seen,typed_host) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title WHERE visits.url=excluded.url")
         defer { sqlite3_finalize(stmt) }
         bind(id, 1, stmt); bind(value.url, 2, stmt); bind(value.title, 3, stmt)
         bind(URL(string: value.url)?.host?.lowercased() ?? "", 4, stmt)
-        sqlite3_bind_double(stmt, 5, value.seen.timeIntervalSince1970); try step(stmt)
+        sqlite3_bind_double(stmt, 5, value.seen.timeIntervalSince1970)
+        if let typedHost { bind(typedHost, 6, stmt) }
+        try step(stmt)
+    }
+
+    /// Only complete origins. Reopening the most recent URL could replay an
+    /// OAuth callback, an old search, or an individual message from an inbox.
+    public func sites(matching input: String, days: Int, exclusions: [String]) throws -> [HistoryRecord] {
+        let query = input.lowercased()
+        guard (2...253).contains(query.count), query.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." }) else { return [] }
+        let stmt = try statement("""
+            SELECT host, typed_host, count(*), max(seen) FROM visits
+            WHERE seen >= ? AND (url = 'https://' || host OR url LIKE 'https://' || host || '/%' OR typed_host IS NOT NULL)
+            GROUP BY host, typed_host
+            """)
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, Date().addingTimeInterval(-Double(max(1, min(days, 365))) * 86400).timeIntervalSince1970)
+        struct Site {
+            var host: String
+            var visits = 0
+            var typed = 0
+            var seen = 0.0
+        }
+        var sites: [String: Site] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let final = string(stmt, 0), typed = string(stmt, 1)
+            guard HistoryPolicy.permits("https://" + final, exclusions: exclusions) else { continue }
+            for host in Set([final, typed]) where !host.isEmpty {
+                guard HistoryPolicy.permits("https://" + host, exclusions: exclusions) else { continue }
+                var site = sites[host] ?? Site(host: host)
+                let count = Int(sqlite3_column_int(stmt, 2))
+                site.visits += count
+                if typed == host { site.typed += count }
+                site.seen = max(site.seen, sqlite3_column_double(stmt, 3))
+                sites[host] = site
+            }
+        }
+        var matches: [(site: Site, score: Int)] = []
+        for site in sites.values {
+            let host = site.host.hasPrefix("www.") ? String(site.host.dropFirst(4)) : site.host
+            let labels = host.split(separator: ".")
+            let score: Int
+            if host == query || host.hasPrefix(query + ".") { score = 4 }
+            else if host.hasPrefix(query) || site.host.hasPrefix(query) { score = 3 }
+            // A recurring service subdomain can be known by its parent initial
+            // plus its name, e.g. mail.example.com → email.
+            else if labels.count == 3, site.visits >= 2, query.count >= 3,
+                    let initial = labels[1].first, (String(initial) + labels[0]).hasPrefix(query) { score = 2 }
+            else { continue }
+            matches.append((site, score))
+        }
+        return matches.sorted {
+            let a = $0.site, b = $1.site
+            if $0.score != $1.score { return $0.score > $1.score }
+            if a.typed != b.typed { return a.typed > b.typed }
+            if a.visits != b.visits { return a.visits > b.visits }
+            if a.seen != b.seen { return a.seen > b.seen }
+            return a.host < b.host
+        }.prefix(3).map {
+            HistoryRecord(url: "https://" + $0.site.host + "/", title: $0.site.host, text: "",
+                          seen: Date(timeIntervalSince1970: $0.site.seen))
+        }
     }
 
     public func preview(id: String, data: Data) throws {

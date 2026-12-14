@@ -30,6 +30,14 @@ also appears among command-bar results. Before the model is ready, keyword and
 color-description search work locally. The saved-status indicator reports the
 last visit actually persisted to disk, with an explicit error if saving fails.
 
+The address field and ⌘K suggest HTTPS sites using visits in the active profile.
+Typing a bare HTTPS site saves the original hostname with the committed visit
+even when the site redirects. Clearing either site removes the association.
+Completions open the site root or switch to an open tab in ⌘K. A complete
+address keeps its own destination. Site matches can also use a frequent
+service's parent initial and subdomain, such as “gmail” for mail.google.com.
+Use the History filter to find specific messages or pages.
+
 Lightweight visits (URL, title and time) save independently of the model and
 content capture. Repeated navigations retain separate timestamps. Visits and
 ordinary search continue during calls and resource pressure. Private browsing,
