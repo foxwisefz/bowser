@@ -58,6 +58,40 @@ import XCTest
         XCTAssertTrue(retracted, "The dock must retract after the pulse and pointer exit")
     }
 
+    func testCommandClickRevealsOnlyDockWithoutSelectingNewTab() async throws {
+        let controller = BrowserWindowController(profile: .defaultProfile)
+        let window = try XCTUnwrap(controller.window)
+        let source = try XCTUnwrap(controller.activeTab)
+        let manager = SurfaceManager.shared
+        defer {
+            for id in ["edge_dock", "other_edge"] { manager.handle(["surface": "close", "id": id]) }
+            window.close()
+        }
+        window.makeKeyAndOrderFront(nil)
+        manager.orderAllFront(parent: window)
+        func edge(_ id: String) throws -> NSPanel {
+            let before = Set(NSApp.windows.map(ObjectIdentifier.init))
+            manager.handle(["surface": "show", "id": id, "kind": "edge", "attach": "screen",
+                            "profile": "default", "width": 48.0, "view": ["t":"text", "text":id]])
+            return try XCTUnwrap(NSApp.windows.first { !before.contains(ObjectIdentifier($0)) && $0.contentView is EdgeTrackingView } as? NSPanel)
+        }
+        let dock = try edge("edge_dock"), other = try edge("other_edge")
+        let hidden = dock.frame, resting = other.frame
+        let count = controller.tabs.count
+        let intent = EngineView.linkClickIntent(navigationType: .linkActivated, modifierFlags: .command)
+        let opened = source.openLinkTab(in: controller, intent: intent)
+        XCTAssertEqual(controller.tabs.count, count + 1)
+        XCTAssertFalse(opened === source)
+        XCTAssertTrue(controller.activeTab === source)
+        for _ in 0..<80 where dock.frame == hidden {
+            NSApp.updateWindows()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotEqual(dock.frame, hidden)
+        XCTAssertEqual(other.frame, resting)
+        XCTAssertTrue(controller.activeTab === source)
+    }
+
     func testDockSelectionRaisesOwningWindowBeforeBackendReply() throws {
         SurfaceHostServices.configure()
         let owner = BrowserWindowController(profile: .defaultProfile)

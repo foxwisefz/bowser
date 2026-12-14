@@ -928,8 +928,15 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
             return
         }
         decisionHandler(.cancel)
-        let view = host.openTab(opener: webviewId, activate: intent == .foregroundTab)
+        let view = openLinkTab(in: host, intent: intent)
         view.load(urlString: url.absoluteString)
+    }
+
+    func openLinkTab(in host: BrowserWindowController, intent: TabIntent,
+                     configuration: WKWebViewConfiguration? = nil) -> EngineView {
+        let view = host.openTab(configuration: configuration, opener: webviewId, activate: intent != .backgroundTab)
+        if intent == .backgroundTab { SurfaceManager.shared.pulseDock() }
+        return view
     }
 
     static func responsePolicy(_ response: URLResponse, canShowMIMEType: Bool) -> WKNavigationResponsePolicy {
@@ -1452,10 +1459,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
             navigationType: navigationAction.navigationType,
             modifierFlags: navigationAction.modifierFlags
         )
-        let view = host.openTab(
-            configuration: configuration, opener: webviewId,
-            activate: intent != .backgroundTab
-        )
+        let view = openLinkTab(in: host, intent: intent, configuration: configuration)
         view.uncommittedPopup = true
         view.popupOpener = self
         return view.webView

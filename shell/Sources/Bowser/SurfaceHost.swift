@@ -371,30 +371,29 @@ final class SurfaceManager {
         positionEdge(id: id, panel: panel, animated: true)
     }
 
-    /// Tab-switch pulse (bowser-browser-kt2): slide every edge surface out
-    /// briefly so in-dock feedback (the active-icon bounce) is actually
-    /// visible past the collapsed peek sliver, then retract. Generation
-    /// token so overlapping pulses don't collapse early; a cursor already
-    /// over the panel wins — retracting under the pointer would fight the
-    /// proximity tracking.
-    private var pulseGeneration = 0
-
     func pulseEdges(for seconds: TimeInterval = 1.4) {
-        pulseGeneration += 1
-        let generation = pulseGeneration
-        for id in edgeConfigs.keys {
-            if id == "edge_dock" && dockReduceMotion { continue }
-            edgePulseUntil[id] = ProcessInfo.processInfo.systemUptime + seconds
-            setEdgeRevealed(id, true)
-        }
+        for id in edgeConfigs.keys { pulseEdge(id, for: seconds) }
+    }
+
+    /// A background link creates a tab without firing tab_activated.
+    func pulseDock(for seconds: TimeInterval = 1.4) {
+        pulseEdge("edge_dock", for: seconds)
+    }
+
+    private func pulseEdge(_ id: String, for seconds: TimeInterval) {
+        guard edgeConfigs[id] != nil, !(id == "edge_dock" && dockReduceMotion) else { return }
+        let until = ProcessInfo.processInfo.systemUptime + seconds
+        // Each edge owns its expiry. Rapid clicks extend the dock reveal
+        // without cancelling the scheduled retraction of other edges.
+        guard until > (edgePulseUntil[id] ?? 0) else { return }
+        edgePulseUntil[id] = until
+        setEdgeRevealed(id, true)
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
-            guard let self, self.pulseGeneration == generation else { return }
-            for id in self.edgeConfigs.keys {
-                self.edgePulseUntil.removeValue(forKey: id)
-                guard let panel = self.panels[id] else { continue }
-                if !NSMouseInRect(NSEvent.mouseLocation, panel.frame, false) {
-                    self.setEdgeRevealed(id, false)
-                }
+            guard let self, self.edgePulseUntil[id] == until else { return }
+            self.edgePulseUntil.removeValue(forKey: id)
+            guard let panel = self.panels[id] else { return }
+            if !NSMouseInRect(NSEvent.mouseLocation, panel.frame, false) {
+                self.setEdgeRevealed(id, false)
             }
         }
     }
