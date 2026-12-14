@@ -133,9 +133,9 @@ import BowserSurfaceKit
             var commands = ChromeSurface.commands(for: owner.profile.id)
             if let id = self?.state.active, let tab = owner.tabs.first(where: { $0.webviewId == id }) {
                 if tab.isKept {
-                    commands["unkeep"] = "Allow Tab to Close — Unpin this tab"
+                    commands["unkeep"] = "Unkeep Tab — Allow navigation and closing"
                 } else {
-                    commands["keep"] = "Keep Tab — Pin this tab to prevent closing"
+                    commands["keep"] = "Keep Tab — Pin this page to prevent navigation and closing"
                 }
             }
             return commands

@@ -1,9 +1,103 @@
 import AppKit
+import WebKit
 import BowserSurfaceKit
 import XCTest
 @testable import Bowser
 
 @MainActor final class KeptTabTests: XCTestCase {
+    private func waitForPage(_ condition: () -> Bool, line: UInt = #line) async throws {
+        for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(condition(), line: line)
+    }
+
+    func testKeptPageResistsLinksHistoryCardsAndAddressChanges() async throws {
+        _ = NSApplication.shared
+        let server = try BrowserFixtureServer()
+        defer { server.stop() }
+        try await waitForPage { server.origin != nil }
+        let origin = try XCTUnwrap(server.origin)
+        let host = BrowserWindowController(profile: .defaultProfile)
+        defer { host.window?.close() }
+        let tab = try XCTUnwrap(host.activeTab)
+        let page = tab.webView
+        tab.load(urlString: origin + "/post")
+        try await waitForPage { page.title == "Browser fixture" && !page.isLoading }
+        tab.setKept(true)
+        _ = try await page.evaluateJavaScript("""
+            document.body.innerHTML = '<a id="link" href="/other">Leave</a><button id="card">Next</button>';
+            document.querySelector('#card').onclick = () => history.pushState({}, '', '/card');
+            document.querySelector('#link').click();
+            true
+            """)
+        try await waitForPage { tab.keptPage.showingNotice }
+        tab.keptPage.dismiss()
+        _ = try await page.evaluateJavaScript("document.querySelector('#card').click(); true")
+        try await waitForPage { tab.keptPage.showingNotice }
+        tab.keptPage.dismiss()
+        let result = try await page.evaluateJavaScript("""
+            const row = document.createElement('div');
+            row.setAttribute('role', 'link');
+            row.innerHTML = '<span>Visit</span><button>Like</button>';
+            document.body.appendChild(row);
+            row.onclick = () => document.body.dataset.opened = 'true';
+            row.lastChild.onclick = e => { e.stopPropagation(); row.dataset.liked = 'true' };
+            row.firstChild.click();
+            row.lastChild.click();
+            !document.body.dataset.opened && row.dataset.liked === 'true'
+            """)
+        XCTAssertEqual(result as? Bool, true)
+        try await waitForPage { tab.keptPage.showingNotice }
+        tab.keptPage.dismiss()
+        _ = try await page.evaluateJavaScript("""
+            document.querySelector('#card').onclick = () => location.assign('/script');
+            document.querySelector('#card').click();
+            true
+            """)
+        try await waitForPage { tab.keptPage.showingNotice }
+        XCTAssertEqual(server.requests("/script"), 0)
+        tab.keptPage.dismiss()
+        tab.load(urlString: origin + "/address", fromAddressField: true)
+        XCTAssertTrue(tab.keptPage.showingNotice)
+        XCTAssertEqual(page.url?.path, "/post")
+        XCTAssertEqual(server.requests("/other"), 0)
+        XCTAssertEqual(server.requests("/address"), 0)
+        tab.setKept(false)
+        XCTAssertFalse(tab.keptPage.showingNotice)
+        _ = try await page.evaluateJavaScript("history.pushState({}, '', '/card'); true")
+        try await waitForPage { page.url?.path == "/card" }
+        tab.setKept(true)
+        tab.goBack(nil)
+        XCTAssertTrue(tab.keptPage.showingNotice)
+        XCTAssertEqual(page.url?.path, "/card")
+        tab.setKept(false)
+        tab.goBack(nil)
+        try await waitForPage { page.url?.path == "/post" }
+    }
+
+    func testKeptRestoreReloadAndAutomaticRedirectStillWork() async throws {
+        _ = NSApplication.shared
+        let server = try BrowserFixtureServer(rootMode: .redirect)
+        defer { server.stop() }
+        try await waitForPage { server.origin != nil }
+        let origin = try XCTUnwrap(server.origin)
+        let host = BrowserWindowController(profile: .defaultProfile)
+        defer { host.window?.close() }
+        let tab = host.openTab(activate: false)
+        tab.setKept(true, restoring: true)
+        tab.restore(urlString: origin + "/")
+        host.activate(tab)
+        try await waitForPage { tab.webView.url?.path == "/slow" && !tab.webView.isLoading }
+        tab.reloadPage()
+        try await waitForPage { server.requests("/slow") > 1 && !tab.webView.isLoading }
+        _ = try await tab.webView.evaluateJavaScript("location.replace('/signed-out'); true")
+        try await waitForPage { tab.webView.url?.path == "/signed-out" && !tab.webView.isLoading }
+        XCTAssertTrue(tab.isKept)
+        XCTAssertFalse(tab.keptPage.showingNotice)
+        tab.load(urlString: origin + "/attempt")
+        XCTAssertTrue(tab.keptPage.showingNotice)
+        XCTAssertEqual(tab.currentURLString, origin + "/signed-out")
+    }
+
     func testKeepProtectsOnlyTargetUntilReleased() throws {
         _ = NSApplication.shared
         SurfaceHostServices.configure()

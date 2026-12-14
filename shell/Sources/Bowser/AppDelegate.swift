@@ -488,7 +488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(toggleKeepTab(_:)) {
             let tab = currentController?.activeTab
-            menuItem.title = tab?.isKept == true ? "Allow Tab to Close" : "Keep Tab"
+            menuItem.title = tab?.isKept == true ? "Unkeep Tab" : "Keep Tab"
             return tab != nil
         }
         if menuItem.action == #selector(closeWindow(_:)) {

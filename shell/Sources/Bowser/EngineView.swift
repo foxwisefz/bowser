@@ -28,6 +28,9 @@ private final class PageRelay: NSObject, WKScriptMessageHandler {
             } else { return }
             let id = engine.webviewId
             switch name {
+            case "bowserKeptNavigation":
+                guard message.frameInfo.isMainFrame else { return }
+                engine.keptPage.explain(in: engine)
             case "bowserHeaderInvalid":
                 guard message.frameInfo.isMainFrame, let token = body as? String else { return }
                 BrowserWindowController.host(of: id)?.headerFit.invalidated(token)
@@ -563,12 +566,14 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         return canReleaseInBackground
     }
 
+    let keptPage = KeptPage()
     var isKept: Bool { SurfaceServices.shared.keptTabs.contains(webviewId) }
 
     func setKept(_ kept: Bool, restoring: Bool = false) {
         guard Self.live[webviewId] === self, kept != isKept else { return }
         if kept { SurfaceServices.shared.keptTabs.insert(webviewId) }
         else { SurfaceServices.shared.keptTabs.remove(webviewId) }
+        if !kept || webView.url != nil { keptPage.update(webView, kept: kept) }
         if !restoring {
             BrainBridge.shared.send(["op": "event", "event": "tab_kept", "webview": webviewId, "kept": kept])
         }
@@ -639,6 +644,10 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func load(urlString: String, fromAddressField: Bool = false) {
+        if isKept, let current = currentURLString, current != "about:blank", current != urlString {
+            keptPage.explain(in: self)
+            return
+        }
         navigationDiagnosticWatchdog?.cancel()
         recoveryCandidate = nil
         retryNavigation = nil
@@ -705,8 +714,14 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         markNavigationTiming("request_return_ms")
     }
 
-    @objc func goBack(_ sender: Any?) { webView.goBack() }
-    @objc func goForward(_ sender: Any?) { webView.goForward() }
+    @objc func goBack(_ sender: Any?) {
+        guard !isKept else { return keptPage.explain(in: self) }
+        webView.goBack()
+    }
+    @objc func goForward(_ sender: Any?) {
+        guard !isKept else { return keptPage.explain(in: self) }
+        webView.goForward()
+    }
 
     /// One zoom step (View menu / ⌘+ ⌘− ⌘0): 0.1 per step, clamped to
     /// 0.5–3.0; direction 0 resets to Actual Size.
@@ -826,6 +841,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         controller.removeScriptMessageHandler(forName: "bowserEdited", contentWorld: .defaultClient)
         controller.add(pageRelay, contentWorld: .defaultClient, name: "bowserHeaderInvalid")
         controller.add(pageRelay, contentWorld: .defaultClient, name: "bowserEdited")
+        controller.removeScriptMessageHandler(forName: "bowserKeptNavigation")
+        controller.add(pageRelay, name: "bowserKeptNavigation")
         controller.removeScriptMessageHandler(forName: "bowserConsole")
         controller.removeScriptMessageHandler(forName: "bowserEmit")
         controller.removeScriptMessageHandler(forName: "bowserMediaWarm")
@@ -862,6 +879,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         SiteAppBadge.shared.clear(id: webviewId)
         ask?.stopLocal()
         ask = nil
+        keptPage.dismiss()
         if isKept { SurfaceServices.shared.keptTabs.remove(webviewId) }
         EngineView.live.removeValue(forKey: webviewId)
         historyController.forget(self)
@@ -873,6 +891,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         appearanceObservation = nil
         titleObservation = nil
         mediaObservations = []
+        controller.removeScriptMessageHandler(forName: "bowserKeptNavigation")
         controller.removeScriptMessageHandler(forName: "bowserHeaderInvalid", contentWorld: .defaultClient)
         controller.removeScriptMessageHandler(forName: "bowserEdited", contentWorld: .defaultClient)
         controller.removeScriptMessageHandler(forName: "bowserConsole")
@@ -962,6 +981,13 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
             navigationType: navigationAction.navigationType,
             modifierFlags: navigationAction.modifierFlags
         )
+        if isKept, intent == .sameTab, navigationAction.targetFrame?.isMainFrame == true,
+           [.linkActivated, .formSubmitted, .formResubmitted, .backForward].contains(navigationAction.navigationType),
+           navigationAction.request.url != webView.url || navigationAction.navigationType == .backForward {
+            decisionHandler(.cancel)
+            keptPage.explain(in: self)
+            return
+        }
         // targetFrame == nil means WebKit is already on its way to
         // createWebViewWith (target=_blank, window.open) — that path owns the
         // tab, and intercepting here too would open two.
@@ -1213,6 +1239,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         guard !isHistoryPage else { return }
         recoveryCandidate = nil
         navigationDiagnosticTrace.commit(navigation)
+        if isKept { keptPage.update(webView, kept: true) }
         historyNavigationCommitted = true
         let typedHost = typedNavigation?.navigation === navigation ? typedNavigation?.host : nil
         typedNavigation = nil

@@ -790,8 +790,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                 guard let self else { return }
                 CommandBar.shared.show(for: self)
             },
-            goBack: { [weak self] in self?.activeTab?.webView.goBack() },
-            goForward: { [weak self] in self?.activeTab?.webView.goForward() },
+            goBack: { [weak self] in self?.activeTab?.goBack(nil) },
+            goForward: { [weak self] in self?.activeTab?.goForward(nil) },
             reload: { [weak self] in self?.activeTab?.reloadPage() },
             stop: { [weak self] in self?.activeTab?.webView.stopLoading() },
             downloadResource: activeTab?.downloadableResource == nil ? nil : { [weak self] in self?.activeTab?.saveResource() },
@@ -870,8 +870,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             let capturing = tabs.first { $0.webView.cameraCaptureState != .none || $0.webView.microphoneCaptureState != .none }
             SitePermissionsWindow.shared.open(engine: capturing ?? activeTab)
         case "command": focusOmnibar()
-        case "back": activeTab?.webView.goBack()
-        case "forward": activeTab?.webView.goForward()
+        case "back": activeTab?.goBack(nil)
+        case "forward": activeTab?.goForward(nil)
         case "reload": activeTab?.reloadPage()
         case "stop": activeTab?.webView.stopLoading()
         case "download-resource": activeTab?.saveResource()

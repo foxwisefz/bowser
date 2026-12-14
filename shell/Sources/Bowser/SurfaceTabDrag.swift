@@ -74,7 +74,7 @@ class TabAppDragView: NSView, NSDraggingSource, SurfaceTabDragSource, NSMenuDele
         let menu = NSMenu()
         menu.delegate = self
         let kept = SurfaceServices.shared.keptTabs.contains(webviewID)
-        let keep = menu.addItem(withTitle: kept ? "Allow Tab to Close" : "Keep Tab", action: #selector(toggleKeepFromMenu), keyEquivalent: "")
+        let keep = menu.addItem(withTitle: kept ? "Unkeep Tab" : "Keep Tab", action: #selector(toggleKeepFromMenu), keyEquivalent: "")
         keep.target = self
         keep.image = NSImage(systemSymbolName: kept ? "pin.slash" : "pin", accessibilityDescription: nil)
         if kept { return menu }
