@@ -441,27 +441,39 @@ struct MagnifyStripView: View {
     private var reduceDockMotion: Bool { surfaceId == "edge_dock" && (node["dock_preferences"] as? [String: Any])?["reduce_motion"] as? Bool == true }
     private var notch: Bool { (node["chrome"] as? String ?? (surfaceId == "edge_dock" ? "notch" : "none")) == "notch" }
 
-    private var items: [[String: Any]] { node["items"] as? [[String: Any]] ?? [] }
-
     private struct StripItem: Identifiable {
         let id: String
         let index: Int
         let value: [String: Any]
-    }
-    private var identifiedItems: [StripItem] {
-        items.enumerated().map { StripItem(id: $0.element["id"] as? String ?? "row-\($0.offset)", index: $0.offset, value: $0.element) }
+        let kept: Bool
     }
 
-    private var activeId: String? {
-        items.first(where: { ($0["active"] as? Bool) == true })?["id"] as? String
+    // Group only the Dock's presentation. The underlying order survives
+    // unkeeping, and every lens and drag index uses the same visible slots.
+    private var orderedItems: [StripItem] {
+        let rows = node["items"] as? [[String: Any]] ?? []
+        let keptIDs = surfaceId == "edge_dock" ? profileServices.keptTabs : []
+        var ordered: [StripItem] = []
+        var others: [(String, [String: Any])] = []
+        for (offset, row) in rows.enumerated() {
+            let id = row["id"] as? String ?? "row-\(offset)"
+            if let tab = UInt64(id), keptIDs.contains(tab) {
+                ordered.append(StripItem(id: id, index: ordered.count, value: row, kept: true))
+            } else {
+                others.append((id, row))
+            }
+        }
+        for (id, row) in others {
+            ordered.append(StripItem(id: id, index: ordered.count, value: row, kept: false))
+        }
+        return ordered
     }
+
     private struct StripSelection: Equatable {
         let ids: [String]
         let activeId: String?
+        let activeKept: Bool
         let profileId: String?
-    }
-    private var selection: StripSelection {
-        StripSelection(ids: identifiedItems.map(\.id), activeId: activeId, profileId: node["profile_id"] as? String)
     }
     private var baseSize: CGFloat { CGFloat(node["size"] as? Double ?? 28) }
     // Clamped: it's a scale MULTIPLIER (2.0 = double size), and a mod
@@ -473,11 +485,11 @@ struct MagnifyStripView: View {
 
     // Move artwork between fixed slots. Keeping the native drag targets in
     // place prevents the opening gap from changing the target under the mouse.
-    private func dragOffset(for index: Int) -> CGFloat {
+    private func dragOffset(for index: Int, in items: [StripItem]) -> CGFloat {
         guard surfaceId == "edge_dock", let source = dragPreview.source,
               let target = dragPreview.target,
-              let from = items.firstIndex(where: { $0["id"] as? String == String(source) }),
-              let anchor = items.firstIndex(where: { $0["id"] as? String == String(target) }),
+              let from = items.firstIndex(where: { $0.id == String(source) }),
+              let anchor = items.firstIndex(where: { $0.id == String(target) }),
               index != from else { return 0 }
         let destination = anchor + (dragPreview.after ? 1 : 0) - (from < anchor ? 1 : 0)
         let compacted = index - (index > from ? 1 : 0)
@@ -498,6 +510,11 @@ struct MagnifyStripView: View {
 
     var body: some View {
         GeometryReader { geo in
+            let items = orderedItems
+            let selected = items.first { $0.value["active"] as? Bool == true }
+            let activeId = selected?.id
+            let selection = StripSelection(ids: items.map(\.id), activeId: activeId,
+                activeKept: selected?.kept ?? false, profileId: node["profile_id"] as? String)
             let motionDisabled = reduceDockMotion || systemReduceMotion
             let unboundedLens = StripLens(
                 focus: cursor.point?.y ?? lastLensY,
@@ -565,11 +582,11 @@ struct MagnifyStripView: View {
                   ScrollView(.vertical) {
                     AnimatedStripLens(lens: lens) { animatedLens in
                     VStack(spacing: spacing) {
-                    ForEach(identifiedItems) { entry in
+                    ForEach(items) { entry in
                         let index = entry.index
                         let item = entry.value
                         let active = item["active"] as? Bool ?? false
-                        let kept = surfaceId == "edge_dock" && UInt64(entry.id).map { profileServices.keptTabs.contains($0) } == true
+                        let kept = entry.kept
                         // Visual aging (tab rot): dim fades idle icons; glow is
                         // the warm halo of recently-used tabs. Both animate so
                         // decay ticks crossfade instead of snapping.
@@ -626,8 +643,8 @@ struct MagnifyStripView: View {
                             }
                             .buttonStyle(.plain)
                             .opacity(surfaceId == "edge_dock" && UInt64(entry.id) == dragPreview.source && dragPreview.source != nil ? 0 : 1)
-                            .offset(y: dragOffset(for: index))
-                            .animation(motionDisabled ? nil : .easeOut(duration: 0.16), value: dragOffset(for: index))
+                            .offset(y: dragOffset(for: index, in: items))
+                            .animation(motionDisabled ? nil : .easeOut(duration: 0.16), value: dragOffset(for: index, in: items))
                             .overlay {
                                 if surfaceId == "edge_dock", let id = item["id"] as? String,
                                    let webviewID = UInt64(id) {
@@ -656,7 +673,7 @@ struct MagnifyStripView: View {
                   .frame(height: overflowing ? viewportHeight : contentHeight + lensPad * 2)
                   .onAppear { if overflowing, let activeId { proxy.scrollTo(activeId) } }
                   .onChange(of: selection) { old, new in
-                      guard old.activeId != new.activeId else { return }
+                      guard old.activeId != new.activeId || old.activeKept != new.activeKept else { return }
                       // A close can remove the selection and activate its
                       // replacement in separate updates. Keep the viewport
                       // through both; AppKit only clamps the shorter content.

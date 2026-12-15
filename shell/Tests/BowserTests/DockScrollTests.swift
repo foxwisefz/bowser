@@ -1,4 +1,5 @@
 import AppKit
+import BowserSurfaceKit
 import SwiftUI
 import XCTest
 @testable import Bowser
@@ -168,6 +169,47 @@ import XCTest
         if let path = ProcessInfo.processInfo.environment["BOWSER_DOCK_REORDER_RENDER"] {
             try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path))
         }
+    }
+
+    func testKeptTabsLeadDockAndRestoreOriginalSlotsWhenReleased() async throws {
+        _ = NSApplication.shared
+        SurfaceHostServices.configure()
+        let browser = BrowserWindowController(profile: .defaultProfile)
+        for _ in 0..<3 { _ = browser.openTab(activate: false) }
+        let tabs = browser.tabs
+        let ids = tabs.map(\.webviewId)
+        let items: [[String: Any]] = ids.map { ["id": String($0), "symbol": "globe", "active": $0 == ids[0]] }
+        let node: [String: Any] = ["t": "magnify_strip", "items": items, "size": 32.0, "spacing": 8.0]
+        let hosting = NSHostingView(rootView: SurfaceTreeView(surfaceId: "edge_dock", node: node, cursor: CursorModel()))
+        let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 64, height: 500),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        window.orderFront(nil)
+        defer { window.close(); browser.window?.close() }
+        func rows(_ view: NSView) -> [TabAppDragView] {
+            if let row = view as? TabAppDragView { return [row] }
+            return view.subviews.flatMap { rows($0) }
+        }
+        func verify(_ order: [UInt64], line: UInt = #line) async throws {
+            try await Task.sleep(for: .milliseconds(250))
+            let visible = rows(hosting).sorted {
+                $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
+            }
+            XCTAssertEqual(visible.map(\.webviewID), order, line: line)
+        }
+        tabs[3].setKept(true, restoring: true)
+        try await verify([ids[3], ids[0], ids[1], ids[2]])
+        tabs[1].setKept(true)
+        try await verify([ids[1], ids[3], ids[0], ids[2]])
+        XCTAssertTrue(SurfaceServices.shared.canMoveTab(ids[1], ids[3]))
+        XCTAssertFalse(SurfaceServices.shared.canMoveTab(ids[1], ids[2]))
+        XCTAssertFalse(SurfaceServices.shared.moveTab(ids[0], ids[3], false))
+        tabs[3].setKept(false)
+        try await verify([ids[1], ids[0], ids[2], ids[3]])
+        tabs[1].setKept(false)
+        try await verify(ids)
+        XCTAssertTrue(browser.activeTab === tabs[0])
     }
 
     func testContinuousDragThroughRenderedDockTracksBothSidesAndDropsAtEnd() async throws {

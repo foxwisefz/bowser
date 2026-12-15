@@ -34,7 +34,9 @@ import BowserSurfaceKit
             host.closeTab(id: id); return true
         }
         SurfaceServices.shared.canMoveTab = { id, target in
-            guard id != target, let host = BrowserWindowController.host(of: id) else { return false }
+            let kept = SurfaceServices.shared.keptTabs
+            guard id != target, kept.contains(id) == kept.contains(target),
+                  let host = BrowserWindowController.host(of: id) else { return false }
             return host === BrowserWindowController.host(of: target)
         }
         SurfaceServices.shared.moveTab = { id, target, after in
