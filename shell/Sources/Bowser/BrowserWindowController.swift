@@ -596,6 +596,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     private func removeTab(_ view: EngineView, selecting preferred: UInt64?, archived: Bool = false) {
         guard let index = tabs.firstIndex(where: { $0 === view }) else { return }
+        if !archived { ClosedTabs.shared.remember(view, at: index, in: self) }
         let wasActive = activeTab === view
         let recent = lastFocusedTab
         let wasPane = websiteLayout?.ids.contains(view.webviewId) == true

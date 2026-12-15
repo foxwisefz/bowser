@@ -64,6 +64,15 @@ import WebKit
 
     static let editTrackingScript = """
     (() => {
+      // Stay subscribed after the first edit so browser undo never takes an editor's ⌘Z.
+      function editorFocus(event) {
+        if (!event.isTrusted) return;
+        const editing = event.type === 'focusin' && event.composedPath().some(el =>
+          el.isContentEditable || el.matches?.('input,textarea,select,canvas,[role="textbox"],[role="searchbox"]'));
+        window.webkit.messageHandlers.bowserEdited.postMessage(editing ? "editor-in" : "editor-out");
+      }
+      addEventListener('focusin', editorFocus, true);
+      addEventListener('focusout', editorFocus, true);
       const events = ['input', 'change', 'pointerdown', 'keydown'];
       let signal;
       function interacted(event) {

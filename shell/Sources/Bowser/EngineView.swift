@@ -35,6 +35,10 @@ private final class PageRelay: NSObject, WKScriptMessageHandler {
                 guard message.frameInfo.isMainFrame, let token = body as? String else { return }
                 BrowserWindowController.host(of: id)?.headerFit.invalidated(token)
             case "bowserEdited":
+                if let focus = body as? String, focus == "editor-in" || focus == "editor-out" {
+                    engine.editorFocused = focus == "editor-in"
+                    return
+                }
                 // Embedded editors can change their own state on a key or pointer
                 // event without exposing a form value to the main document.
                 engine.noteUserEdit(changedDocument: body as? String != "gesture" || !message.frameInfo.isMainFrame)
@@ -350,6 +354,13 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private let externalNavigation = ExternalNavigationConsent()
 
     private(set) var pendingRestoreURL: String?
+    fileprivate(set) var editorFocused = false
+    var closedInteraction: Any? {
+        if let sleepingInteractionState { return sleepingInteractionState }
+        guard !isHistoryPage, pendingRestoreURL == nil, failedNavigationURL == nil,
+              webView.backForwardList.currentItem != nil else { return nil }
+        return webView.interactionState
+    }
     private var sleepingInteractionState: Any?
     private var sleepingTitle: String?
     private(set) var lastVisibleAt = Date()
@@ -1246,6 +1257,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard !isHistoryPage else { return }
         recoveryCandidate = nil
+        editorFocused = false
         navigationDiagnosticTrace.commit(navigation)
         if isKept { keptPage.update(webView, kept: true) }
         historyNavigationCommitted = true

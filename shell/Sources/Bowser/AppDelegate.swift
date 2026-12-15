@@ -142,6 +142,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.cycleWindows(forward: flags == .command)
             return nil
         }
+        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "z",
+           SiteAppConfiguration.current == nil, !CommandBar.shared.isVisible {
+            let window = event.window ?? NSApp.keyWindow
+            guard window === controller?.window, window?.attachedSheet == nil,
+                  !(window?.firstResponder is NSText), controller?.activeTab?.editorFocused != true,
+                  controller?.askHost == nil, controller?.pageFindBar?.isHidden != false,
+                  window?.firstResponder?.undoManager?.canUndo != true else { return event }
+            if event.isARepeat { return nil }
+            if ClosedTabs.shared.undo(in: controller) { return nil }
+        }
         if controller == nil, flags.contains(.command),
            event.charactersIgnoringModifiers?.lowercased() != "," { return event }
         // ⌘⇧[ / ⌘⇧] cycle tabs (Safari muscle memory; arrows would
