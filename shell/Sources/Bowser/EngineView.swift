@@ -569,13 +569,21 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     let keptPage = KeptPage()
     var isKept: Bool { SurfaceServices.shared.keptTabs.contains(webviewId) }
 
+    private(set) var keepID = UUID().uuidString
+
+    func restoreKeep(from message: [String: Any]) {
+        guard message["kept"] as? Bool == true, !isKept else { return }
+        if let id = message["keep_id"] as? String, !id.isEmpty { keepID = id }
+        setKept(true, restoring: true)
+    }
+
     func setKept(_ kept: Bool, restoring: Bool = false) {
         guard Self.live[webviewId] === self, kept != isKept else { return }
         if kept { SurfaceServices.shared.keptTabs.insert(webviewId) }
         else { SurfaceServices.shared.keptTabs.remove(webviewId) }
         if !kept || webView.url != nil { keptPage.update(webView, kept: kept) }
         if !restoring {
-            BrainBridge.shared.send(["op": "event", "event": "tab_kept", "webview": webviewId, "kept": kept])
+            BrainBridge.shared.send(["op": "event", "event": "tab_kept", "webview": webviewId, "kept": kept, "keep_id": keepID])
         }
     }
 

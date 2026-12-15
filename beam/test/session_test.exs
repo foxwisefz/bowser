@@ -112,21 +112,32 @@ defmodule BowserBrain.SessionTest do
       %{"id" => 1, "url" => url, "kept" => true},
       %{"id" => 2, "url" => url, "profile" => "work"},
       %{"id" => 3, "url" => url, "profile" => "work"}
-    ]}) |> event(%{"event" => "tab_kept", "webview" => 2, "kept" => true})
-    assert state.kept == %{1 => true, 2 => true}
+    ]}) |> event(%{"event" => "tab_kept", "webview" => 2, "kept" => true, "keep_id" => "work-id"})
+    assert %{1 => legacy_id, 2 => "work-id"} = state.kept
+    assert is_binary(legacy_id)
     disk = Session.load_disk()
     assert Enum.map(disk.tabs, & &1[:kept]) == [true, true, nil]
     fresh = base_state(%{disk: disk}) |> event(%{"event" => "hello", "tabs" => [%{"id" => 11}], "deferred_restore" => true})
-    assert fresh.kept == %{11 => true}
-    assert Session.restore_message(hd(fresh.pending_restore), true).kept
+    assert fresh.kept == %{11 => legacy_id}
+    assert Session.restore_message(hd(fresh.pending_restore), true).keep_id == "work-id"
     restored = fresh |> event(%{"event" => "tab_opened", "webview" => 12})
       |> event(%{"event" => "tab_opened", "webview" => 13})
-    assert restored.kept == %{11 => true, 12 => true}
+    assert restored.kept == %{11 => legacy_id, 12 => "work-id"}
     event(restored, %{"event" => "tab_kept", "webview" => 12, "kept" => false})
     assert Enum.map(Session.load_disk().tabs, & &1[:kept]) == [true, nil, nil]
     launch = base_state(%{disk: disk}) |> event(%{"event" => "hello", "engine_session_id" => "fresh",
       "tabs" => [%{"id" => 21, "url" => url, "profile" => "work"}, %{"id" => 22, "url" => url, "profile" => "work"}]})
-    assert launch.kept == %{21 => true}
+    assert launch.kept == %{}
+    assert Enum.map(launch.pending_restore, & &1.keep_id) == [legacy_id, "work-id"]
+    launch = launch |> event(%{"event" => "tab_opened", "webview" => 23})
+      |> event(%{"event" => "tab_opened", "webview" => 24})
+    assert launch.kept == %{23 => legacy_id, 24 => "work-id"}
+
+    live = %{"id" => 21, "url" => url, "profile" => "work", "kept" => true, "keep_id" => "work-id"}
+    [personal, work, ordinary] = disk.tabs
+    assert Session.missing_entries(disk.tabs, [live]) == [personal, ordinary]
+    assert Session.missing_entries([work], [%{live | "keep_id" => "different"}]) == [work]
+    assert Session.missing_entries([work], [%{live | "profile" => "default"}]) == [work]
   end
 
   test "inactivity follows the specific tab across quit and restore, including duplicate URLs", %{path: path} do

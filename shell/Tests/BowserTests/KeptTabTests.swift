@@ -10,6 +10,31 @@ import XCTest
         XCTAssertTrue(condition(), line: line)
     }
 
+    func testKeepingOneCopyLeavesIdenticalTabFreeToNavigate() async throws {
+        _ = NSApplication.shared
+        let server = try BrowserFixtureServer()
+        defer { server.stop() }
+        try await waitForPage { server.origin != nil }
+        let origin = try XCTUnwrap(server.origin)
+        let host = BrowserWindowController(profile: .defaultProfile)
+        defer { host.window?.close() }
+        let first = try XCTUnwrap(host.activeTab)
+        first.load(urlString: origin + "/post")
+        try await waitForPage { first.webView.title == "Browser fixture" && !first.webView.isLoading }
+        first.setKept(true)
+        defer { first.setKept(false) }
+        let copy = host.openTab()
+        copy.load(urlString: origin + "/post")
+        try await waitForPage { copy.webView.title == "Browser fixture" && !copy.webView.isLoading }
+        XCTAssertNotEqual(first.keepID, copy.keepID)
+        XCTAssertFalse(copy.isKept)
+        for tab in [first, copy] {
+            _ = try await tab.webView.evaluateJavaScript("const a = document.createElement('a'); a.href = '/next'; document.body.append(a); a.click(); true")
+        }
+        try await waitForPage { copy.webView.url?.path == "/next" && first.keptPage.showingNotice }
+        XCTAssertEqual(first.webView.url?.path, "/post")
+    }
+
     func testSearchEnterStopsBeforeRouterAndUnkeepRestoresSubmission() async throws {
         _ = NSApplication.shared
         let server = try BrowserFixtureServer()

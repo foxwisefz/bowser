@@ -194,7 +194,10 @@ final class BrainBridge {
             }
             if let view = EngineView.live[id] {
                 tab["profile"] = view.profileId
-                if view.isKept { tab["kept"] = true }
+                if view.isKept {
+                    tab["kept"] = true
+                    tab["keep_id"] = view.keepID
+                }
                 tab["last_active_at"] = Int(view.lastVisibleAt.timeIntervalSince1970)
             }
             return tab
@@ -251,7 +254,7 @@ final class BrainBridge {
 
         case "navigate":
             guard let url = message["url"] as? String, let view = resolve(requested) else { return }
-            if message["kept"] as? Bool == true { view.setKept(true, restoring: true) }
+            view.restoreKeep(from: message)
             if let seconds = message["last_active_at"] as? Int { view.restoreLastActiveAt(Double(seconds)) }
             view.load(urlString: url)
 
@@ -503,15 +506,12 @@ final class BrainBridge {
         case "chrome":
             ChromeSurface.handle(message)
 
-        case "restore_keep":
-            EngineView.live[requested]?.setKept(true, restoring: true)
-
         case "restore_tab":
             // Session-only operation; normal mod/link opens still load immediately.
             guard let url = message["url"] as? String,
                   let view = (NSApp.delegate as? AppDelegate)?.openTab(
                       activate: false, profile: message["profile"] as? String, append: true) else { return }
-            if message["kept"] as? Bool == true { view.setKept(true, restoring: true) }
+            view.restoreKeep(from: message)
             if let seconds = message["last_active_at"] as? Int { view.restoreLastActiveAt(Double(seconds)) }
             view.restore(urlString: url)
 

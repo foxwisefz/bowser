@@ -72,9 +72,9 @@ defmodule BowserBrain.Session do
     {:noreply, persist(%{state | tabs: Map.put(state.tabs, wv, url)})}
   end
 
-  def handle_info({:browser_event, %{"event" => "tab_kept", "webview" => id, "kept" => kept}}, state)
+  def handle_info({:browser_event, %{"event" => "tab_kept", "webview" => id, "kept" => kept} = tab}, state)
       when is_boolean(kept) do
-    {:noreply, state |> note_kept(id, kept) |> persist()}
+    {:noreply, state |> note_kept(id, keep_id(tab)) |> persist()}
   end
 
   def handle_info({:browser_event, %{"event" => "webview_closed", "webview" => wv} = ev}, state) do
@@ -114,7 +114,7 @@ defmodule BowserBrain.Session do
   def handle_info({:browser_event, %{"event" => "tab_opened", "webview" => wv} = ev},
                   %{pending_restore: [entry | rest]} = state) do
     state = state |> note_profile(wv, entry.profile) |> note_order(ev)
-      |> note_kept(wv, entry[:kept])
+      |> note_kept(wv, entry[:keep_id])
       |> note_activity(wv, Map.get(entry, :last_active_at) || ev["last_active_at"])
     {:noreply, persist(advance_restore(%{state | tabs: Map.put(state.tabs, wv, entry.url), pending_restore: rest}, wv))}
   end
@@ -152,16 +152,12 @@ defmodule BowserBrain.Session do
 
     activity = for %{"id" => id, "last_active_at" => seconds} <- engine_tabs,
       is_integer(seconds) and seconds > 0, into: %{}, do: {id, seconds}
-    kept = for %{"id" => id, "kept" => true} <- engine_tabs, into: %{}, do: {id, true}
+    kept = for %{"id" => id, "kept" => true} = tab <- engine_tabs, into: %{}, do: {id, keep_id(tab)}
     state = Map.merge(state, %{order: Enum.map(engine_tabs, & &1["id"]), activity: activity, kept: kept})
 
     cond do
       fresh_engine and engine_urls != [] and saved != [] ->
-        {missing, matched} = match_launch_tabs(saved, engine_tabs)
-        state = Enum.reduce(matched, state, fn id, acc ->
-          Bridge.cast_msg(%{op: "restore_keep", webview: id})
-          note_kept(acc, id, true)
-        end)
+        missing = missing_entries(saved, engine_tabs)
         Logger.info("session: fresh engine with launch URLs — restoring #{length(missing)} missing tabs")
         adopted = for %{"id" => id, "url" => u} <- engine_tabs, real_url?(u), into: %{}, do: {id, u}
         profiles = for %{"id" => id} = t <- engine_tabs, into: %{}, do: {id, t["profile"] || "default"}
@@ -233,7 +229,7 @@ defmodule BowserBrain.Session do
     state
     |> Map.merge(%{tabs: tabs, profiles: profiles, active: if(first, do: id),
                    restore: restore, pending_restore: rest})
-    |> note_kept(id, first && first[:kept])
+    |> note_kept(id, first && first[:keep_id])
     |> note_activity(id, first && Map.get(first, :last_active_at))
     |> persist()
   end
@@ -247,7 +243,7 @@ defmodule BowserBrain.Session do
   @doc false
   def restore_message(entry, true) do
     with_activity(%{op: "restore_tab", url: entry.url, profile: entry.profile}, entry[:last_active_at])
-    |> with_kept(entry[:kept])
+    |> with_kept(entry[:keep_id])
   end
   def restore_message(entry, _), do: %{op: "chrome", chrome: "open_tab", url: entry.url, profile: entry.profile, append: true}
 
@@ -257,7 +253,7 @@ defmodule BowserBrain.Session do
 
     if first do
       message = with_activity(%{op: "navigate", url: first.url, webview: first_webview}, first[:last_active_at])
-      Bridge.cast_msg(with_kept(message, first[:kept]))
+      Bridge.cast_msg(with_kept(message, first[:keep_id]))
     end
 
     for entry <- rest do
@@ -311,32 +307,46 @@ defmodule BowserBrain.Session do
   defp disk_entries(%{tabs: tabs}) when is_list(tabs), do: tabs
   defp disk_entries(_), do: []
 
-  @doc "Saved tabs absent from the launch snapshot, matching profile and URL with multiplicity."
-  def missing_entries(saved, engine_tabs), do: elem(match_launch_tabs(saved, engine_tabs), 0)
+  @doc "Only ordinary tabs can be matched by URL. A kept tab must match its own saved identity."
+  def missing_entries(saved, engine_tabs) do
+    available = Enum.frequencies_by(engine_tabs, &launch_key/1)
 
-  # Consume one launch tab per saved entry so a pin never spreads to duplicates.
-  defp match_launch_tabs(saved, engine_tabs) do
-    available = Enum.group_by(engine_tabs, &{&1["profile"] || "default", &1["url"]}, & &1["id"])
-    {missing, matched, _} = Enum.reduce(saved, {[], [], available}, fn entry, {missing, pins, tabs} ->
-      key = {entry.profile, entry.url}
-      case Map.get(tabs, key, []) do
-        [] -> {[entry | missing], pins, tabs}
-        [id | rest] ->
-          pins = if entry[:kept] && id, do: [id | pins], else: pins
-          {missing, pins, Map.put(tabs, key, rest)}
+    {missing, _} = Enum.reduce(saved, {[], available}, fn entry, {missing, counts} ->
+      key = launch_key(entry)
+      case Map.get(counts, key, 0) do
+        0 -> {[entry | missing], counts}
+        n -> {missing, Map.put(counts, key, n - 1)}
       end
     end)
-    {Enum.reverse(missing), matched}
+    Enum.reverse(missing)
   end
 
-  defp note_kept(state, id, true), do: Map.put(state, :kept, Map.put(Map.get(state, :kept, %{}), id, true))
+  defp launch_key(tab) do
+    profile = tab[:profile] || tab["profile"] || "default"
+    case keep_id(tab) do
+      nil -> {:url, profile, tab[:url] || tab["url"]}
+      id -> {:kept, profile, id}
+    end
+  end
+
+  # Older sessions only stored a boolean. Give each such entry its own identity.
+  defp keep_id(tab) do
+    if tab[:kept] == true or tab["kept"] == true do
+      case tab[:keep_id] || tab["keep_id"] do
+        id when is_binary(id) and id != "" -> id
+        _ -> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+      end
+    end
+  end
+
+  defp note_kept(state, id, key) when is_binary(key), do: Map.put(state, :kept, Map.put(Map.get(state, :kept, %{}), id, key))
   defp note_kept(state, id, _), do: Map.put(state, :kept, Map.delete(Map.get(state, :kept, %{}), id))
 
-  defp with_kept(entry, true), do: Map.put(entry, :kept, true)
+  defp with_kept(entry, key) when is_binary(key), do: Map.merge(entry, %{kept: true, keep_id: key})
   defp with_kept(entry, _), do: entry
 
-  defp normalize_entry(%{url: u, profile: p} = e), do: with_activity(%{url: u, profile: p || "default"}, e[:last_active_at]) |> with_kept(e[:kept])
-  defp normalize_entry(%{"url" => u} = e), do: with_activity(%{url: u, profile: e["profile"] || "default"}, e["last_active_at"]) |> with_kept(e["kept"])
+  defp normalize_entry(%{url: u, profile: p} = e), do: with_activity(%{url: u, profile: p || "default"}, e[:last_active_at]) |> with_kept(keep_id(e))
+  defp normalize_entry(%{"url" => u} = e), do: with_activity(%{url: u, profile: e["profile"] || "default"}, e["last_active_at"]) |> with_kept(keep_id(e))
 
   defp with_activity(entry, seconds) when is_integer(seconds) and seconds > 0, do: Map.put(entry, :last_active_at, seconds)
   defp with_activity(entry, _), do: entry
