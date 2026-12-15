@@ -10,6 +10,56 @@ import XCTest
         XCTAssertTrue(condition(), line: line)
     }
 
+    func testSearchEnterStopsBeforeRouterAndUnkeepRestoresSubmission() async throws {
+        _ = NSApplication.shared
+        let server = try BrowserFixtureServer()
+        defer { server.stop() }
+        try await waitForPage { server.origin != nil }
+        let origin = try XCTUnwrap(server.origin)
+        let host = BrowserWindowController(profile: .defaultProfile)
+        defer { host.window?.close() }
+        let tab = try XCTUnwrap(host.activeTab)
+        let page = tab.webView
+        tab.load(urlString: origin + "/watch")
+        try await waitForPage { page.title == "Browser fixture" && !page.isLoading }
+        _ = try await page.evaluateJavaScript("""
+            document.body.innerHTML = `
+              <form action="/results"><input role="combobox" name="search_query" value="music">
+              <button type="submit">Search</button></form>
+              <form target="_blank"><input type="search"></form>
+              <textarea></textarea><input name="message">`;
+            window.searchForm = document.forms[0];
+            window.searchBox = searchForm.elements[0];
+            window.enter = (field, init = {}) => field.dispatchEvent(new KeyboardEvent('keydown',
+                {key:'Enter', bubbles:true, cancelable:true, ...init}));
+            window.routeCount = 0;
+            function route(e) {
+                e.preventDefault();
+                routeCount++;
+                setTimeout(() => history.pushState({}, '', '/results'), 900);
+            }
+            searchBox.onkeydown = e => { if (!e.isComposing && e.key === 'Enter') route(e); };
+            searchForm.onsubmit = route;
+            true
+            """)
+        tab.setKept(true)
+        _ = try await page.evaluateJavaScript("enter(searchBox); true")
+        try await waitForPage { tab.keptPage.showingNotice || page.url?.path != "/watch" }
+        XCTAssertTrue(tab.keptPage.showingNotice)
+        _ = try await page.evaluateJavaScript("searchForm.requestSubmit(); searchForm.querySelector('button').click(); true")
+        let unaffected = try await page.evaluateJavaScript("""
+            enter(searchBox, {isComposing:true}) && enter(document.forms[1].elements[0]) &&
+            enter(document.querySelector('textarea')) && enter(document.querySelector('[name=message]')) &&
+            searchBox.value === 'music' && routeCount === 0
+            """)
+        XCTAssertEqual(unaffected as? Bool, true)
+        try await Task.sleep(for: .milliseconds(1000))
+        XCTAssertEqual(page.url?.path, "/watch")
+        tab.setKept(false)
+        _ = try await page.evaluateJavaScript("enter(searchBox); true")
+        try await waitForPage { page.url?.path == "/results" }
+    }
+
     func testKeptPageResistsLinksHistoryCardsAndAddressChanges() async throws {
         _ = NSApplication.shared
         let server = try BrowserFixtureServer()

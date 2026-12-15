@@ -30,7 +30,7 @@ private final class PageRelay: NSObject, WKScriptMessageHandler {
             switch name {
             case "bowserKeptNavigation":
                 guard message.frameInfo.isMainFrame else { return }
-                engine.keptPage.explain(in: engine)
+                engine.keptPage.explain(in: engine, search: body as? String == "search")
             case "bowserHeaderInvalid":
                 guard message.frameInfo.isMainFrame, let token = body as? String else { return }
                 BrowserWindowController.host(of: id)?.headerFit.invalidated(token)

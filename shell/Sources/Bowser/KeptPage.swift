@@ -5,6 +5,7 @@ import WebKit
 /// of undoing URL observations, which would reload the page and lose its state.
 @MainActor final class KeptPage {
     private var notice: NSVisualEffectView?
+    private var showingSearch = false
     private var dismissal: Task<Void, Never>?
     var showingNotice: Bool { notice?.superview != nil }
 
@@ -15,8 +16,9 @@ import WebKit
         notice = nil
     }
 
-    func explain(in page: EngineView) {
+    func explain(in page: EngineView, search: Bool = false) {
         guard page.isKept else { return }
+        if showingSearch != search { dismiss() }
         dismissal?.cancel()
         if notice == nil {
             let panel = NSVisualEffectView()
@@ -28,7 +30,8 @@ import WebKit
             panel.layer?.masksToBounds = true
             let image = NSImageView(image: NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil) ?? NSImage())
             image.contentTintColor = .labelColor
-            let text = "Tab kept open. ⌘-click a link to open it in a new tab."
+            let text = search ? "Page locked. Use ⌘K → Unkeep Tab to search here."
+                : "Tab kept open. ⌘-click a link to open it in a new tab."
             let label = NSTextField(wrappingLabelWithString: text)
             label.font = .systemFont(ofSize: 13, weight: .medium)
             let stack = NSStackView(views: [image, label])
@@ -46,6 +49,7 @@ import WebKit
                 stack.topAnchor.constraint(equalTo: panel.topAnchor, constant: 9),
                 stack.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -9)
             ])
+            showingSearch = search
             notice = panel
             NSAccessibility.post(element: page, notification: .announcementRequested,
                 userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
@@ -70,12 +74,45 @@ import WebKit
       if (window.__bowserReleaseKeptPage) return;
       const controller = new AbortController();
       const options = {capture: true, signal: controller.signal};
-      const blocked = () => window.webkit.messageHandlers.bowserKeptNavigation.postMessage(true);
+      const blocked = (reason = 'navigation') => window.webkit.messageHandlers.bowserKeptNavigation.postMessage(reason);
       let until = 0;
       const interacting = () => performance.now() < until;
       const arm = () => { until = performance.now() + 750; };
-      addEventListener('keydown', e => {
-        if (e.key === 'Enter' || e.key === ' ') arm();
+      // A search router can replace its view immediately and write history
+      // much later. Stop that intent before the page starts the transition.
+      const searchFields = 'input:is([type="search"],[role="searchbox"],[name="q" i],[name="query" i],[name="search" i],[name^="search_" i],[name^="search-" i],[name="searchQuery" i])';
+      function isSearchField(field) {
+        if (!field?.matches?.('input') || !['text','search'].includes(field.type)) return false;
+        return field.matches(searchFields) || !!field.closest('search,[role="search"]');
+      }
+      function sameTab(form, submitter) {
+        const target = submitter?.getAttribute('formtarget') ?? form?.getAttribute('target') ??
+          document.querySelector('base[target]')?.target ?? '';
+        return ['', '_self', '_top', '_parent'].includes(target.toLowerCase());
+      }
+      function searchSubmit(form, submitter) {
+        if (!form || form.method === 'dialog' || !sameTab(form, submitter)) return false;
+        return form.matches('[role="search"]') || Array.from(form.elements).some(isSearchField);
+      }
+      function stopSearch(e) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        blocked('search');
+      }
+      function guardKey(e) {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Enter') {
+          const field = e.composedPath()[0];
+          if (isSearchField(field)) {
+            const submitter = field.form?.querySelector('button:not([type]),button[type="submit"],input[type="submit"]');
+            if (sameTab(field.form, submitter)) return stopSearch(e);
+          }
+        }
+        if (e.type === 'keydown' && (e.key === 'Enter' || e.key === ' ')) arm();
+      }
+      for (const type of ['keydown', 'keypress', 'keyup']) addEventListener(type, guardKey, options);
+      addEventListener('submit', e => {
+        if (searchSubmit(e.target, e.submitter)) stopSearch(e);
       }, options);
       addEventListener('click', e => {
         if (e.button !== 0) return;
@@ -84,6 +121,7 @@ import WebKit
         // A control inside a clickable card still owns its own click.
         const control = e.composedPath().find(el => el.matches?.(
           'a[href],area[href],[role="link"],button,[role="button"],input,textarea,select,[contenteditable]'));
+        if (control?.type === 'submit' && searchSubmit(control.form, control)) return stopSearch(e);
         if (!control?.matches('a[href],area[href],[role="link"]')) {
           arm();
           return;
