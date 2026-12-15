@@ -509,6 +509,92 @@ final class CommandBarTests: XCTestCase {
     XCTAssertEqual(command, "new-task Export this table as CSV")
   }
 
+  @MainActor func testEmptyPaletteLabelsCurrentLockAndSelectsUnlockedRecentTab() throws {
+    _ = NSApplication.shared
+    let state = CommandPaletteState()
+    let locked = CommandBar.TabCandidate(id: 91004, title: "Saved", url: "https://saved.test/", profile: "default")
+    let recent = CommandBar.TabCandidate(id: 91005, title: "Other", url: "https://other.test/", profile: "default")
+    SurfaceServices.shared.keptTabs.insert(locked.id)
+    defer { SurfaceServices.shared.keptTabs.remove(locked.id) }
+    state.active = locked.id
+    state.tabs = { [locked, recent] }
+    let renderer = CommandPaletteRenderer(state: state)
+    renderer.activateScreen()
+    XCTAssertEqual(state.results[state.selected].tab?.id, recent.id)
+    let row = try XCTUnwrap(state.results.firstIndex { $0.tab?.id == locked.id })
+    let cell = try XCTUnwrap(renderer.tableView(NSTableView(), viewFor: nil, row: row))
+    XCTAssertTrue(cell.accessibilityLabel()?.contains("Locked") == true)
+    state.tabs = { [locked] }
+    state.results = []
+    state.selected = 0
+    state.refresh()
+    XCTAssertEqual(state.selected, -1)
+    SurfaceServices.shared.keptTabs.remove(locked.id)
+    state.refresh()
+    XCTAssertFalse(state.results.contains { $0.tab?.id == locked.id })
+  }
+
+  @MainActor func testLockedTabsAreVisibleButRequireDeliberateSelection() throws {
+    _ = NSApplication.shared
+    let state = CommandPaletteState()
+    let locked = CommandBar.TabCandidate(id: 91001, title: "Studio", url: "https://studio.test/post", profile: "default")
+    SurfaceServices.shared.keptTabs.insert(locked.id)
+    defer { SurfaceServices.shared.keptTabs.remove(locked.id) }
+    state.tabs = { [locked] }
+    state.query = "studio"
+    var chosen: CommandPaletteState.Result?
+    state.choose = { chosen = $0 }
+    let renderer = CommandPaletteRenderer(state: state)
+    renderer.activateScreen()
+    let field = try XCTUnwrap(renderer.subviews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
+    XCTAssertEqual(state.results.compactMap { $0.tab?.id }, [locked.id])
+    XCTAssertNil(state.results[state.selected].tab)
+    XCTAssertTrue(field.sendAction(field.action, to: field.target))
+    XCTAssertEqual(chosen?.query, "studio")
+    XCTAssertNil(chosen?.tab)
+    XCTAssertTrue(renderer.control(field, textView: NSTextView(), doCommandBy: #selector(NSResponder.moveDown(_:))))
+    state.siteResults = [.init(id: "site", url: "https://studio.test/", title: "Studio", snippet: "", seen: Date(), image: nil)]
+    state.refresh()
+    XCTAssertEqual(state.results[state.selected].tab?.id, locked.id)
+    XCTAssertTrue(field.sendAction(field.action, to: field.target))
+    XCTAssertEqual(chosen?.tab?.id, locked.id)
+
+    chosen = nil
+    state.scope = .tabs
+    state.results = []
+    state.selected = 0
+    state.refresh()
+    XCTAssertEqual(state.selected, -1)
+    XCTAssertTrue(field.sendAction(field.action, to: field.target))
+    XCTAssertNil(chosen)
+    XCTAssertTrue(renderer.control(field, textView: NSTextView(), doCommandBy: #selector(NSResponder.moveDown(_:))))
+    XCTAssertTrue(field.sendAction(field.action, to: field.target))
+    XCTAssertEqual(chosen?.tab?.id, locked.id)
+  }
+
+  @MainActor func testAliasBypassesLockedTabAndPrefersUnlockedDuplicate() {
+    let locked = CommandBar.TabCandidate(id: 91002, title: "Inbox", url: "https://mail.test/a", profile: "default")
+    let other = CommandBar.TabCandidate(id: 91003, title: "Inbox", url: "https://mail.test/b", profile: "default")
+    SurfaceServices.shared.keptTabs.insert(locked.id)
+    defer { SurfaceServices.shared.keptTabs.remove(locked.id) }
+    for current in [false, true] {
+      let state = CommandPaletteState()
+      state.opensInCurrentTab = current
+      state.query = "webmail"
+      state.tabs = { [locked] }
+      let renderer = CommandPaletteRenderer(state: state)
+      renderer.activateScreen()
+      state.siteResults = [.init(id: "mail", url: "https://mail.test/", title: "Mail", snippet: "", seen: Date(), image: nil)]
+      state.refresh()
+      XCTAssertEqual(state.results[state.selected].history?.id, "mail")
+      XCTAssertEqual(state.results.compactMap { $0.tab?.id }, [locked.id])
+      state.tabs = { [locked, other] }
+      state.refresh()
+      XCTAssertEqual(state.results[state.selected].tab?.id, other.id)
+      XCTAssertEqual(state.results.compactMap { $0.tab?.id }, [other.id, locked.id])
+    }
+  }
+
   @MainActor func testKeepCommandUsesCapturedTabAndOffersInverse() throws {
     _ = NSApplication.shared
     let owner = BrowserWindowController(profile: .defaultProfile)

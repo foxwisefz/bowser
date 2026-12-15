@@ -52,15 +52,24 @@ struct PaletteRequest {
         // Scores have only three values. Preserve tab order within each score
         // and retain only the visible result limit instead of sorting all tabs.
         let limit = tabsOnly ? tabs.count : (query.isEmpty ? 6 : 5)
+        let locked = SurfaceServices.shared.keptTabs
         var buckets = [[TabCandidate]](repeating: [], count: 3)
-        for entry in index where entry.tab.profile == profile && (!query.isEmpty || entry.tab.id != active) {
+        var manual: [Result] = []
+        for entry in index where entry.tab.profile == profile && (!query.isEmpty || entry.tab.id != active || locked.contains(entry.tab.id)) {
             guard tokens.allSatisfy({ entry.text.contains($0) }) else { continue }
+            // Keep recent order on an empty palette. During a search, a lock
+            // must never displace a switchable match or the typed destination.
+            if !query.isEmpty && locked.contains(entry.tab.id) {
+                if manual.count < limit { manual.append(Result(tab: entry.tab, query: query)) }
+                continue
+            }
             let score = query.isEmpty ? 0 : entry.title == needle || entry.url == needle ? 0
                 : (entry.title.hasPrefix(needle) || entry.host.hasPrefix(needle) ? 1 : 2)
             if buckets[score].count < limit { buckets[score].append(entry.tab) }
         }
         var results = buckets.joined().prefix(limit).map { Result(tab: $0, query: query) }
         if !tabsOnly && !query.isEmpty { results.append(Result(tab: nil, query: query)) }
+        results.append(contentsOf: manual)
         return results
     }
     static func results(query: String, tabs: [TabCandidate], profile: String, active: UInt64?, commands: [String: String]) -> [Result] {
@@ -357,7 +366,8 @@ struct PaletteRequest {
       guard !results.isEmpty else { return true }
       userSelected = true
       let delta = selector == #selector(NSResponder.moveDown(_:)) ? 1 : -1
-      let index = (table.selectedRow + delta + results.count) % results.count
+      let start = table.selectedRow < 0 && delta < 0 ? 0 : table.selectedRow
+      let index = (start + delta + results.count) % results.count
       table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
       table.scrollRowToVisible(index)
       model.selected = index
@@ -455,11 +465,17 @@ struct PaletteRequest {
                 // whose title doesn't contain the service name (e.g. an inbox).
                 var switches: [Result] = []
                 var shortcuts: [Result] = []
+                let locked = SurfaceServices.shared.keptTabs
                 for site in sites {
-                    if let tab = tabs.first(where: {
+                    let matches = tabs.filter {
                         $0.profile == model.profile && $0.id != model.active &&
                             ($0.url.hasPrefix(site.url) || $0.url + "/" == site.url)
-                    }) {
+                    }
+                    // An alias may match a host absent from the title/query.
+                    for tab in matches where locked.contains(tab.id) && !results.contains(where: { $0.tab?.id == tab.id }) {
+                        results.append(Result(tab: tab, query: query))
+                    }
+                    if let tab = matches.first(where: { !locked.contains($0.id) }) {
                         results.removeAll { $0.tab?.id == tab.id }
                         switches.append(Result(tab: tab, query: query))
                     } else {
@@ -490,15 +506,25 @@ struct PaletteRequest {
         // Only a fast site completion may replace the implicit search default.
         // Preserve deliberate keyboard/mouse selection as slower results arrive.
         let preferSite = !userSelected && model.scope == .all && !model.siteResults.isEmpty
-        let selection = preferSite ? 0 : previous.flatMap { prior in results.firstIndex { $0.destination == prior.destination } } ?? model.selected
+        let preserved = previous.flatMap { prior in results.firstIndex { $0.destination == prior.destination } }
+        let selection = preferSite ? 0 : preserved ?? model.selected
+        let explicit = userSelected && preserved != nil
         refreshing = true
         defer { refreshing = false }
         model.results = results
         table.reloadData()
         if !results.isEmpty {
             let row = min(max(0, selection), results.count - 1)
-            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-            model.selected = row
+            if !explicit && results[row].isLockedTab {
+                model.selected = results.firstIndex { !$0.isLockedTab && (!query.isEmpty || $0.tab != nil) } ?? -1
+            } else {
+                model.selected = row
+            }
+            if model.selected >= 0 {
+                table.selectRowIndexes(IndexSet(integer: model.selected), byExtendingSelection: false)
+            } else {
+                table.deselectAll(nil)
+            }
         }
         let showEmpty = results.isEmpty && request == nil && (model.scope != .all || query == ":")
         empty.isHidden = !showEmpty
@@ -523,7 +549,7 @@ struct PaletteRequest {
         inputHeight.constant = height
         let contentHeight = modPrompt != nil ? 116 : showEmpty ? 66 : CGFloat(min(results.count, 8)) * Self.rowHeight
         model.resize(94 + height + contentHeight + (showsFilters ? 37 : 0))
-        if !results.isEmpty { table.scrollRowToVisible(model.selected) }
+        if results.indices.contains(model.selected) { table.scrollRowToVisible(model.selected) }
         updateFooter()
         needsLayout = true
     }
@@ -541,6 +567,7 @@ struct PaletteRequest {
     private func footerText() -> String {
         let selected = results.indices.contains(table.selectedRow) ? results[table.selectedRow] : nil
         let action: String
+        if selected == nil && results.contains(where: { $0.isLockedTab }) { return "↑↓  Select a tab" }
         if selected?.tab != nil { action = "Switch tab" }
         else if selected?.history != nil { action = "Open page" }
         else if (selected?.query ?? field.stringValue).hasPrefix(":") { action = "Run command" }
@@ -589,8 +616,13 @@ struct PaletteRequest {
         if let tab = result.tab {
             title = result.title
             detail = Self.displayAddress(tab.url)
-            badge = tab.id == model.active ? "Current tab" : "Tab"
-            symbol = "macwindow"
+            if result.isLockedTab {
+                badge = tab.id == model.active ? "Current · Locked" : "Locked"
+                symbol = "lock.fill"
+            } else {
+                badge = tab.id == model.active ? "Current tab" : "Tab"
+                symbol = "macwindow"
+            }
             color = .systemBlue
         } else if let site = result.history, model.siteResults.contains(where: { $0.id == site.id }) {
             title = site.title
@@ -665,6 +697,11 @@ private final class CommandResultRow: NSTableRowView {
 }
 
 private extension CommandPaletteState.Result {
+    @MainActor var isLockedTab: Bool {
+        guard let tab else { return false }
+        return SurfaceServices.shared.keptTabs.contains(tab.id)
+    }
+
     var destination: String {
         if let tab { return "tab-\(tab.id)" }
         if let history { return "history-\(history.url)" }
