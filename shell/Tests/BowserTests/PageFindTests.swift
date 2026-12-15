@@ -17,12 +17,36 @@ import XCTest
         bar.field.stringValue = "apple"
         bar.search()
         try await wait { bar.matchFound }
+        func sample() async throws -> [Int]? {
+            return try await withCheckedThrowingContinuation { continuation in
+                page.callAsyncJavaScript("""
+                const c = globalThis.spotlight?.canvas;
+                if (!c) return [];
+                const ctx = c.getContext("2d"), scale = c.width / innerWidth;
+                const alpha = (x,y) => ctx.getImageData(x*scale,y*scale,1,1).data[3];
+                return [alpha(1,1), ...Array.from(document.querySelectorAll('p'), p => {
+                    const r = new Range();
+                    r.setStart(p.firstChild, p.firstChild.length-5);
+                    r.setEnd(p.firstChild, p.firstChild.length);
+                    const rect = r.getBoundingClientRect();
+                    return alpha(rect.x+5,rect.y+5);
+                })];
+                """, arguments: [:], in: nil, in: FindSpotlight.world) { continuation.resume(with: $0.map { $0 as? [Int] }) }
+            }
+        }
+        let pixels = try await sample()
+        XCTAssertEqual(pixels?.count, 3)
+        XCTAssertGreaterThan(pixels?.first ?? 0, 120)
+        XCTAssertLessThan(pixels?.dropFirst().max() ?? 255, 120)
+        XCTAssertLessThan(pixels?.dropFirst().min() ?? 255, 60)
         bar.search(backwards: true)
         try await wait { bar.matchFound }
         bar.field.stringValue = "not present anywhere"
         bar.search()
         try await wait { bar.status.stringValue == "No matches" }
         XCTAssertFalse(bar.matchFound)
+        let cleared = try await sample()
+        XCTAssertEqual(cleared, [])
         // A stale reply must not replace the current query's result.
         bar.field.stringValue = "apple"
         bar.search()

@@ -99,6 +99,7 @@ import WebKit
         generation += 1
         pending?.cancel()
         pending = nil
+        if let page { FindSpotlight.show("", in: page) }
         page?.find("", configuration: WKFindConfiguration(), completionHandler: { _ in })
         updateResult(nil)
     }
@@ -127,6 +128,7 @@ import WebKit
         config.wraps = true
         page.find(query, configuration: config) { [weak self, weak page] result in
             guard let self, self.generation == request, self.page === page, !self.isHidden else { return }
+            if let page { FindSpotlight.show(result.matchFound ? query : "", in: page) }
             self.updateResult(query.isEmpty ? nil : result.matchFound)
         }
     }
