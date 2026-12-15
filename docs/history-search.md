@@ -45,7 +45,11 @@ disabled profiles and excluded sites are not recorded. Deleting an open page's
 current visit suppresses recapture until the next navigation; clearing a profile
 does the same for its open pages.
 
-Only an enabled profile's foreground, persistent HTTP(S) page is captured.
+History captures visible content from foreground HTTP(S) pages and local
+`.html` and `.htm` documents opened in an enabled, persistent profile.
+Local visits retain the file URL including its fragment, title and visible text.
+Bowser skips image crops and previews for local files and never scans folders.
+Links inside a local document do not become separate entries until visited.
 The collector runs in a separate WebKit content world. It observes visible
 articles, paragraphs, headings, lists and images; copies bounded text before
 virtualized elements are recycled; and derives color descriptions from applied

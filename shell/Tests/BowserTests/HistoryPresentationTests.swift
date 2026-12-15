@@ -171,6 +171,12 @@ import BowserSurfaceKit
         XCTAssertLessThan(elapsed, 1, "History must let the main run loop service other browser work")
         XCTAssertLessThan(usedCPU, 0.15, "A settled History screen must not continuously consume a CPU core")
     }
+    func testLocalHistoryLabelUsesFilenameAndSection() throws {
+        let item = HistorySearchItem(id: "fixture", url: "file:///tmp/Sample%20Atlas.html#lab", title: "Sample", snippet: "", seen: Date(), image: nil)
+        XCTAssertEqual(item.localFileLabel, "Sample Atlas.html#lab")
+        XCTAssertEqual(HistorySession.group([item]).first?.topic, "Local files")
+    }
+
     func testHistoryResultsRemainDistinctFromWebSearchAndUseSavedURL() {
         _ = NSApplication.shared
         let state = CommandPaletteState()

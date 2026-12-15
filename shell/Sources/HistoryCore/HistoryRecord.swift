@@ -28,9 +28,7 @@ public struct HistoryRecord: Codable, Sendable, Equatable {
     public static func digest(_ text: String) -> String { digest(Data(text.utf8)) }
     public static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     public func validated(requireContent: Bool = true) -> Self? {
-        guard let url = URL(string: url), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
-              url.host != nil, url.user == nil, url.password == nil,
-              self.url.utf8.count <= 4096, title.utf8.count <= 1000,
+        guard HistoryPolicy.permits(url, exclusions: []), title.utf8.count <= 1000,
               text.utf8.count <= 12000, appearance.utf8.count <= 2000,
               (image?.count ?? 0) <= 128_000, !requireContent || !content.isEmpty || image != nil else { return nil }
         return self
@@ -88,8 +86,15 @@ public struct HistoryResponse: Codable, Sendable {
 
 public enum HistoryPolicy {
     public static func permits(_ raw: String, exclusions: [String]) -> Bool {
-        guard let url = URL(string: raw), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
-              let host = url.host?.lowercased(), url.user == nil, url.password == nil else { return false }
+        guard raw.utf8.count <= 4096, let url = URL(string: raw),
+              url.user == nil, url.password == nil else { return false }
+        if url.isFileURL {
+            // Only local HTML documents. Never resolve the path or probe the disk.
+            return url.host?.isEmpty != false && url.port == nil && url.path.hasPrefix("/") &&
+                !url.path.hasPrefix("//") && ["html", "htm"].contains(url.pathExtension.lowercased())
+        }
+        guard ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased(), !host.isEmpty else { return false }
         return !exclusions.contains { rule in
             let domain = rule.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return !domain.isEmpty && (host == domain || host.hasSuffix("." + domain))

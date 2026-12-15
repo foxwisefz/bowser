@@ -36,7 +36,9 @@ enum HistoryCapture {
       const dirty = new Set();
       const sensitive = 'input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[data-private],[data-sensitive]';
       const ignored = 'script,style,noscript,template,svg,' + sensitive;
-      const candidates = 'article,[role="article"],p,h1,h2,h3,li,img,button,header';
+      const local = location.protocol === 'file:';
+      const candidates = 'article,[role="article"],p,h1,h2,h3,li,img,button,header' +
+        (local ? ',blockquote,figcaption,pre,td,dd,dt,h4,h5,h6,div:not(:has(*))' : '');
       function clean(s,n=maxText) { return String(s || '').replace(/\s+/g,' ').trim().slice(0,n); }
       function safeURL(raw) {
         try { const u = new URL(raw,location.href); return /^https?:$/.test(u.protocol) && !u.username && !u.password ? u.href.slice(0,4096) : null; } catch { return null; }
@@ -88,8 +90,8 @@ enum HistoryCapture {
         const img = el.matches('img') ? el : el.querySelector('img');
         if (img && !img.closest(sensitive)) text=clean(text+' '+clean(img.alt,300));
         if (text.length < 12 && !img) return;
-        let url = safeURL(location.href);
-        if (el.matches('article,[role="article"],li')) {
+        let url = local ? location.href : safeURL(location.href);
+        if (!local && el.matches('article,[role="article"],li')) {
           const timeLink = el.querySelector('time')?.closest('a[href]');
           const permalink = timeLink || el.querySelector('a[rel~="bookmark"],a[itemprop="url"]');
           if (permalink) url=safeURL(permalink.href) || url;
@@ -192,8 +194,8 @@ enum HistoryCapture {
         removeEventListener('scroll',onScroll,true);
       }
       globalThis.__bowserHistory={stop,start(nextToken,includeImages) {
-        if(active && token===nextToken) { images=includeImages;return; }
-        stop();active=true;token=nextToken;images=includeImages;fingerprints=new WeakMap();
+        if(active && token===nextToken) { images=includeImages && !local;return; }
+        stop();active=true;token=nextToken;images=includeImages && !local;fingerprints=new WeakMap();
         observer=new IntersectionObserver(entries=>{
           for(const e of entries) {
             if(e.isIntersecting && e.intersectionRatio>=.3) { visible.add(e.target);capture(e.target); }

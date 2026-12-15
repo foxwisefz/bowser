@@ -42,6 +42,48 @@ import XCTest
         _ = try await run(web, "__bowserHistory.start('test',false)")
         return (web, window, recorder)
     }
+    func testLocalHTMLCapturesVisibleTextAtOriginalFragment() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("Sample Atlas (1).html")
+        try """
+        <title>Local Atlas</title><article id="lab">
+        <p>Visible research notes about astronomy.</p>
+        <a href="https://example.test/bookmark" rel="bookmark">Research reference</a>
+        <span data-private>secret note</span><input value="secret draft">
+        </article><div>Visible project milestones</div>
+        """.write(to: file, atomically: true, encoding: .utf8)
+        let address = file.absoluteString + "#lab"
+        let recorder = HistoryRecorder(), config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let engine = EngineView(frame: CGRect(x: 0, y: 0, width: 700, height: 550), configuration: config)
+        let web = engine.webView
+        let controller = web.configuration.userContentController
+        controller.removeScriptMessageHandler(forName: "bowserHistory", contentWorld: HistoryCapture.world)
+        controller.add(recorder, contentWorld: HistoryCapture.world, name: "bowserHistory")
+        let window = NSWindow(contentRect: engine.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = engine
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.contentView = nil; engine.tearDown() }
+        engine.load(urlString: address)
+        for _ in 0..<200 where web.isLoading || web.title != "Local Atlas" {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(web.url?.absoluteString, address)
+        _ = try await run(web, HistoryCapture.script)
+        _ = try await run(web, "__bowserHistory.start('local',true)")
+        for _ in 0..<150 where recorder.records.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        let text = recorder.records.compactMap { $0["text"] as? String }.joined()
+        XCTAssertTrue(text.contains("astronomy"))
+        XCTAssertTrue(text.contains("milestones"))
+        XCTAssertFalse(text.contains("secret"))
+        XCTAssertTrue(recorder.batches.allSatisfy { $0["url"] as? String == address })
+        XCTAssertTrue(recorder.records.allSatisfy { $0["url"] as? String == address && $0["title"] as? String == "Local Atlas" })
+    }
+
     func testCapturesAppliedColorAndPermalinkButExcludesEditableAndHiddenText() async throws {
         let (web, window, recorder) = try await fixture()
         defer { window.orderOut(nil); window.contentView = nil }

@@ -10,6 +10,28 @@ final class HistoryVisitTests: XCTestCase {
     private func page(_ title: String, url: String = "https://example.test", seconds: Double = 0) -> HistoryRecord {
         HistoryRecord(url: url, title: title, text: "", seen: now.addingTimeInterval(seconds))
     }
+    func testLocalHTMLVisitAndSearchRetainFragmentAndProfile() throws {
+        let url = "file:///tmp/Career-Atlas%20(1).html#lab"
+        let store = try HistoryStore(directory: root, profile: "default")
+        var record = page("Local portfolio", url: url)
+        try store.visit(id: UUID().uuidString, record: record)
+        record.text = "Visible apprenticeship details"
+        try store.ingest(record)
+        let reopened = try HistoryStore(directory: root, profile: "default")
+        for term in ["portfolio", "apprenticeship", "Atlas", "lab"] {
+            XCTAssertEqual(try reopened.browse(query: term).map { $0.record.url }, [url], term)
+        }
+        XCTAssertEqual(try reopened.search("apprenticeship", embedding: nil).first?.record.url, url)
+        XCTAssertTrue(try reopened.sites(matching: "atlas", days: 365, exclusions: []).isEmpty)
+        XCTAssertTrue(try HistoryStore(directory: root, profile: "work").browse().isEmpty)
+        XCTAssertTrue(HistoryPolicy.permits("file:///tmp/Report.HTM", exclusions: []))
+        for rejected in ["file:///tmp/private.pdf#view.html", "file:///tmp/plain.txt", "file://server/share/file.html",
+                         "file:relative.html", "file:////server/share/file.html", "data:text/html,hello"] {
+            XCTAssertFalse(HistoryPolicy.permits(rejected, exclusions: []), rejected)
+            XCTAssertThrowsError(try store.visit(id: UUID().uuidString, record: page("Rejected", url: rejected)))
+        }
+    }
+
     func testRepeatVisitsKeepTheirTimesAndPreviewsWhenContentDeduplicates() throws {
         let store = try HistoryStore(directory: root, profile: "work")
         let first = UUID().uuidString, second = UUID().uuidString

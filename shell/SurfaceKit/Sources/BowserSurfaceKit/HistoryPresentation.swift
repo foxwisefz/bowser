@@ -10,6 +10,10 @@ public struct HistorySearchItem: Equatable, Identifiable, Sendable {
     public let profile: String
     public let key: String
     public let isVisit: Bool
+    public var localFileLabel: String? {
+        guard let file = URL(string: url), file.isFileURL else { return nil }
+        return file.lastPathComponent + (file.fragment.map { "#" + $0 } ?? "")
+    }
     public init(id: String, url: String, title: String, snippet: String, seen: Date, image: Data?, profile: String = "", key: String? = nil, isVisit: Bool = false) {
         self.id = id; self.url = url; self.title = title; self.snippet = snippet; self.seen = seen; self.image = image
         self.profile = profile; self.key = key ?? id; self.isVisit = isVisit
@@ -63,7 +67,10 @@ public struct HistorySession: Identifiable, Sendable {
     public var isVisit: Bool { items[0].isVisit }
     public var topic: String {
         var seen = Set<String>()
-        return items.compactMap { URL(string: $0.url)?.host?.replacingOccurrences(of: "www.", with: "") }
+        return items.compactMap { item -> String? in
+            guard let url = URL(string: item.url) else { return nil }
+            return url.isFileURL ? "Local files" : url.host?.replacingOccurrences(of: "www.", with: "")
+        }
             .filter { seen.insert($0).inserted }.prefix(3).joined(separator: " · ")
     }
     /// Stable time blocks; domain labels never move visits into invented sessions.

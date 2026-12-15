@@ -1511,6 +1511,7 @@ private extension HistorySearchItem {
     }
 
     var historySite: String {
+        if let file = localFileLabel { return file }
         let host = URL(string: url)?.host ?? url
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
@@ -1739,7 +1740,7 @@ private struct HistorySettingsScreen: View {
             Toggle(isOn: Binding(get: { model.enabled }, set: { model.enabled = $0 })) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Record browsing history").fontWeight(.medium)
-                    hint("Save visits, visible page text, and colors on this Mac. Private windows and editable fields are excluded.")
+                    hint("Save visits, visible text, and colors on this Mac, including local HTML files you open. Private windows and editable fields are excluded.")
                     if !model.modelReady && !model.isDownloading {
                         hint("Turning on recording downloads a 388 MB search model shared by all profiles.")
                     }

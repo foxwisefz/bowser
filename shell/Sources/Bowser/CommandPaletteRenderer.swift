@@ -632,7 +632,7 @@ struct PaletteRequest {
             color = .controlAccentColor
         } else if let history = result.history {
             title = result.title
-            let site = URL(string: history.url)?.host ?? Self.displayAddress(history.url)
+            let site = history.localFileLabel ?? URL(string: history.url)?.host ?? Self.displayAddress(history.url)
             detail = [site, history.snippet].filter { !$0.isEmpty }.joined(separator: "  ·  ")
             badge = "History"
             symbol = "clock.arrow.circlepath"

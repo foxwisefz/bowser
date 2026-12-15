@@ -172,7 +172,9 @@ fileprivate struct HistoryPreferences: Codable {
         if !committed, !allowURLChange, let previous = visits[view.webviewId], previous.url != url { return }
         suppressedPages.removeValue(forKey: view.webviewId)
         let loadedTitle = view.webView.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let title = String((loadedTitle.isEmpty ? URL(string: url)?.host ?? url : loadedTitle).prefix(240))
+        let address = view.webView.url
+        let fallback = address?.isFileURL == true ? address?.lastPathComponent : address?.host
+        let title = String((loadedTitle.isEmpty ? fallback ?? url : loadedTitle).prefix(240))
         var visit: Visit
         if !committed, let previous = visits[view.webviewId], previous.url == url {
             guard !previous.saving, Date() >= previous.retryAfter, previous.savedTitle != title else { return }
@@ -255,6 +257,7 @@ fileprivate struct HistoryPreferences: Codable {
     /// Calls, private pages, exclusions and visible editable/sensitive content skip it.
     private func capturePreview(_ view: EngineView) {
         guard NSApp.isActive, !view.isHistoryPage, !view.webView.isLoading, !view.isSleeping, view.window?.isKeyWindow == true,
+              view.webView.url?.isFileURL == false,
               preferences[view.profileId]?.images == true, let visit = visits[view.webviewId],
               visit.savedTitle != nil,
               !visit.previewAttempted, Date().timeIntervalSince(visit.seen) >= 2,
@@ -294,13 +297,15 @@ fileprivate struct HistoryPreferences: Codable {
               permits(profile: view.profileId, url: captureURL),
               let records = body["records"] as? [[String: Any]], records.count <= 4 else { return }
         let profile = view.profileId, expected = token
+        let local = view.webView.url?.isFileURL == true
         for raw in records {
             guard let url = raw["url"] as? String, let text = raw["text"] as? String,
-                  HistoryPolicy.permits(url, exclusions: preferences[profile]?.exclusions ?? []) else { continue }
+                  HistoryPolicy.permits(url, exclusions: preferences[profile]?.exclusions ?? []),
+                  local ? url == captureURL : URL(string: url)?.isFileURL == false else { continue }
             let record = HistoryRecord(url: url, title: raw["title"] as? String ?? "", text: text, appearance: raw["appearance"] as? String ?? "")
             // An image without alt text has content only after its crop finishes.
             guard record.validated(requireContent: !(raw["image"] is [String: Any])) != nil else { continue }
-            if preferences[profile]?.images == true, let rect = raw["image"] as? [String: Any], let src = rect["src"] as? String,
+            if !local, preferences[profile]?.images == true, let rect = raw["image"] as? [String: Any], let src = rect["src"] as? String,
                let x = rect["x"] as? Double, let y = rect["y"] as? Double, let width = rect["width"] as? Double, let height = rect["height"] as? Double,
                [x,y,width,height].allSatisfy(\.isFinite), width >= 100, height >= 80, x >= 0, y >= 0,
                x+width <= view.webView.bounds.width, y+height <= view.webView.bounds.height {
