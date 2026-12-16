@@ -514,6 +514,7 @@ final class BrainBridge {
             let priorAccounts = Set(Profile.all.map(\.siteAccount))
             Profile.apply(message["profiles"] as? [[String: Any]] ?? [])
             for removed in priorAccounts.subtracting(Profile.all.map(\.siteAccount)) {
+                try? ListLibrary.shared.replace([], for: removed)
                 Task { try? await SiteVault.shared.revoke(removed, BitbucketReads.service) }
             }
             ProfileSettingsModel.shared.replaceProfiles(Profile.all)

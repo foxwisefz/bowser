@@ -391,7 +391,7 @@ struct PaletteRequest {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if modifiers == .command, [36, 76].contains(event.keyCode), model.liveResults != nil {
-            if let repo = results.first(where: { if case .repository = $0.live?.action { return true }; return false }) {
+            if let repo = results.first(where: { switch $0.live?.action { case .repository, .source: return true; default: return false } }) {
                 model.choose(repo)
             }
             return true
@@ -592,6 +592,8 @@ struct PaletteRequest {
         let selected = results.indices.contains(table.selectedRow) ? results[table.selectedRow] : nil
         if let live = selected?.live {
             switch live.action {
+            case .item: return "↑↓  Select     ↩  Open item     ⌘↩  Source"
+            case .source: return "↩  Open source"
             case .open: return "↑↓  Select     ↩  Open PR     ⌘↩  Dashboard"
             case .repository: return "↩  Open Bitbucket"
             case .waiting: return "Esc  Cancel"
@@ -649,6 +651,8 @@ struct PaletteRequest {
             detail = live.detail
             badge = live.badge
             switch live.action {
+            case .item: symbol = "link"; color = .systemTeal
+            case .source: symbol = "list.bullet.rectangle"; color = .systemBlue
             case .open: symbol = "arrow.triangle.branch"; color = .systemGreen
             case .repository: symbol = "folder"; color = .systemBlue
             case .waiting: symbol = "clock"; color = .secondaryLabelColor
@@ -690,7 +694,7 @@ struct PaletteRequest {
             let parts = label.components(separatedBy: " — ")
             title = parts[0].isEmpty ? command : parts[0]
             detail = parts.dropFirst().joined(separator: " — ")
-            badge = result.query
+            badge = command.hasPrefix("list-") ? "Learned" : result.query
             symbol = ["settings": "gearshape", "profiles": "person.2", "profile": "person.crop.circle",
                       "ask": "bubble.left", "do": "sparkles", "do+": "sparkles",
                       "keep": "pin", "unkeep": "pin.slash",
