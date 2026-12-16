@@ -31,7 +31,8 @@ defmodule BowserBrain.Chrome do
   Apply a native browser skin owned by the calling mod process. Accepts a map
   with hex #rrggbb colors: background, foreground, button_background,
   button_foreground, accent, border; button_style: "flat" or "beveled";
-  show_navigation: boolean; title_size: 9..16; corner_radius: 0..12.
+  address_background and address_foreground: #rrggbb. controls_side: "left" or "right".
+  show_navigation: true pins controls, false uses automatic reveal; title_size: 9..16; corner_radius: 0..12.
   Full-window inner outline: window_border: #rrggbb, window_border_width:
   0..12 points, window_border_style: "flat" or "beveled". Does not alter
   macOS window shape or shadow.

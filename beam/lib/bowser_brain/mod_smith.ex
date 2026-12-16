@@ -326,6 +326,7 @@ defmodule BowserBrain.ModSmith do
     they do not change macOS window shape, shadow, or native traffic lights.
     BowserBrain.Chrome.set_theme(%{background: "#0047AB", foreground: "#FFFFFF",
       button_background: "#C0C0C0", button_foreground: "#101010", accent: "#FFD700",
+      address_background: "#FFFFFF", address_foreground: "#101010", controls_side: "left",
       border: "#808080", button_style: "beveled", show_navigation: true,
       title_size: 13, corner_radius: 2}) -> :ok | {:error, :invalid_theme}.
     THIS STYLES THE NATIVE BROWSER SHELL, not websites. Browser skins (including
@@ -333,9 +334,10 @@ defmodule BowserBrain.ModSmith do
     create a browser-wide tier-mod and call set_theme in init_mod and on
     mod_reloaded. Keys are optional; colors MUST be #rrggbb; button_style is
     "flat" or "beveled"; title_size 9..16; corner_radius 0..12; show_navigation
-    is boolean; core navigation stays visible in the native toolbar regardless of this value.
-    The native translucent toolbar keeps controls and the active address visible, with profile identity in the same bar when multiple profiles exist. Pages begin below the toolbar.
-    No arbitrary native CSS or layout changes. There is no native
+    pins navigation when true and reveals on hover when false. controls_side is "left"
+    or "right" and moves the command and navigation controls together. address_background
+    and address_foreground style the address field. The address and profile stay native.
+    No arbitrary native CSS. There is no native
     tab strip: tab UI is a separate mod Surface. Do not claim to have styled
     tabs with set_theme. Chrome.theme() reads the effective map;
     Chrome.reset_theme() removes only the caller's theme. Themes replay on

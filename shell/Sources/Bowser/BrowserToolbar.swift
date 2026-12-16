@@ -24,6 +24,8 @@ import AppKit
     private var hideTask: Task<Void, Never>?
     private var pointerInside = false
     private var capturing = false
+    private var theme = ShellTheme.native
+    private var blankAddress = true
     private(set) var revealed = false
 
     func trackTitlebar(in window: NSWindow) {
@@ -71,10 +73,30 @@ import AppKit
         updateVisibility()
     }
 
+    func apply(_ next: ShellTheme) {
+        guard next != theme else { return }
+        let move = next.controlsSide != theme.controlsSide
+        theme = next
+        if move, let i = toolbar.items.firstIndex(where: { $0.itemIdentifier == Self.controlsID }) {
+            toolbar.removeItem(at: i)
+            let end = toolbar.items.firstIndex { $0.itemIdentifier == Self.profileID } ?? toolbar.items.count
+            toolbar.insertItem(withItemIdentifier: Self.controlsID, at: next.controlsSide == "right" ? end : 0)
+        }
+        location.theme = next
+        location.font = .systemFont(ofSize: next.titleSize, weight: next.buttonStyle == "beveled" ? .bold : .regular)
+        updateTint()
+        updateVisibility()
+    }
+
+    private func updateTint() {
+        location.contentTintColor = theme.color("address_foreground") ?? theme.color("foreground")
+            ?? (blankAddress ? .secondaryLabelColor : .labelColor)
+    }
+
     private func updateVisibility() {
         hideTask?.cancel()
         hideTask = nil
-        if pointerInside || capturing || NSApp.isFullKeyboardAccessEnabled || NSWorkspace.shared.isVoiceOverEnabled {
+        if theme.showNavigation || pointerInside || capturing || NSApp.isFullKeyboardAccessEnabled || NSWorkspace.shared.isVoiceOverEnabled {
             setRevealed(true)
         } else if revealed {
             // Bridge brief excursions across the boundary without flicker.
@@ -195,7 +217,8 @@ import AppKit
             symbol = "doc"
             location.title = parsed?.scheme == "data" ? "Data URL" : (url ?? title)
         }
-        location.contentTintColor = blank ? .secondaryLabelColor : .labelColor
+        blankAddress = blank
+        updateTint()
         location.toolTip = blank ? "Search or enter an address (⌘L)"
             : [title, url].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
         location.setAccessibilityValue(blank ? "" : url)
@@ -207,7 +230,9 @@ import AppKit
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.controlsID, .flexibleSpace, Self.locationID, .flexibleSpace]
+        theme.controlsSide == "right"
+            ? [.flexibleSpace, Self.locationID, .flexibleSpace, Self.controlsID]
+            : [Self.controlsID, .flexibleSpace, Self.locationID, .flexibleSpace]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -240,18 +265,23 @@ import AppKit
     final class Backdrop: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func draw(_ dirtyRect: NSRect) {
-            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 9, yRadius: 9)
-            NSColor.separatorColor.setStroke()
+            guard let location = superview as? BrowserLocationButton else { return }
+            let path = location.outline
+            (location.theme.color("border") ?? .separatorColor).setStroke()
             path.lineWidth = 0.5
             path.stroke()
         }
+    }
+    var theme = ShellTheme.native {
+        didSet { needsDisplay = true; backdrop.needsDisplay = true }
     }
     let backdrop = Backdrop()
     private var hoverArea: NSTrackingArea?
     private var hovered = false
 
     private var outline: NSBezierPath {
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 9, yRadius: 9)
+        let radius = theme == .native ? 9 : theme.cornerRadius
+        return NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: radius, yRadius: radius)
     }
 
     override func updateTrackingAreas() {
@@ -270,6 +300,17 @@ import AppKit
 
     override func draw(_ dirtyRect: NSRect) {
         let path = outline
+        if let fill = theme.color("address_background") {
+            fill.setFill()
+            path.fill()
+            if theme.buttonStyle == "beveled" {
+                NSGraphicsContext.saveGraphicsState()
+                path.addClip()
+                NSGradient(starting: .black.withAlphaComponent(0.25), ending: .clear)?
+                    .draw(in: NSRect(x: 0, y: bounds.height - 5, width: bounds.width, height: 5), angle: -90)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
         let hover = hovered && window?.isKeyWindow == true
         NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.15 : hover ? 0.08 : 0).setFill()
         path.fill()

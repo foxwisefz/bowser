@@ -14,7 +14,12 @@ defmodule ShellThemeTest do
   test "validates colors and bounded dimensions without accepting unknown keys" do
     assert {:ok, %{"background" => "#0047AB"}} = ShellTheme.validate(%{background: "#0047AB"})
 
+    assert {:ok, %{"controls_side" => "right", "address_background" => "#ffffff"}} =
+             ShellTheme.validate(%{controls_side: "right", address_background: "#ffffff"})
+
     for invalid <- [
+          %{controls_side: "center"},
+          %{address_foreground: "pink"},
           %{background: "red"},
           %{title_size: 100},
           %{corner_radius: -1},

@@ -3,6 +3,42 @@ import XCTest
 @testable import Bowser
 
 @MainActor final class BrowserToolbarTests: XCTestCase {
+    func testModOwnsPinnedControlsAndAddressUntilReset() async throws {
+        let browser = BrowserWindowController(profile: .defaultProfile)
+        let window = try XCTUnwrap(browser.window)
+        let toolbar = try XCTUnwrap(window.toolbar)
+        let bar = try XCTUnwrap(toolbar.delegate as? BrowserToolbar)
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            ChromeSurface.handle(["chrome": "set_theme", "theme": [:]])
+            window.close()
+        }
+        let controls = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier == BrowserToolbar.controlsID }?.view)
+        let skin: [String: Any] = ["show_navigation": true, "controls_side": "right",
+                                   "background": "#123456", "address_background": "#ffffff",
+                                   "address_foreground": "#112233", "corner_radius": 2]
+        ChromeSurface.handle(["chrome": "set_theme", "theme": skin])
+        bar.setProfileVisible(true)
+        bar.setPointerInside(false)
+        bar.updateLocation(url: "https://example.org", title: "Example", icon: nil)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertTrue(bar.revealed)
+        XCTAssertTrue(window.titlebarAppearsTransparent)
+        XCTAssertEqual(controls.alphaValue, 1)
+        XCTAssertGreaterThan(controls.convert(controls.bounds, to: nil).midX, bar.location.convert(bar.location.bounds, to: nil).midX)
+        XCTAssertEqual(bar.location.contentTintColor, bar.location.theme.color("address_foreground"))
+        XCTAssertEqual(toolbar.items.last?.itemIdentifier, BrowserToolbar.profileID)
+        ChromeSurface.handle(["chrome": "set_theme", "theme": [:]])
+        bar.setPointerInside(false)
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertFalse(window.titlebarAppearsTransparent)
+        XCTAssertTrue(toolbar.items.first?.view === controls)
+        XCTAssertEqual(bar.location.theme, .native)
+        if !NSApp.isFullKeyboardAccessEnabled && !NSWorkspace.shared.isVoiceOverEnabled {
+            XCTAssertFalse(bar.revealed)
+        }
+    }
+
     func testNativeToolbarReservesPageSpaceAndKeepsControlsStable() async throws {
         let browser = BrowserWindowController(profile: .defaultProfile)
         let window = try XCTUnwrap(browser.window)

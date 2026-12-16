@@ -783,6 +783,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private func clusterView() -> some View {
         CmdCluster(
             profileID: profile.id,
+            theme: ChromeSurface.theme(for: profile.id),
             siteMods: currentSiteMods,
             navigation: navigationState,
             modWidth: max(0, controlsWidth - 202 - (activeTab?.downloadableResource == nil ? 0 : 27)),
@@ -904,8 +905,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func syncShellTheme() {
         let theme = ChromeSurface.theme(for: profile.id)
         container.theme = theme
-        browserToolbar?.location.font = .systemFont(ofSize: theme.titleSize,
-            weight: theme.buttonStyle == "beveled" ? .bold : .regular)
+        browserToolbar?.apply(theme)
+        // Let the window color show through the titlebar only for explicit mod backgrounds.
+        window?.titlebarAppearsTransparent = theme.color("background") != nil
         applyThemeColor(activeTab?.themeColor)
         syncModButtons()
     }
@@ -1013,9 +1015,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
 struct CmdCluster: View {
     let profileID: String
+    var theme = ShellTheme.native
     var siteMods: [ChromeSurface.SiteMod] = []
     var navigation = ToolbarNavigationState(canGoBack: false, canGoForward: false, canReload: false, isLoading: false)
-    private var theme: ShellTheme { ChromeSurface.theme(for: profileID) }
     var modWidth: CGFloat = 135
     /// The window's profile tint — painted on the ⌘K keycap only (the
     /// owner's call: not the whole bar, not the command palette).

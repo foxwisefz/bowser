@@ -5,6 +5,7 @@ import AppKit
 struct ShellTheme: Equatable {
     var colors: [String: String] = [:]
     var buttonStyle = "flat"
+    var controlsSide = "left"
     var showNavigation = false
     var titleSize: CGFloat = 12.5
     var cornerRadius: CGFloat = 6
@@ -19,7 +20,7 @@ struct ShellTheme: Equatable {
         self.init()
         for (key, value) in json {
             switch key {
-            case "background", "foreground", "button_background", "button_foreground", "accent", "border", "window_border":
+            case "background", "foreground", "address_background", "address_foreground", "button_background", "button_foreground", "accent", "border", "window_border":
                 guard let hex = value as? String,
                       hex.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) != nil else { return nil }
                 colors[key] = hex
@@ -29,6 +30,9 @@ struct ShellTheme: Equatable {
             case "window_border_style":
                 guard let style = value as? String, ["flat", "beveled"].contains(style) else { return nil }
                 windowBorderStyle = style
+            case "controls_side":
+                guard let side = value as? String, ["left", "right"].contains(side) else { return nil }
+                controlsSide = side
             case "show_navigation":
                 guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
                 showNavigation = number.boolValue

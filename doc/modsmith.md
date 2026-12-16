@@ -149,7 +149,9 @@ keys (atoms or strings) are:
 | `button_background`, `button_foreground` | Button face and glyph colors, `#rrggbb` |
 | `accent`, `border` | Command-button accent and bar/bevel border colors, `#rrggbb` |
 | `button_style` | `"flat"` or `"beveled"` |
-| `show_navigation` | `true` keeps navigation visible without hovering |
+| `address_background`, `address_foreground` | Address field fill and text, `#rrggbb` |
+| `controls_side` | Place the command and navigation group on the `"left"` (default) or `"right"` |
+| `show_navigation` | `true` pins controls, `false` restores auto-hide |
 | `title_size` | 9–16 points |
 | `corner_radius` | 0–12 points |
 

@@ -14,7 +14,7 @@ final class ShellThemeTests: XCTestCase {
             "show_navigation": true, "title_size": 13, "corner_radius": 2
         ]])
         let theme = ChromeSurface.theme
-        let cluster = CmdCluster(profileID: "default", tint: nil,
+        let cluster = CmdCluster(profileID: "default", theme: theme, tint: nil,
                                  openBar: {}, goBack: {}, goForward: {}, reload: {}, modClick: { _ in })
         let view = NSHostingView(rootView:
             HStack {
