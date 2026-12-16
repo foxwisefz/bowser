@@ -68,14 +68,15 @@ import WebKit
                 guard !lists.isEmpty else { throw Failure.missing }
                 let alert = NSAlert()
                 alert.messageText = "Learn a live list"
-                alert.informativeText = context + "Save this address and the list layout in " + owner.profile.name +
+                alert.informativeText = context + "Save this address, list layout and visible filter labels in " + owner.profile.name +
                     ". Bowser checks a fresh copy before saving.\n\n" + page.absoluteString
                 let picker = NSPopUpButton(frame: .zero, pullsDown: false)
                 for (i,list) in lists.enumerated() {
                     picker.addItem(withTitle: "\(i+1). \(list.heading) · \(list.rows.count) links · \(list.rows[0].title.prefix(42))")
                 }
                 let heading = lists.count == 1 ? String(lists[0].heading.prefix(50)) : ""
-                let name = NSTextField(string: BitbucketReads.matches(heading) ? "" : heading)
+                let taken = self.library.lists(owner.profile.siteAccount).contains { $0.matches(heading) }
+                let name = NSTextField(string: taken || BitbucketReads.matches(heading) ? "" : heading)
                 name.placeholderString = "Name your command, e.g. My open issues"
                 name.setAccessibilityLabel("Command name")
                 let stack = NSStackView(views: [picker,name])
@@ -123,6 +124,9 @@ import WebKit
                 let done = NSAlert()
                 done.messageText = "⌘K  " + title
                 done.informativeText = recipe.feed == nil ? "Verified against the signed-in page. Bowser will read it again when you run this command." : "Verified against the website and its JSON feed. Bowser will use the feed first."
+                if let query = ListVariant.prompt(for: recipe, lists: self.library.lists(account)) {
+                    done.informativeText += "\n\nYou can now combine filters. Try “" + query + "” in ⌘K."
+                }
                 done.runModal()
             } catch { self.report(error) }
         }

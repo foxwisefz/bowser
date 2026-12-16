@@ -171,10 +171,11 @@ import WebKit
         pending.removeAll { $0.id == item.id }
     }
 
-    func accept(_ item: Suggestion, account: String, rows: [LearnedList.Row]) throws -> LearnedList {
+    func accept(_ item: Suggestion, account: String, rows: [LearnedList.Row], filters: [String: String]? = nil) throws -> LearnedList {
         guard let active = suggestions(account).first(where: { $0.id == item.id }),
               rows.count >= 2, Self.evidence(rows) == active.evidence else { throw ListLibrary.Failure.mismatch }
         var recipe = active.recipe
+        recipe.filters = filters
         recipe.verified = Date()
         recipe.runs = 1
         try library.save(recipe, account: account)
@@ -186,9 +187,10 @@ import WebKit
         let account = profile.siteAccount
         guard store.isPersistent, suggestions(account).contains(where: { $0.id == item.id }) else { return [] }
         do {
-            let rows = try await item.recipe.rendered(store)
+            let region = try await item.recipe.renderedRegion(store)
+            let rows = region.rows
             try Task.checkCancellation()
-            let recipe = try accept(item, account: account, rows: rows)
+            let recipe = try accept(item, account: account, rows: rows, filters: region.filters)
             return ListLibrary.liveRows(rows, recipe: recipe, profile: profile)
         } catch {
             return [.init("Couldn’t verify this suggestion", "Open the list again to refresh it", "Source",
@@ -247,7 +249,7 @@ extension ListSuggestions {
         alert.messageText = on ? "Stop suggestions for \(host)?" : "Suggest commands on \(host)?"
         alert.informativeText = on
             ? "Forget this site’s suggestion history in \(profile.name). Saved commands stay in Learned lists."
-            : "When you follow links or apply filters here, Bowser checks the visible list. Repeated views become ⌘K suggestions in \(profile.name). Bowser compares local fingerprints over a 14-day window. Choosing a suggestion verifies the page and saves its address and list layout."
+            : "When you follow links or apply filters here, Bowser checks the visible list. Repeated views become ⌘K suggestions in \(profile.name). Bowser compares local fingerprints over a 14-day window. Choosing a suggestion verifies the page and saves its address, list layout and visible filter labels."
         alert.addButton(withTitle: on ? "Stop and forget" : "Allow on this site")
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn {

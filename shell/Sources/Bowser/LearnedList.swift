@@ -11,6 +11,7 @@ struct LearnedList: Codable, Equatable, Identifiable, Sendable {
         let kind: String
         let heading: String
         let rows: [Row]
+        var filters: [String: String]?
         var key: String { kind + "|" + heading }
     }
     struct Snapshot: Decodable, Sendable {
@@ -29,6 +30,7 @@ struct LearnedList: Codable, Equatable, Identifiable, Sendable {
     var verified: Date
     var runs = 0
     var needsReview = false
+    var filters: [String: String]?
 
     static func normalize(_ text: String) -> String {
         text.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -78,23 +80,36 @@ struct LearnedList: Codable, Equatable, Identifiable, Sendable {
         return Set(sample.map(\.url)) == Set(fresh.map(\.url))
     }
 
-    @MainActor func rendered(_ store: WKWebsiteDataStore) async throws -> [Row] {
-        guard let host = page.host, Self.permitted(page, from: page) else { throw SiteActionError.permission }
-        let reader = SiteSessionReader(service: .init(website: host, api: host), signedOut: { _ in false })
+    func readScript() throws -> String {
         let identity = String(decoding: try JSONEncoder().encode([kind,heading]), as: UTF8.self)
         // Wait for this region even when the shell renders a different list first.
-        let script = "(() => {" + Self.grouping + """
+        return "(() => { const verifyFilters = true;" + Self.grouping + """
         const [kind, heading] = \(identity)
         const matches = lists.filter(l=>l.kind === kind && l.heading === heading)
         return matches.length ? JSON.stringify(matches) : null})()
         """
-        let (_, lists) = try await reader.read([Candidate].self, from: page, store: store, ready: { $0 == page },
-                                               script: script)
-        let matches = lists.filter { $0.kind == kind && $0.heading == heading }.map {
-            Self.clean($0.rows, page: page, route: route)
-        }.filter { !$0.isEmpty }
+    }
+
+    @MainActor func region(_ lists: [Candidate]) throws -> Candidate {
+        let matches = lists.filter { $0.kind == kind && $0.heading == heading }.compactMap { candidate -> Candidate? in
+            let rows = Self.clean(candidate.rows, page: page, route: route)
+            guard !rows.isEmpty else { return nil }
+            return Candidate(kind: kind, heading: heading, rows: rows, filters: candidate.filters)
+        }
         guard matches.count == 1 else { throw SiteActionError.incomplete }
         return matches[0]
+    }
+
+    @MainActor func renderedRegion(_ store: WKWebsiteDataStore) async throws -> Candidate {
+        guard let host = page.host, Self.permitted(page, from: page) else { throw SiteActionError.permission }
+        let reader = SiteSessionReader(service: .init(website: host, api: host), signedOut: { _ in false })
+        let (_, lists) = try await reader.read([Candidate].self, from: page, store: store, ready: { $0 == page },
+                                               script: try readScript())
+        return try region(lists)
+    }
+
+    @MainActor func rendered(_ store: WKWebsiteDataStore) async throws -> [Row] {
+        try await renderedRegion(store).rows
     }
 
     @MainActor func run(_ store: WKWebsiteDataStore) async throws -> [Row] {
@@ -155,7 +170,50 @@ struct LearnedList: Codable, Equatable, Identifiable, Sendable {
 
     private static let grouping = #"""
         const text = el => (el?.innerText || '').trim().replace(/\s+/g,' ').slice(0,240)
-        const groups = new Map(), lists = []
+        // Capture labels only for list filters reflected in the URL. Prefer
+        // per-row evidence and reject mixed rows even if a control is selected.
+        const evidence = (container, items) => {
+          const aliases = {
+            state:['state','status'], status:['state','status'], author:['author','creator','created by'],
+            user_filter:['author','creator','created by'], assignee:['assigned to','assignee'],
+            category:['category'], type:['type'], label:['label'], tag:['tag']
+          }
+          const labels = {}
+          const visible = el => el?.getClientRects().length && el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})
+          const headers = [...(container.tHead?.rows[0]?.cells || container.querySelectorAll('[role=columnheader]'))]
+          for (const [key,raw] of new URLSearchParams(location.search)) {
+            if (!Object.hasOwn(aliases,key) || !raw) continue
+            const names = aliases[key]
+            const index = headers.findIndex(h=>names.includes(text(h).toLowerCase()))
+            const values = items.map(row=>{
+              const cell = index < 0 ? null : (row.cells || row.querySelectorAll('[role=cell],[role=gridcell]'))[index]
+              if (visible(cell)) return text(cell)
+              if (names.includes('author')) {
+                const author = row.querySelector('a[rel~=author],[itemprop=author]')
+                if (visible(author)) return text(author)
+                const line = row.innerText.split(/[\n\t]/).find(s=>/^.{2,60}\s+[#№]\d+\b/.test(s.trim()))
+                if (line) return line.trim().split(/\s+[#№]\d+\b/)[0]
+              }
+              if (names.includes('state')) {
+                const state = row.innerText.split(/[\n\t]/).find(s=>/^(open|merged|declined|closed|draft|pending|resolved|active)$/i.test(s.trim()))
+                if (state) return state.trim()
+              }
+              return ''
+            })
+            let label = ''
+            if (values.some(Boolean)) {
+              if (values.some(v=>v!==values[0])) continue
+              label = values[0]
+            } else {
+              const selects = [...document.querySelectorAll('select[name]')].filter(el=>
+                visible(el) && el.name===key && el.value===raw && el.selectedOptions.length===1)
+              if (selects.length===1) label=selects[0].selectedOptions[0].label.trim()
+            }
+            if (label && label.length<=64 && !label.includes('@')) labels[key]=label
+          }
+          return labels
+        }
+        const groups = new Map(), lists = [], nodes = new Map()
         const generic = /^(?:read(?: more| article| post)?|learn more|view(?: details| more)?|open|details|continue reading|more)[ .…→›»]*$/i
         const label = (a,item) => {
           const direct = text(a)
@@ -185,7 +243,11 @@ struct LearnedList: Codable, Equatable, Identifiable, Sendable {
           if (!a || !label(a,item)) continue
           if (!groups.has(container)) groups.set(container,[])
           const rows = groups.get(container)
-          if (rows.length < 50) rows.push({title:label(a,item),url:a.href})
+          if (rows.length < 50) {
+            const row={title:label(a,item),url:a.href}
+            rows.push(row)
+            nodes.set(row,item)
+          }
         }
         // Card grids often use only divs. Infer siblings from their parent
         // and require a heading link to avoid sweeping up unrelated controls.
@@ -199,7 +261,11 @@ struct LearnedList: Codable, Equatable, Identifiable, Sendable {
             if (![...parent.children].some(s=>s!==el && s.localName===el.localName && s.querySelector('h2 a,h3 a,h4 a'))) continue
             if (!groups.has(parent)) groups.set(parent,[])
             const rows=groups.get(parent)
-            if (rows.length<50) rows.push({title:text(a),url:a.href})
+            if (rows.length<50) {
+              const row={title:text(a),url:a.href}
+              rows.push(row)
+              nodes.set(row,el)
+            }
             break
           }
         }
@@ -210,7 +276,8 @@ struct LearnedList: Codable, Equatable, Identifiable, Sendable {
             (before?.matches('h1,h2,h3,h4') ? text(before) : '') ||
             text(section?.querySelector('h1,h2,h3')) || text(document.querySelector('h1')) || '')
             .replace(/\s*\(\d+\)\s*$/,'').slice(0,72)
-          lists.push({kind:el.getAttribute('role') || el.localName,heading,rows})
+          const filters = typeof verifyFilters !== 'undefined' && verifyFilters ? evidence(el,rows.map(r=>nodes.get(r))) : undefined
+          lists.push({kind:el.getAttribute('role') || el.localName,heading,rows,filters})
           if (lists.length >= 12) break
         }
     """#

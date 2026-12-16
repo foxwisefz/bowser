@@ -61,9 +61,11 @@ import WebKit
         let route = LearnedList.route(sample.rows)
         var result = LearnedList(id: UUID(), name: name, page: page, kind: sample.kind, heading: sample.heading,
                                  route: route, verified: Date())
-        guard let rows = try? await result.rendered(store), LearnedList.agrees(sample.rows, rows) else {
+        guard let region = try? await result.renderedRegion(store), LearnedList.agrees(sample.rows, region.rows) else {
             throw Failure.mismatch
         }
+        result.filters = region.filters
+        let rows = region.rows
         if let feed, !Task.isCancelled,
            let data = try? await LearnedFeed.fetch(feed, page: page),
            let schema = try? LearnedFeed.infer(data: data, url: feed, page: page, sample: sample.rows),

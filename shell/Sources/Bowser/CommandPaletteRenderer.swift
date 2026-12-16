@@ -603,6 +603,7 @@ struct PaletteRequest {
             case .source: return "↩  Open source"
             case .open: return "↑↓  Select     ↩  Open PR     ⌘↩  Dashboard"
             case .repository: return "↩  Open Bitbucket"
+            case .variant: return "↑↓  Choose a list    ↩  Check filters"
             case .waiting: return "Esc  Cancel"
             }
         }
@@ -662,6 +663,7 @@ struct PaletteRequest {
             case .source: symbol = "list.bullet.rectangle"; color = .systemBlue
             case .open: symbol = "arrow.triangle.branch"; color = .systemGreen
             case .repository: symbol = "folder"; color = .systemBlue
+            case .variant: symbol = "line.3.horizontal.decrease.circle"; color = .systemBlue
             case .waiting: symbol = "clock"; color = .secondaryLabelColor
             }
         } else if let tab = result.tab {

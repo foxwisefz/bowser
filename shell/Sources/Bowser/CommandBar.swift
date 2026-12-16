@@ -18,6 +18,7 @@ import BowserSurfaceKit
     private weak var target: BrowserWindowController?
     private weak var destinationTab: EngineView?
     private var targetURL = ""
+    private var variants = [ListVariant]()
     private var historyQuery: String?
     private var historyTask: Task<Void, Never>?
     func show(for controller: BrowserWindowController, invocation: Invocation = .commands) {
@@ -58,6 +59,7 @@ import BowserSurfaceKit
             if let item = local ?? suggestions.first { state.suggestedCommand = item.command }
         }
         if !state.opensInCurrentTab, ListLearning.shared.teaching(source) { state.suggestedCommand = "learn" }
+        variants = []
         state.siteResults = []
         state.historyResults = []
         state.historyLoading = false
@@ -236,6 +238,10 @@ import BowserSurfaceKit
     if let live = result.live {
       guard state.liveResults?.contains(live) == true, state.profile == target.profile.id else { return }
       switch live.action {
+      case .variant(let index):
+        guard variants.indices.contains(index), let key = historyQuery else { return }
+        loadVariant(variants[index], owner: target, key: key)
+        state.refresh()
       case .waiting: return
       case .open(let url), .repository(let url), .item(let url), .source(let url):
         hide()
@@ -311,12 +317,39 @@ import BowserSurfaceKit
         }
     }
 
+    private func loadVariant(_ variant: ListVariant, owner: BrowserWindowController, key: String) {
+        let profile = owner.profile
+        guard let source = owner.activeTab, source.usesPersistentDataStore, source.profileId == profile.id else { return }
+        let store = source.webView.configuration.websiteDataStore
+        historyTask?.cancel()
+        state.liveResults = [.init("Checking " + variant.summary + "…", variant.scope, "Live", .waiting)]
+        historyTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            @MainActor func valid() -> Bool {
+                let saved = ListLibrary.shared.lists(profile.siteAccount).filter { !$0.needsReview }
+                guard !Task.isCancelled, let self, self.historyQuery == key else { return false }
+                guard self.target?.profile.siteAccount == profile.siteAccount, self.target?.activeTab === source,
+                      source.usesPersistentDataStore, variant.examples.isSubset(of: Set(saved.map(\.id))) else {
+                    self.hide()
+                    return false
+                }
+                return true
+            }
+            guard valid() else { return }
+            let rows = await variant.results(profile: profile, store: store)
+            guard !Task.isCancelled, valid(), let self else { return }
+            self.state.liveResults = rows
+            self.state.refresh()
+        }
+    }
+
     private func searchHistory(_ query: String) {
         let scope = state.scope
         let key = state.profile + "\n" + scope.rawValue + "\n" + query
         guard historyQuery != key else { return }
         historyQuery = key
         historyTask?.cancel()
+        variants = []
         state.siteResults = []
         state.historyResults = []
         state.historyMessage = nil
@@ -341,6 +374,20 @@ import BowserSurfaceKit
                 self.state.refresh()
             }
             return
+        }
+        if scope == .all, !state.opensInCurrentTab, !query.hasPrefix(":"), let owner = target,
+           owner.activeTab?.usesPersistentDataStore == true {
+            variants = ListVariant.resolve(query, lists: ListLibrary.shared.lists(owner.profile.siteAccount))
+            if variants.count == 1 {
+                loadVariant(variants[0], owner: owner, key: key)
+                return
+            }
+            if !variants.isEmpty {
+                state.liveResults = variants.enumerated().map { index, variant in
+                    .init(variant.summary, variant.scope, "Choose", .variant(index))
+                }
+                return
+            }
         }
         guard scope == .history || (scope == .all && query.count >= 2 && !query.hasPrefix(":")) else { return }
         let profile = state.profile
