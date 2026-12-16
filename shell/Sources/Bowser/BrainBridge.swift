@@ -294,6 +294,23 @@ final class BrainBridge {
                 reply(["op": "js_result", "id": id, "ok": false, "value": error.localizedDescription])
             }
 
+        case "page_follow":
+            guard let id = message["id"] as? Int else { return }
+            guard let session = EngineView.live[requested]?.ask,
+                  let token = message["run"] as? String, let link = message["link"] as? Int,
+                  let address = message["original"] as? String, let root = URL(string: address) else {
+                reply(["op":"js_result", "id":id, "ok":false, "value":"No active Ask session"])
+                return
+            }
+            Task { @MainActor in
+                do {
+                    let data = try await session.follow(link, token: token, root: root)
+                    reply(["op":"js_result", "id":id, "ok":true, "value":data])
+                } catch {
+                    reply(["op":"js_result", "id":id, "ok":false, "value":"Could not verify that page. " + error.localizedDescription])
+                }
+            }
+
         case "page_screenshot":
             guard let id = message["id"] as? Int else { return }
             guard let view = (requested == 0 ? resolve(0) : EngineView.live[requested]), view.inspectionUnavailableReason == nil else {

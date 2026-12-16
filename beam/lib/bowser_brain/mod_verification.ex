@@ -2,7 +2,7 @@ defmodule BowserBrain.ModVerification do
   @moduledoc "Evidence-backed completion review, separate from generation and security review."
   alias BowserBrain.{ModWorkshop, ModSmith, ModAuditor}
 
-  @observations ~w(page_eval page_html native_screenshot page_screenshot shell_theme toolbars mod_diagnostics save_task_file task_files)
+  @observations ~w(page_eval page_html native_screenshot page_screenshot page_follow shell_theme toolbars mod_diagnostics save_task_file task_files)
   def instructions(kind \\ "mod")
   def instructions("task"), do: BowserBrain.PageTask.review_instructions()
   def instructions(_) do

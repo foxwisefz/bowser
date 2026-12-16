@@ -54,6 +54,13 @@ defmodule BowserBrain.ModWorkshop do
               reply -> reply
             end
 
+          tool == "page_follow" ->
+            if Map.get(run, :kind) == "task" and is_nil(run.app) and is_integer(args["link"]) and args["link"] >= 0 do
+              follow_page(run, args["link"])
+            else
+              %{ok: false, error: "Use a browser page task and a returned link ID, or 0 for the original page."}
+            end
+
           tool == "page_screenshot" ->
             if run.app,
               do: AppMods.dispatch(tool, args, run.app["id"]),
@@ -93,6 +100,17 @@ defmodule BowserBrain.ModWorkshop do
       {:error, reason} ->
         %{ok: false, error: reason}
     end
+  end
+
+  defp follow_page(run, link) do
+    args = %{"webview" => run.webview, "profile" => run.profile, "run" => run.token,
+             "original" => run.url, "link" => link}
+    case GenServer.call(Bridge, {:native_verify, "page_follow", args}, 15_000) do
+      {:ok, page} when is_map(page) -> Map.put(page, "ok", true)
+      {:error, reason} -> %{ok: false, error: inspect(reason)}
+    end
+  catch
+    :exit, _ -> %{ok: false, error: "The linked page did not respond in time."}
   end
 
   # Catalog visibility is not authorization: check the exact source/storage
@@ -476,6 +494,8 @@ defmodule BowserBrain.ModWorkshop do
     result = Map.drop(result, [:image, "image"])
     run = if is_binary(image) and byte_size(image) <= 5_400_000,
       do: Map.put(run, :images, Enum.take(Map.get(run, :images, []) ++ [%{id: id, data: image}], -2)), else: run
+    # A large link list can crowd all visible evidence out of the bounded receipt.
+    result = if tool == "page_follow", do: Map.delete(result, "links"), else: result
     receipt = %{id: id, tool: tool, args: String.slice(JSON.encode!(args), 0, 2000),
       result: String.slice(JSON.encode!(result), 0, 3000)}
     run = run |> Map.put(:receipt_sequence, id)

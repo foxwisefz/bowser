@@ -181,8 +181,17 @@ struct AskPanel: View {
                         if !turn.answer.isEmpty { answer(turn.answer) }
                     }
                     if let project = session.project { transcript(project) }
+                    ForEach(session.sources) { source in
+                        Button { session.showSource(source) } label: {
+                            Label(source.label, systemImage: "arrow.up.right.square").lineLimit(1)
+                        }.help(source.id.absoluteString).foregroundStyle(Color.accentColor).font(.callout)
+                    }
                     if session.working {
-                        HStack { ProgressView().controlSize(.small); Text(session.generating ? "On My Mac" : "Working…").foregroundStyle(.secondary) }
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text(session.generating ? "On My Mac" : (session.operation.isEmpty ? "Reading this page…" : session.operation))
+                                .lineLimit(2).foregroundStyle(.secondary)
+                        }
                     }
                     Color.clear.frame(height: 1).id("end")
                 }.padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
@@ -191,6 +200,7 @@ struct AskPanel: View {
                     }
             }
             .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .onChange(of: session.sources.count) { _, _ in reader.scrollTo("end", anchor: .bottom) }
             .onChange(of: session.project?.turns.last?.id ?? session.answers.last?.id.uuidString) { _, _ in
                 reader.scrollTo("end", anchor: .bottom)
             }

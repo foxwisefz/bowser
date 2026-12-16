@@ -50,12 +50,12 @@ defmodule BowserBrain.PageTaskTest do
     direct = File.read!("priv/ai-tools.json") |> JSON.decode!()
     [_, native, _] = File.read!("../shell/Sources/BowserRuntimeTool/ToolCatalog.swift") |> String.split(~r/#"""|"""#/)
     native = JSON.decode!(native)
-    for name <- ["save_task_file", "task_files"] do
+    for name <- ["page_follow", "save_task_file", "task_files"] do
       assert Enum.find(direct, &(&1["name"] == name)) == Enum.find(native, &(&1["name"] == name))
     end
     Process.put(:modsmith_kind, "task")
     assert Enum.sort(Enum.map(BowserBrain.DirectAgent.tools(), & &1["name"])) == Enum.sort(PageTask.tools())
     Process.delete(:modsmith_kind)
-    refute Enum.any?(BowserBrain.DirectAgent.tools(), &(&1["name"] == "save_task_file"))
+    refute Enum.any?(BowserBrain.DirectAgent.tools(), &(&1["name"] in ["page_follow", "save_task_file"]))
   end
 end

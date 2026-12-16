@@ -875,6 +875,23 @@ defmodule BowserBrain.ModWorkshopTest do
     assert ModRevision.read("sites/example.com/reading.css") == nil
   end
 
+  test "linked reads require a task and link id and keep evidence ahead of navigation noise" do
+    event("submit", %{"text" => "Check the deployment", "kind" => "task"})
+    assert_receive {:runner, _, token, _, _, _}, 1000
+    assert %{ok: false} = ModWorkshop.tool(token, "page_follow", %{"url" => "https://example.com/"})
+    assert %{ok: false} = ModWorkshop.tool(token, "page_follow", %{"link" => -1})
+
+    result = %{"ok" => true, "text" => "Production build 1754", "links" => List.duplicate("Noise", 800)}
+    :ok = GenServer.call(ModWorkshop, {:tool_receipt, token, "page_follow", %{"link" => 2}, result})
+    receipt = :sys.get_state(ModWorkshop).run.receipts |> List.last()
+    assert JSON.decode!(receipt.result) == Map.delete(result, "links")
+    event("cancel", %{"run" => token})
+    assert %{ok: false} = ModWorkshop.tool(token, "page_follow", %{"link" => 0})
+    event("submit", %{"text" => "Create a reusable control", "kind" => "mod"})
+    assert_receive {:runner, _, other, _, _, _}, 1000
+    assert %{ok: false} = ModWorkshop.tool(other, "page_follow", %{"link" => 0})
+  end
+
   test "task activity follows actual operations and folds consecutive duplicates" do
     event("submit", %{"text" => "Summarize this page", "kind" => "task"})
     assert_receive {:runner, _, token, _, _, _}, 1000

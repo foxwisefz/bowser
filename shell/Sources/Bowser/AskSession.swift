@@ -26,7 +26,41 @@ import FoundationModels
     @Published var generating = false
     private var generation: Task<Void, Never>?
     private var sentText = ""
-    private var run: String?
+    @Published var sources = [AskReader.Source]()
+    @Published var operation = ""
+    private var reader: AskReader?
+    private var run: String? {
+        didSet {
+            if oldValue != run {
+                reader?.stop()
+                reader = nil
+                operation = ""
+                if run != nil { sources = [] }
+            }
+        }
+    }
+
+    func follow(_ link: Int, token: String, root: URL) async throws -> [String: Any] {
+        guard run == token, let tab, tab.ask === self, tab.inspectionUnavailableReason == nil else {
+            throw CancellationError()
+        }
+        let current = reader ?? AskReader()
+        reader = current
+        defer { if run == token { operation = "Reviewing evidence…" } }
+        let result = try await current.read(link, original: tab.webView, root: root) { label in
+            operation = label
+        } visited: { source in
+            if !sources.contains(where: { $0.id == source.id }) { sources.append(source) }
+        }
+        guard run == token, tab.ask === self, tab.webView.url == root else { throw CancellationError() }
+        return result
+    }
+
+    func showSource(_ source: AskReader.Source) {
+        guard let tab, let owner = BrowserWindowController.host(of: tab.webviewId),
+              owner.activeTab === tab, sources.contains(where: { $0.id == source.id }) else { return }
+        owner.openTab().load(urlString: source.id.absoluteString)
+    }
     private var selectionRequest = UUID()
     var working: Bool { pending != nil || generating || project?.status == "working" }
     var empty: Bool { answers.isEmpty && project == nil }
@@ -71,6 +105,9 @@ import FoundationModels
             let old = project?.status
             project = previous.first { $0.id == id }
             run = snapshot.running_project == id ? snapshot.running_run : nil
+            if run != nil, let status = snapshot.progress.last, reader == nil {
+                operation = status
+            }
             if old != project?.status { checkUndo() }
         }
     }
@@ -108,11 +145,14 @@ import FoundationModels
     func stop() {
         if generating { stopLocal(); return }
         guard let run, let project else { return }
+        reader?.stop()
+        operation = "Stopping…"
         model.send(["op":"event", "event":"modsmith", "action":"cancel", "project":project.id, "run":run])
     }
 
     func open(_ item: ModSmithProject? = nil) {
         guard !working else { return }
+        sources = []
         project = item
         if item != nil { local = false }
         answers = []
