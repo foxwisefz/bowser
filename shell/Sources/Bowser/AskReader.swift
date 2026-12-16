@@ -29,7 +29,7 @@ import WebKit
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
         let ok = webView === active && action.targetFrame?.isMainFrame == true &&
             action.request.httpMethod == "GET" && action.request.url == expected && !action.shouldPerformDownload
         if !ok && action.targetFrame?.isMainFrame == true { failed = true }
@@ -37,7 +37,7 @@ import WebKit
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
-                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+                 decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
         let ok = webView === active && response.response.url == expected &&
             (200...299).contains((response.response as? HTTPURLResponse)?.statusCode ?? 0) &&
             ["text/html", "application/xhtml+xml", "text/plain"].contains(response.response.mimeType ?? "")

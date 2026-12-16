@@ -3,6 +3,12 @@ import WebKit
 @testable import Bowser
 
 @MainActor final class AskReaderTests: XCTestCase {
+    func testWebKitRecognizesNavigationChecks() {
+        let reader = AskReader()
+        XCTAssertTrue(reader.responds(to: NSSelectorFromString("webView:decidePolicyForNavigationAction:decisionHandler:")))
+        XCTAssertTrue(reader.responds(to: NSSelectorFromString("webView:decidePolicyForNavigationResponse:decisionHandler:")))
+    }
+
     func testDestinationLimits() {
         let root = URL(string: "https://example.com/pr/356")!
         XCTAssertTrue(AskReader.allowed(URL(string: "https://example.com/deployments")!, from: root))
