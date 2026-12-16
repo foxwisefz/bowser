@@ -14,6 +14,9 @@ struct WatchWindow: View {
     @State private var deleting = false
     @State private var title = ""
     @State private var address = ""
+    @State private var showingRuns = false
+    @State private var reviewing = false
+    @State private var inspected: WatchRun?
     @State private var oldest = false
     @State private var news = false
     @State private var kind = "All"
@@ -28,9 +31,22 @@ struct WatchWindow: View {
             sidebar.frame(width: 246).background(.bar)
             Divider()
             if let project {
-                timeline(project).frame(width: 367)
-                Divider()
-                detail(project)
+                VStack(spacing: 0) {
+                    activity(project)
+                    Divider()
+                    HStack(spacing: 0) {
+                        timeline(project).frame(width: 367)
+                        Divider()
+                        detail(project)
+                    }
+                }
+                .sheet(isPresented: $showingRuns) {
+                    WatchRunsView(project: project) { run in
+                        reset()
+                        inspected = run
+                        showingRuns = false
+                    }
+                }
             } else {
                 ContentUnavailableView {
                     Label("Watch a story unfold", systemImage: "waveform.path.ecg")
@@ -59,6 +75,8 @@ struct WatchWindow: View {
     }
 
     func reset() {
+        reviewing = false
+        inspected = nil
         eventID = nil
         query = ""
         kind = "All"
@@ -66,6 +84,54 @@ struct WatchWindow: View {
         answer = ""
         question = ""
         references = []
+    }
+
+    func activity(_ project: WatchProject) -> some View {
+        let current = project.activeSources.first { $0.id == library.checking }
+        let count = project.unreviewed?.count ?? 0
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                if current != nil { ProgressView().controlSize(.small) }
+                else { Circle().fill(project.nextCheck == nil ? Color.secondary : .green).frame(width: 8, height: 8) }
+                Text(project.status(checking: current)).fontWeight(.semibold).lineLimit(1)
+                if let last = project.sources.compactMap(\.checked).max() {
+                    Text("Last check " + last.formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
+                }
+                if current == nil, let next = project.nextCheck {
+                    TimelineView(.periodic(from: Date(), by: 30)) { clock in
+                        Text(next <= clock.date ? "Due now" : "Next " + next.formatted(date: .omitted, time: .shortened))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Button("Runs") { showingRuns = true }
+            }
+            HStack {
+                if let inspected {
+                    Text(WatchSource(url: inspected.source).label + " · " + inspected.finished.formatted()).lineLimit(1)
+                    Spacer()
+                    Button("Back to timeline") { reset() }
+                } else if count > 0 {
+                    Text(project.digest).font(.headline).lineLimit(2)
+                    Spacer()
+                    if reviewing {
+                        Button("All entries") { reset() }
+                        Button("Mark all reviewed") {
+                            var copy = project
+                            copy.reviewed()
+                            library.put(copy)
+                            reset()
+                        }.buttonStyle(.borderedProminent)
+                    } else {
+                        Button("Review changes (\(count))") { reset(); reviewing = true }.buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    Text(project.runs == nil ? "Current archive · \(project.events.count) entries. Changes will appear here after each check." :
+                            "All caught up · \(project.events.count) entries in the timeline")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }.padding(.horizontal, 18).padding(.vertical, 12)
     }
 
     func begin(_ new: Bool) {
@@ -219,7 +285,7 @@ struct WatchWindow: View {
                 Text("6 hours").tag(360)
                 Text("Day").tag(1440)
             }
-            let gaps = project.sources.filter { $0.enabled && $0.error != nil }.count
+            let gaps = project.activeSources.filter { $0.error != nil }.count
             if gaps > 0 {
                 Label("\(gaps) sources need attention", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
@@ -229,7 +295,12 @@ struct WatchWindow: View {
 
     func visible(_ project: WatchProject) -> [WatchEvent] {
         if filter == "Ask" { return references }
+        let scope: Set<UUID>?
+        if let inspected { scope = Set(inspected.added + inspected.updated) }
+        else if reviewing { scope = Set(project.unreviewed ?? []) }
+        else { scope = nil }
         let items = project.timeline.filter { e in
+            (scope?.contains(e.id) ?? true) &&
             (kind == "All" || e.kind == kind) && e.matches(query) && (filter != "Playbook" || !(e.note ?? "").isEmpty)
         }
         return oldest ? Array(items.reversed()) : items
@@ -244,6 +315,9 @@ struct WatchWindow: View {
                 Picker("View", selection: $filter) {
                     ForEach(["Timeline", "Playbook", "Ask"], id: \.self) { Text($0) }
                 }.labelsHidden().pickerStyle(.segmented)
+                    .onChange(of: filter) {
+                        if filter != "Timeline" { reviewing = false; inspected = nil }
+                    }
                 if filter == "Ask" {
                     HStack {
                         TextField("Ask about this watch", text: $question).onSubmit { ask(project) }
@@ -303,6 +377,9 @@ struct WatchWindow: View {
         return Button { eventID = e.id } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
+                    if project?.unreviewed?.contains(e.id) == true {
+                        Circle().fill(Color.accentColor).frame(width: 7, height: 7).help("Unreviewed")
+                    }
                     Text(prefix + e.title).fontWeight(.semibold).lineLimit(1)
                     Spacer()
                     if !(e.note ?? "").isEmpty { Image(systemName: "bookmark.fill").foregroundStyle(.orange) }
@@ -310,6 +387,9 @@ struct WatchWindow: View {
                 }
                 Text(text.prefix(450).split(whereSeparator: \.isWhitespace).joined(separator: " "))
                     .lineLimit(3).multilineTextAlignment(.leading)
+                if let change = e.engagementChange, reviewing {
+                    Text(change).font(.caption).foregroundStyle(Color.accentColor)
+                }
                 Text(e.kind).font(.caption).foregroundStyle(.secondary)
             }.padding(11).contentShape(Rectangle())
                 .background((items.first { $0.id == eventID } ?? items.first)?.id == e.id ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 9))
@@ -359,6 +439,9 @@ struct WatchWindow: View {
                     if !item.metrics.isEmpty {
                         Divider()
                         Text("Engagement").font(.headline)
+                        if let change = item.engagementChange {
+                            Text("Latest change · " + change).foregroundStyle(Color.accentColor)
+                        }
                         ForEach(Array(item.metrics.reversed().enumerated()), id: \.offset) { _, reading in
                             VStack(alignment: .leading) {
                                 Text(reading.at.formatted()).font(.caption).foregroundStyle(.secondary)
@@ -386,5 +469,53 @@ struct WatchWindow: View {
         if let name = event.image, let file = library.archive.snapshot(name), let image = NSImage(contentsOf: file) {
             Image(nsImage: image).resizable().scaledToFit().cornerRadius(8)
         }
+    }
+}
+
+private struct WatchRunsView: View {
+    let project: WatchProject
+    let inspect: (WatchRun) -> Void
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Runs").font(.title2.bold())
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Text("Each source runs independently. Previously published items predate its last successful check.").foregroundStyle(.secondary)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if project.runs?.isEmpty != false {
+                        Text("Detailed history starts with the next check.").font(.headline)
+                        ForEach(project.sources) { source in
+                            HStack {
+                                Text(source.label).lineLimit(1)
+                                Spacer()
+                                Text(source.error ?? source.checked?.formatted() ?? "Pending").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    ForEach((project.runs ?? []).reversed()) { run in
+                        HStack {
+                            Image(systemName: run.error == nil ? "checkmark.circle" : "exclamationmark.triangle")
+                                .foregroundStyle(run.error == nil ? Color.green : .orange)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(WatchSource(url: run.source).label).fontWeight(.medium).lineLimit(1).help(run.source)
+                                Text(run.outcome)
+                                Text("\(run.finished.formatted()) · \(run.manual ? "Manual" : "Automatic") · \(run.sampled) sampled")
+                                    .foregroundStyle(.secondary).font(.caption)
+                            }
+                            Spacer()
+                            if !run.added.isEmpty || !run.updated.isEmpty {
+                                Button("View changes") { inspect(run) }
+                            }
+                        }
+                        Divider()
+                    }
+                }
+            }
+        }.padding(22).frame(width: 570, height: 500)
     }
 }

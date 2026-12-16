@@ -104,4 +104,49 @@ import WebKit
         XCTAssertEqual(item.readingText, "A new release")
         XCTAssertTrue(item.body.contains(banner))
     }
+
+    func testChecksAreReviewableUntilAcknowledged() throws {
+        let now = Date(timeIntervalSince1970: 10000)
+        let source = WatchSource(url: "https://example.org", checked: now, success: now)
+        var project = WatchProject(name: "Sample", sources: [source])
+        XCTAssertEqual(project.nextCheck, now.addingTimeInterval(3600))
+        var item = WatchEvent(url: source.url, title: "Sample", body: "Hello", kind: "Post",
+                              published: now.addingTimeInterval(-86400), captured: now)
+        let first = project.finishCheck(index: 0, started: now, finished: now, manual: true, items: [item])
+        XCTAssertEqual(first.added, [item.id])
+        XCTAssertEqual(first.earlier, 1)
+        XCTAssertTrue(first.manual)
+        item.metrics = [WatchReading(at: now, value: "10 likes · 25 views")]
+        let second = project.finishCheck(index: 0, started: now, manual: false, items: [item])
+        XCTAssertEqual(second.updated, [item.id])
+        XCTAssertEqual(project.pendingItems.count, 1)
+        XCTAssertEqual(project.digest, "1 post")
+        project.reviewed()
+        item.metrics = [WatchReading(at: now, value: "10 likes")]
+        let partial = project.finishCheck(index: 0, started: now, manual: false, items: [item])
+        XCTAssertTrue(partial.updated.isEmpty)
+        XCTAssertTrue(project.pendingItems.isEmpty)
+        item.metrics = [WatchReading(at: now, value: "11 likes")]
+        _ = project.finishCheck(index: 0, started: now, manual: false, items: [item])
+        let restored = try JSONDecoder().decode(WatchProject.self, from: JSONEncoder().encode(project))
+        XCTAssertEqual(restored.digest, "1 updated")
+        XCTAssertEqual(restored.pendingItems.first?.engagementChange, "+1 like")
+        XCTAssertEqual(restored.runs?.count, 4)
+        XCTAssertEqual(restored.pendingItems.first?.id, item.id)
+    }
+
+    func testFailuresDoNotErasePreviousResults() {
+        let start = Date(timeIntervalSince1970: 200)
+        let end = start.addingTimeInterval(30)
+        var project = WatchProject(name: "Sample", sources: [WatchSource(url: "https://example.org", success: start)])
+        let run = project.finishCheck(index: 0, started: start, finished: end, manual: false, items: [], error: "Timed out")
+        XCTAssertEqual(run.error, "Timed out")
+        XCTAssertEqual(project.sources[0].success, start)
+        XCTAssertEqual(project.nextCheck, end.addingTimeInterval(3600))
+        project.paused = true
+        XCTAssertNil(project.nextCheck)
+        project.paused = false
+        project.sources[0].enabled = false
+        XCTAssertNil(project.nextCheck)
+    }
 }

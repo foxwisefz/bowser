@@ -81,6 +81,10 @@ struct WatchProject: Codable, Identifiable, Equatable {
     var events: [WatchEvent] = []
     var paused = false
     var intervalMinutes = 60
+    // Older archives have no run ledger. Leave existing entries as the baseline.
+    var runs: [WatchRun]?
+    var unreviewed: [UUID]?
+    var updates: [UUID]?
 
     var timeline: [WatchEvent] { events.sorted { $0.date > $1.date } }
 
@@ -99,7 +103,7 @@ struct WatchProject: Codable, Identifiable, Equatable {
             let bPreview = b.trimmingCharacters(in: CharacterSet(charactersIn: "… "))
             if a == b || (post && (a.hasPrefix(bPreview) || b.hasPrefix(aPreview))) {
                 if post && b.count > a.count { events[index].body = event.body }
-                if let reading = event.metrics.last, reading.value != old.metrics.last?.value {
+                if let reading = event.metrics.last, reading.hasChanges(since: old.metrics) {
                     events[index].metrics.append(reading)
                 }
                 if old.media.isEmpty { events[index].media = event.media }

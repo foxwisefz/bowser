@@ -55,15 +55,14 @@ final class WatchLibrary: ObservableObject {
                 for item in projects where !item.paused {
                     next = item.sources.first { source in
                         source.enabled && !attempted.contains(source.id) &&
-                        (pending.contains(source.id) || source.checked.map {
-                            Date().timeIntervalSince($0) >= Double(item.intervalMinutes) * 60
-                        } ?? true)
+                        (pending.contains(source.id) || item.due(source) <= Date())
                     }
                     if next != nil { break }
                 }
                 guard let source = next else { pending.removeAll(); return }
                 checking = source.id
-                pending.remove(source.id)
+                let started = Date()
+                let manual = pending.remove(source.id) != nil
                 attempted.insert(source.id)
                 guard let url = WatchSource.validated(source.url) else { continue }
                 let result: Result<([WatchEvent], Data?), Error>
@@ -72,20 +71,18 @@ final class WatchLibrary: ObservableObject {
                 guard !Task.isCancelled, var latest = projects.first(where: {
                     !$0.paused && $0.sources.contains(source)
                 }), let i = latest.sources.firstIndex(of: source) else { continue }
-                latest.sources[i].checked = Date()
                 switch result {
                 case .failure(let error):
-                    latest.sources[i].failed(error.localizedDescription, at: Date())
+                    _ = latest.finishCheck(index: i, started: started, manual: manual,
+                                           items: [], error: error.localizedDescription)
                 case .success(let (events, image)):
-                    latest.sources[i].success = Date()
-                    latest.sources[i].error = nil
-                    for event in events where latest.record(event) {
-                        if let image, let file = archive.snapshot(event.id.uuidString + ".jpg") {
-                            do {
-                                try image.write(to: file, options: .atomic)
-                                latest.events[latest.events.count - 1].image = file.lastPathComponent
-                            } catch { warning = error.localizedDescription }
-                        }
+                    let run = latest.finishCheck(index: i, started: started, manual: manual, items: events)
+                    if let image, let id = run.added.first, let file = archive.snapshot(id.uuidString + ".jpg"),
+                       let index = latest.events.firstIndex(where: { $0.id == id }) {
+                        do {
+                            try image.write(to: file, options: .atomic)
+                            latest.events[index].image = file.lastPathComponent
+                        } catch { warning = error.localizedDescription }
                     }
                 }
                 put(latest)
