@@ -28,6 +28,7 @@ struct LearnedList: Codable, Equatable, Identifiable, Sendable {
     let route: String
     var feed: LearnedFeed?
     var verified: Date
+    var automatic: Bool?
     var runs = 0
     var needsReview = false
     var filters: [String: String]?

@@ -36,10 +36,22 @@ import BowserSurfaceKit
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = ListLibrary(root: root)
-        for var example in [list("77","MERGED"),list("42","OPEN")] {
-            example.filters = try await read(example).filters
-            try library.save(example, account: "work")
+        let learner = ListSuggestions(library: library, read: { recipe, _ in try await self.read(recipe) })
+        try learner.set(true, host: "fixture.test", account: "work")
+        for example in [list("77","MERGED"),list("42","OPEN")] {
+            var visible = try await read(example)
+            visible.filters = nil
+            for offset in [-10.0, -5] {
+                try learner.record(from: URL(string: "https://fixture.test/team/atlas/")!,
+                                   page: example.page, lists: [visible], account: "work",
+                                   store: .default(), now: Date().addingTimeInterval(offset))
+            }
+            for _ in 0..<100 {
+                if library.lists("work").contains(where: { $0.page == example.page }) { break }
+                try await Task.sleep(for: .milliseconds(30))
+            }
         }
+        XCTAssertEqual(library.lists("work").count, 2)
         let saved = ListLibrary(root: root)
         let last = try XCTUnwrap(saved.lists("work").last)
         XCTAssertEqual(ListVariant.prompt(for: last, lists: saved.lists("work")), "Show merged PRs by Michael Bennett")

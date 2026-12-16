@@ -100,6 +100,69 @@ import BowserSurfaceKit
         XCTAssertTrue(library.lists("work").isEmpty)
     }
 
+    func testAutoLearnCombinesWithoutAcceptanceAndRespectsForget() async throws {
+        let library = temporary()
+        let sample = list
+        let store = ListSuggestions(library: library, read: { recipe, _ in
+            var result = sample
+            result.filters = ["status": recipe.page.query == "status=open" ? "Open" : "Closed"]
+            return result
+        })
+        try store.set(true, host: "fixture.test", account: "work")
+        let closed = URL(string: "https://fixture.test/issues?status=closed")!
+        func repeatVisit(_ url: URL) throws {
+            for offset in [-10.0, -5] {
+                try store.record(from: first, page: url, lists: [sample], account: "work",
+                                 store: .default(), now: Date().addingTimeInterval(offset))
+            }
+        }
+        try repeatVisit(page)
+        try repeatVisit(closed)
+        XCTAssertTrue(store.suggestions("work").isEmpty)
+        for _ in 0..<100 where library.lists("work").count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        let saved = ListLibrary(root: library.root).lists("work")
+        XCTAssertEqual(saved.count, 2)
+        XCTAssertTrue(saved.allSatisfy { $0.automatic == true && $0.runs == 0 && $0.filters != nil })
+        XCTAssertEqual(ListVariant.resolve("show closed issues", lists: saved).first?.recipe.page, closed)
+        XCTAssertTrue(library.lists("personal").isEmpty)
+        try store.forget(XCTUnwrap(saved.first { $0.page == page }), account: "work")
+        let restored = ListSuggestions(library: library)
+        for offset in [-10.0, -5] {
+            try restored.record(from: first, page: page, lists: [sample], account: "work", now: Date().addingTimeInterval(offset))
+        }
+        XCTAssertTrue(restored.suggestions("work").isEmpty)
+        XCTAssertEqual(library.lists("work").count, 1)
+    }
+
+    func testStopCancelsActiveAndQueuedChecks() async throws {
+        let library = temporary()
+        let sample = list
+        var started = 0
+        var finished = 0
+        let store = ListSuggestions(library: library, read: { _, _ in
+            started += 1
+            try? await Task.sleep(for: .seconds(5))
+            finished += 1
+            return sample
+        })
+        try store.set(true, host: "fixture.test", account: "work")
+        for status in ["open","active","closed"] {
+            let url = URL(string: "https://fixture.test/issues?status=" + status)!
+            for offset in [-10.0, -5] {
+                try store.record(from: first, page: url, lists: [sample], account: "work",
+                                 store: .default(), now: Date().addingTimeInterval(offset))
+            }
+        }
+        for _ in 0..<100 where started < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        try store.set(false, host: "fixture.test", account: "work")
+        try store.set(true, host: "fixture.test", account: "work")
+        for _ in 0..<100 where finished < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(started, 2)
+        XCTAssertEqual(finished, 2)
+        XCTAssertTrue(library.lists("work").isEmpty)
+        XCTAssertTrue(store.suggestions("work").isEmpty)
+    }
+
     func testForegroundGestures() async throws {
         _ = NSApplication.shared
         let owner = BrowserWindowController(profile: .defaultProfile)
@@ -107,7 +170,13 @@ import BowserSurfaceKit
         let window = try XCTUnwrap(owner.window)
         window.makeKeyAndOrderFront(nil)
         let view = try XCTUnwrap(owner.activeTab?.webView)
-        let store = ListSuggestions(library: temporary(), foreground: { $0 === window })
+        let library = temporary()
+        let store = ListSuggestions(library: library, read: { _, _ in
+            .init(kind: "ul", heading: "Issues", rows: [
+                .init(title: "Bug one", url: URL(string: "https://fixture.test/issues/1")!),
+                .init(title: "Bug two", url: URL(string: "https://fixture.test/issues/2")!)
+            ])
+        }, foreground: { $0 === window })
         let background = ListSuggestions(library: temporary(), foreground: { _ in false })
         let account = owner.profile.siteAccount
         try store.set(true, host: "fixture.test", account: account)
@@ -132,7 +201,8 @@ import BowserSurfaceKit
             background.gesture(click)
             try await load(page)
             try await Task.sleep(for: .milliseconds(i == 0 ? 3300 : 1500))
-            XCTAssertEqual(store.suggestions(account).count, i)
+            XCTAssertEqual(library.lists(account).count, i)
+            XCTAssertTrue(store.suggestions(account).isEmpty)
             XCTAssertTrue(background.suggestions(account).isEmpty)
         }
     }
@@ -189,5 +259,22 @@ import BowserSurfaceKit
         XCTAssertGreaterThan(results.count, 2)
         XCTAssertEqual(ListLibrary(root: library.root).lists(profile.siteAccount).first?.runs, 1)
         XCTAssertTrue(store.suggestions(profile.siteAccount).isEmpty)
+
+        // Exercise the same live page through the hands-free path.
+        let automatic = temporary()
+        let learner = ListSuggestions(library: automatic)
+        try learner.set(true, host: host, account: profile.siteAccount)
+        for offset in [-10.0,-5] {
+            let snapshot = try await LearnedList.inspect(web)
+            try learner.record(from: URL(string: "https://www.swift.org/")!, page: destination,
+                               lists: snapshot.lists, account: profile.siteAccount,
+                               store: web.configuration.websiteDataStore, now: Date().addingTimeInterval(offset))
+        }
+        for _ in 0..<160 {
+            if !automatic.lists(profile.siteAccount).isEmpty { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(automatic.lists(profile.siteAccount).first?.automatic, true)
+        XCTAssertTrue(learner.suggestions(profile.siteAccount).isEmpty)
     }
 }

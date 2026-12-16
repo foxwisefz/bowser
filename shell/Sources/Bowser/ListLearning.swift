@@ -151,7 +151,7 @@ import WebKit
         }
         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 410, height: 28), pullsDown: false)
         for item in lists {
-            let state = item.needsReview ? "Check source" : (item.feed == nil ? "Page" : "JSON")
+            let state = item.needsReview ? "Check source" : (item.automatic == true ? "Auto-learned" : (item.feed == nil ? "Page" : "JSON"))
             picker.addItem(withTitle: "\(item.name) · \(item.page.host ?? "") · \(state) · \(item.runs) runs")
         }
         alert.accessoryView = picker
@@ -164,7 +164,7 @@ import WebKit
             confirm.addButton(withTitle: "Cancel")
             confirm.addButton(withTitle: "Forget")
             if confirm.runModal() == .alertSecondButtonReturn {
-                do { try library.replace(library.lists(profile.siteAccount).filter { $0.id != item.id }, for: profile.siteAccount) }
+                do { try ListSuggestions.shared.forget(item, account: profile.siteAccount) }
                 catch { report(error) }
             }
         }
