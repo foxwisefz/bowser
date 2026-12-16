@@ -520,6 +520,13 @@ struct PaletteRequest {
             results.append(Result(tab: nil, query: query))
         }
 
+        if !query.isEmpty, model.scope == .all, !model.opensInCurrentTab,
+           let suggestion = commands.first(where: { key, value in
+               key.hasPrefix("suggest-") && value.components(separatedBy: " — ").first?.lowercased() == query.lowercased()
+           }) {
+            results.removeAll { $0.query == ":" + suggestion.key }
+            results.insert(Result(tab: nil, query: ":" + suggestion.key), at: 0)
+        }
         if query.isEmpty, model.scope == .all, let name = model.suggestedCommand, commands[name] != nil {
             results.insert(Result(tab: nil, query: ":" + name), at: min(1, results.count))
         }
@@ -694,11 +701,11 @@ struct PaletteRequest {
             let parts = label.components(separatedBy: " — ")
             title = parts[0].isEmpty ? command : parts[0]
             detail = parts.dropFirst().joined(separator: " — ")
-            badge = command.hasPrefix("list-") ? "Learned" : result.query
+            badge = command.hasPrefix("suggest-") ? "Suggested" : (command.hasPrefix("list-") ? "Learned" : result.query)
             symbol = ["settings": "gearshape", "profiles": "person.2", "profile": "person.crop.circle",
                       "ask": "bubble.left", "do": "sparkles", "do+": "sparkles",
                       "keep": "pin", "unkeep": "pin.slash",
-                      "mods": "puzzlepiece.extension", "panels": "sidebar.right"][command] ?? "command"
+                      "mods": "puzzlepiece.extension", "panels": "sidebar.right"][command] ?? (command.hasPrefix("suggest-") ? "sparkles" : "command")
             color = .systemPurple
         } else {
             title = result.query

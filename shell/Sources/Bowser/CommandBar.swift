@@ -52,6 +52,11 @@ import BowserSurfaceKit
         state.liveResults = nil
         state.suggestedCommand = !state.opensInCurrentTab && source?.usesPersistentDataStore == true &&
             BitbucketReads.service.accepts(source?.webView.url, host: BitbucketReads.service.website) ? "prs" : nil
+        if !state.opensInCurrentTab, source?.usesPersistentDataStore == true {
+            let suggestions = ListSuggestions.shared.suggestions(controller.profile.siteAccount)
+            let local = suggestions.first { $0.recipe.page.host == source?.webView.url?.host }
+            if let item = local ?? suggestions.first { state.suggestedCommand = item.command }
+        }
         if !state.opensInCurrentTab, ListLearning.shared.teaching(source) { state.suggestedCommand = "learn" }
         state.siteResults = []
         state.historyResults = []
@@ -103,6 +108,16 @@ import BowserSurfaceKit
         state.choose = { [weak self] in self?.choose($0) }
         state.searchHistory = { [weak self] query in self?.searchHistory(query) }
         state.command = { [weak self] text in
+            if let owner = self?.target, owner.activeTab?.usesPersistentDataStore == true {
+                if text == "auto-learn" { ListSuggestions.shared.toggle(owner); return }
+                if text == "suggestions" { ListSuggestions.shared.manage(owner.profile); return }
+                if text.hasPrefix("suggest-") {
+                    if let item = ListSuggestions.shared.suggestions(owner.profile.siteAccount).first(where: { $0.command == text }) {
+                        self?.verify(item, owner: owner)
+                    }
+                    return
+                }
+            }
             if let owner = self?.target, ["learn","teach","learned","stop-learning"].contains(text) {
                 ListLearning.shared.command(text, owner: owner)
                 return
@@ -160,6 +175,15 @@ import BowserSurfaceKit
             guard let owner = self?.target else { return [:] }
             var commands = ChromeSurface.commands(for: owner.profile.id)
             if owner.activeTab?.usesPersistentDataStore == true {
+                let account = owner.profile.siteAccount
+                if let page = owner.activeTab?.webView.url, let host = page.host, ListSuggestions.eligible(page) {
+                    let enabled = ListSuggestions.shared.enabled(host, account: account)
+                    commands["auto-learn"] = (enabled ? "Stop auto-learning" : "Auto-learn") + " — " + host
+                }
+                commands["suggestions"] = "Suggestions — Manage automatic list learning"
+                for item in ListSuggestions.shared.suggestions(account) {
+                    commands[item.command] = item.recipe.name + " — " + (item.recipe.page.host ?? "") + " · Verify and save"
+                }
                 let teaching = ListLearning.shared.teaching(owner.activeTab)
                 commands["learn"] = teaching ? "Learn — Verify this filtered list" : "Learn — Turn this list into a command"
                 commands["learned"] = "Learned lists — Manage saved commands"
@@ -247,6 +271,25 @@ import BowserSurfaceKit
       }
     }
   }
+
+    private func verify(_ item: ListSuggestions.Suggestion, owner: BrowserWindowController) {
+        guard let source = owner.activeTab, source.usesPersistentDataStore else { return }
+        let profile = owner.profile
+        let store = source.webView.configuration.websiteDataStore
+        show(for: owner)
+        state.query = item.recipe.name
+        let key = profile.id + "\n" + state.scope.rawValue + "\n" + state.query
+        historyQuery = key
+        state.liveResults = [.init("Verifying " + state.query + "…", item.recipe.page.host ?? "", "Suggested", .waiting)]
+        state.refresh()
+        state.focus()
+        historyTask = Task { [weak self] in
+            let rows = await ListSuggestions.shared.use(item, profile: profile, store: store)
+            guard !Task.isCancelled, let self, self.historyQuery == key, self.target?.profile.siteAccount == item.account else { return }
+            self.state.liveResults = rows
+            self.state.refresh()
+        }
+    }
 
     private func showPRs(_ owner: BrowserWindowController) {
         show(for: owner)

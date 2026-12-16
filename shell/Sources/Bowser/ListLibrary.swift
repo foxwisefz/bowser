@@ -75,20 +75,23 @@ import WebKit
     }
 
     func results(_ recipe: LearnedList, profile: Profile, store: WKWebsiteDataStore) async -> [CommandPaletteState.Live] {
-        typealias Live = CommandPaletteState.Live
         let account = profile.siteAccount
         guard lists(account).contains(where: { $0.id == recipe.id }) else { return [] }
-        let host = recipe.page.host ?? ""
         let rows = try? await recipe.run(store)
         guard !Task.isCancelled, var current = lists(account).first(where: { $0.id == recipe.id }) else { return [] }
-        var results = [Live]()
         if let rows, !rows.isEmpty {
             current.runs += 1
             current.verified = Date()
             current.needsReview = false
-            results = rows.map { Live($0.title, host + "  ·  " + profile.name, "Live", .item($0.url.absoluteString)) }
         } else { current.needsReview = true }
         try? save(current, account: account)
+        return Self.liveRows(rows ?? [], recipe: recipe, profile: profile)
+    }
+
+    static func liveRows(_ rows: [LearnedList.Row], recipe: LearnedList, profile: Profile) -> [CommandPaletteState.Live] {
+        typealias Live = CommandPaletteState.Live
+        let host = recipe.page.host ?? ""
+        var results = rows.map { Live($0.title, host + "  ·  " + profile.name, "Live", .item($0.url.absoluteString)) }
         results.append(Live(results.isEmpty ? "Couldn’t verify this list" : "Open " + recipe.name,
                             results.isEmpty ? "Open the source to check sign-in or filters" : host,
                             "Source", .source(recipe.page.absoluteString)))

@@ -1,0 +1,285 @@
+import AppKit
+import BowserSurfaceKit
+import CryptoKit
+import WebKit
+
+/// Opt-in per exact host and browser profile. Before acceptance only the
+/// permission and salted digests of visits/dismissals survive a restart.
+@MainActor final class ListSuggestions {
+    static let shared = ListSuggestions(library: .shared)
+    private let library: ListLibrary
+    private let foreground: @MainActor (NSWindow) -> Bool
+    init(library: ListLibrary, foreground: @escaping @MainActor (NSWindow) -> Bool = { NSApp.isActive && $0.isKeyWindow }) {
+        self.library = library
+        self.foreground = foreground
+    }
+
+    private struct Permission: Codable {
+        let salt: UUID
+        var visits: [String: Date] = [:]
+        var ignored: [String] = []
+    }
+    struct Suggestion {
+        let id: UUID
+        let account: String
+        let fingerprint: String
+        let recipe: LearnedList
+        let evidence: String
+        let recorded: Date
+        var command: String { "suggest-" + id.uuidString }
+    }
+
+    private var cache: [String: [String: Permission]] = [:]
+    private var pending: [Suggestion] = []
+    private var observation: Task<Void, Never>?
+
+    private static func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func file(_ account: String) -> URL {
+        library.root.appendingPathComponent("sites-" + Self.digest(account) + ".json")
+    }
+
+    private func permissions(_ account: String) -> [String: Permission] {
+        if let known = cache[account] { return known }
+        let bytes = try? Data(contentsOf: file(account))
+        let decoded = bytes.flatMap { try? JSONDecoder().decode([String: Permission].self, from: $0) } ?? [:]
+        cache[account] = decoded
+        return decoded
+    }
+
+    private func persist(_ sites: [String: Permission], account: String) throws {
+        if sites.isEmpty {
+            if FileManager.default.fileExists(atPath: file(account).path) { try FileManager.default.removeItem(at: file(account)) }
+        } else {
+            try FileManager.default.createDirectory(at: library.root, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            try JSONEncoder().encode(sites).write(to: file(account), options: .atomic)
+        }
+        cache[account] = sites
+    }
+
+    func enabled(_ host: String, account: String) -> Bool { permissions(account)[host] != nil }
+
+    func set(_ on: Bool, host: String, account: String) throws {
+        var sites = permissions(account)
+        if on == (sites[host] != nil) { return }
+        sites[host] = on ? Permission(salt: UUID()) : nil
+        try persist(sites, account: account)
+        pending.removeAll { $0.account == account && $0.recipe.page.host == host }
+        observation?.cancel()
+    }
+
+    func clear(_ account: String) throws {
+        observation?.cancel()
+        pending.removeAll { $0.account == account }
+        try persist([:], account: account)
+    }
+
+    static func eligible(_ url: URL) -> Bool {
+        guard LearnedList.permitted(url, from: url), url.fragment == nil,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        // Never infer commands from free-text searches, pagination or offsets.
+        return !(parts.queryItems ?? []).contains { ["q","search","query","offset","page","limit"].contains($0.name.lowercased()) }
+    }
+
+    private static func name(_ list: LearnedList.Candidate, page: URL) -> String {
+        let parts = URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let path = page.lastPathComponent.replacingOccurrences(of: "-", with: " ").replacingOccurrences(of: "_", with: " ")
+        let heading = list.heading.trimmingCharacters(in: .whitespacesAndNewlines)
+        let generic = ["","summary","name","title","subject","item","status","actions"]
+        var label = generic.contains(heading.lowercased()) ? path : heading
+        if label.isEmpty { label = page.host ?? "Saved list" }
+        if ["blog","news","posts","articles","updates","feed"].contains(label.lowercased()),
+           let domain = page.host?.split(separator: ".").first(where: { $0 != "www" }) {
+            label = String(domain) + " " + label.lowercased()
+        }
+        for key in ["status","state","view","label","category"] {
+            if let value = parts.first(where: { $0.name.lowercased() == key })?.value,
+               value.range(of: #"^[A-Za-z][A-Za-z _-]{0,19}$"#, options: .regularExpression) != nil,
+               !label.localizedCaseInsensitiveContains(value) {
+                label = value.lowercased() + " " + label
+                break
+            }
+        }
+        if parts.contains(where: { ["user_filter","author"].contains($0.name.lowercased()) }) {
+            label += " by author"
+        } else if parts.contains(where: { $0.name.lowercased() == "assignee" }) {
+            label += " by assignee"
+        }
+        label = label.split(whereSeparator: \.isWhitespace).joined(separator: " ").replacingOccurrences(of: " — ", with: " ")
+        if label.isEmpty { label = page.host ?? "Saved list" }
+        if BitbucketReads.matches(label) || ["learn","learned","teach","watch","recall","keep","settings","unkeep","mods","ask"].contains(label.lowercased()) || label.hasPrefix(":") {
+            label = "List · " + label
+        }
+        return String((label.prefix(1).uppercased() + label.dropFirst()).prefix(50))
+    }
+
+    static func evidence(_ rows: [LearnedList.Row]) -> String {
+        digest(rows.map { $0.url.absoluteString }.sorted().joined(separator: "\n"))
+    }
+
+    func suggestions(_ account: String, now: Date = Date()) -> [Suggestion] {
+        pending.removeAll { now.timeIntervalSince($0.recorded) > 1800 }
+        return pending.filter { $0.account == account && enabled($0.recipe.page.host ?? "", account: account) }
+    }
+
+    func record(from start: URL, page: URL, lists: [LearnedList.Candidate], account: String, now: Date = Date()) throws {
+        guard let host = page.host, start.host == host, Self.eligible(start), Self.eligible(page), start != page,
+              var permission = permissions(account)[host] else { return }
+        let choices = lists.filter { $0.rows.count >= 2 }
+        guard let primary = choices.max(by: { $0.rows.count < $1.rows.count }),
+              choices.filter({ $0.rows.count == primary.rows.count }).count == 1 else { return }
+        let route = LearnedList.route(primary.rows)
+        let key = Self.digest([permission.salt.uuidString, page.absoluteString, primary.key, route].joined(separator: "\n"))
+        guard !permission.ignored.contains(key), !library.lists(account).contains(where: { $0.page == page && $0.kind == primary.kind && $0.heading == primary.heading }) else { return }
+        permission.visits = permission.visits.filter { now.timeIntervalSince($0.value) < 14 * 86400 }
+        let prior = permission.visits[key]
+        if let prior, now.timeIntervalSince(prior) < 3 { return }
+        permission.visits[key] = now
+        if permission.visits.count > 64, let oldest = permission.visits.min(by: { $0.value < $1.value }) {
+            permission.visits[oldest.key] = nil
+        }
+        var sites = permissions(account)
+        sites[host] = permission
+        try persist(sites, account: account)
+        guard prior != nil else { return }
+        pending.removeAll { $0.account == account && $0.fingerprint == key }
+        let id = UUID()
+        var recipe = LearnedList(id: id, name: Self.name(primary, page: page), page: page, kind: primary.kind,
+                                 heading: primary.heading, route: route, verified: now)
+        let saved = library.lists(account) + suggestions(account, now: now).map(\.recipe)
+        let base = recipe.name
+        var index = 1
+        while saved.contains(where: { $0.matches(recipe.name) || recipe.matches($0.name) }) {
+            index += 1
+            recipe.name = String(base.prefix(44)) + " (\(index))"
+        }
+        pending.insert(.init(id: id, account: account, fingerprint: key, recipe: recipe,
+                             evidence: Self.evidence(primary.rows), recorded: now), at: 0)
+        pending = Array(pending.prefix(24))
+    }
+
+    func dismiss(_ item: Suggestion) throws {
+        var sites = permissions(item.account)
+        guard let host = item.recipe.page.host, var permission = sites[host] else { return }
+        permission.ignored = Array((permission.ignored + [item.fingerprint]).suffix(64))
+        permission.visits[item.fingerprint] = nil
+        sites[host] = permission
+        try persist(sites, account: item.account)
+        pending.removeAll { $0.id == item.id }
+    }
+
+    func accept(_ item: Suggestion, account: String, rows: [LearnedList.Row]) throws -> LearnedList {
+        guard let active = suggestions(account).first(where: { $0.id == item.id }),
+              rows.count >= 2, Self.evidence(rows) == active.evidence else { throw ListLibrary.Failure.mismatch }
+        var recipe = active.recipe
+        recipe.verified = Date()
+        recipe.runs = 1
+        try library.save(recipe, account: account)
+        pending.removeAll { $0.id == item.id }
+        return recipe
+    }
+
+    func use(_ item: Suggestion, profile: Profile, store: WKWebsiteDataStore) async -> [CommandPaletteState.Live] {
+        let account = profile.siteAccount
+        guard store.isPersistent, suggestions(account).contains(where: { $0.id == item.id }) else { return [] }
+        do {
+            let rows = try await item.recipe.rendered(store)
+            try Task.checkCancellation()
+            let recipe = try accept(item, account: account, rows: rows)
+            return ListLibrary.liveRows(rows, recipe: recipe, profile: profile)
+        } catch {
+            return [.init("Couldn’t verify this suggestion", "Open the list again to refresh it", "Source",
+                          .source(item.recipe.page.absoluteString))]
+        }
+    }
+}
+
+extension ListSuggestions {
+    // Only a user gesture in the foreground web view can start a sample.
+    // No observers or timers are installed in pages.
+    func gesture(_ event: NSEvent) {
+        guard SiteAppConfiguration.current == nil,
+              event.type == .leftMouseDown || (event.type == .keyDown && [36,76].contains(event.keyCode)),
+              event.modifierFlags.intersection([.command,.option,.control]).isEmpty,
+              let window = event.window, foreground(window),
+              let owner = window.windowController as? BrowserWindowController,
+              let tab = owner.activeTab, tab.usesPersistentDataStore, !tab.isHistoryPage,
+              let start = tab.webView.url, let host = start.host,
+              enabled(host, account: owner.profile.siteAccount), Self.eligible(start) else { return }
+        let target: NSView?
+        if event.type == .keyDown { target = window.firstResponder as? NSView }
+        else { target = window.contentView?.hitTest(event.locationInWindow) }
+        guard let target, target === tab.webView || target.isDescendant(of: tab.webView) else { return }
+        schedule(tab, owner: owner, from: start)
+    }
+
+    func schedule(_ tab: EngineView, owner: BrowserWindowController, from start: URL) {
+        let account = owner.profile.siteAccount
+        observation?.cancel()
+        observation = Task { [weak owner, weak tab] in
+            for delay in [900, 950, 1600, 2500] {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                guard let owner, let tab, let window = owner.window, self.foreground(window),
+                      owner.activeTab === tab, owner.profile.siteAccount == account,
+                      tab.usesPersistentDataStore, !tab.isHistoryPage, !tab.isSleeping,
+                      let page = tab.webView.url, page.host == start.host, Self.eligible(page),
+                      self.enabled(page.host ?? "", account: account) else { return }
+                guard page != start, !tab.webView.isLoading, tab.inspectionUnavailableReason == nil else { continue }
+                guard let snapshot = try? await LearnedList.inspect(tab.webView), !snapshot.lists.isEmpty else { continue }
+                guard !Task.isCancelled, page == tab.webView.url, owner.activeTab === tab,
+                      self.foreground(window) else { return }
+                guard owner.profile.siteAccount == account, owner.activeTab?.profileId == owner.profile.id else { return }
+                try? self.record(from: start, page: page, lists: snapshot.lists, account: account)
+                return
+            }
+        }
+    }
+
+    func toggle(_ owner: BrowserWindowController) {
+        let profile = owner.profile
+        guard let tab = owner.activeTab, tab.usesPersistentDataStore,
+              let page = tab.webView.url, Self.eligible(page), let host = page.host else { return }
+        let on = enabled(host, account: profile.siteAccount)
+        let alert = NSAlert()
+        alert.messageText = on ? "Stop suggestions for \(host)?" : "Suggest commands on \(host)?"
+        alert.informativeText = on
+            ? "Forget this site’s suggestion history in \(profile.name). Saved commands stay in Learned lists."
+            : "When you follow links or apply filters here, Bowser checks the visible list. Repeated views become ⌘K suggestions in \(profile.name). Bowser compares local fingerprints over a 14-day window. Choosing a suggestion verifies the page and saves its address and list layout."
+        alert.addButton(withTitle: on ? "Stop and forget" : "Allow on this site")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn {
+            do { try set(!on, host: host, account: profile.siteAccount) }
+            catch { NSAlert(error: error).runModal() }
+        }
+    }
+
+    func manage(_ profile: Profile) {
+        let account = profile.siteAccount
+        let sites = permissions(account).keys.sorted()
+        let items = suggestions(account)
+        let alert = NSAlert()
+        alert.messageText = "Suggestions · " + profile.name
+        guard !sites.isEmpty else {
+            alert.informativeText = "Open an HTTPS list page and choose Auto-learn in ⌘K to allow suggestions for that site."
+            alert.runModal()
+            return
+        }
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 410, height: 28), pullsDown: false)
+        for item in items { picker.addItem(withTitle: "Dismiss · " + item.recipe.name) }
+        for site in sites { picker.addItem(withTitle: "Stop learning · " + site) }
+        alert.informativeText = "Dismiss a suggestion or stop learning on a site. Saved commands stay in Learned lists."
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "Done")
+        alert.addButton(withTitle: "Apply")
+        if alert.runModal() == .alertSecondButtonReturn {
+            let index = picker.indexOfSelectedItem
+            do {
+                if items.indices.contains(index) { try dismiss(items[index]) }
+                else { try set(false, host: sites[index - items.count], account: account) }
+            } catch { NSAlert(error: error).runModal() }
+        }
+    }
+}

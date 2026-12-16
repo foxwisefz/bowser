@@ -112,6 +112,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
         }
         NSApp.activate()
+        if SiteAppConfiguration.current == nil {
+            NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { event in
+                MainActor.assumeIsolated { ListSuggestions.shared.gesture(event) }
+                return event
+            }
+        }
 
         // WKWebView (as first responder) claims ⌘-key equivalents before the
         // menu ever sees them — intercept ours ahead of window dispatch.
