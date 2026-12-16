@@ -70,6 +70,13 @@ while let line = readLine() {
             }
         case "search":
             let query = request.query ?? ""
+            if let recall = RecallQuery(query) {
+                let ready = FileManager.default.fileExists(atPath: modelPath)
+                let text = ready && !recall.text.isEmpty ? try model().embed(text: HistoryModel.query(recall.text)) : nil
+                let avatar = ready && !recall.visual.isEmpty ? try model().embed(text: HistoryModel.query(recall.visual)) : nil
+                response.hits = try store.recall(recall, textVector: text, imageVector: avatar, limit: 60)
+                break
+            }
             // Text/appearance search remains available before the model download.
             let embedding = !query.isEmpty && FileManager.default.fileExists(atPath: modelPath) ? try model().embed(text: HistoryModel.query(query)) : nil
             response.hits = try store.search(query, embedding: embedding)

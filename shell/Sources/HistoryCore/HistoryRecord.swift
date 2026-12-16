@@ -24,7 +24,7 @@ public struct HistoryRecord: Codable, Sendable, Equatable {
         self.url = url; self.title = title; self.text = text; self.appearance = appearance; self.image = image; self.seen = seen
     }
     public var content: String { [text, appearance].filter { !$0.isEmpty }.joined(separator: "\n") }
-    public var key: String { Self.digest(url + "\n" + content + "\n" + (image.map { Self.digest($0) } ?? "")) }
+    public var key: String { isPost ? "post:" + Self.digest(url) : Self.digest(url + "\n" + content + "\n" + (image.map { Self.digest($0) } ?? "")) }
     public static func digest(_ text: String) -> String { digest(Data(text.utf8)) }
     public static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     public func validated(requireContent: Bool = true) -> Self? {
@@ -40,6 +40,7 @@ public struct HistoryHit: Codable, Sendable, Equatable, Identifiable {
     public var record: HistoryRecord
     public var score: Double
     public var isVisit: Bool?
+    public var encounters: [Date]?
     public init(id: String, record: HistoryRecord, score: Double, isVisit: Bool? = nil) { self.id = id; self.record = record; self.score = score; self.isVisit = isVisit }
 }
 public struct HistoryCapacityCleanup: Codable, Equatable, Sendable {

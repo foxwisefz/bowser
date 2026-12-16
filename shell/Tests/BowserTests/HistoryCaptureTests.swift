@@ -162,4 +162,86 @@ import XCTest
             XCTAssertEqual(allowed, false, content)
         }
     }
+
+    func testRecallRequiresDwellAndTracksRecycledPosts() async throws {
+        _ = NSApplication.shared
+        let recorder = HistoryRecorder(), config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.add(recorder, contentWorld: HistoryCapture.world, name: "bowserHistory")
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 680, height: 540), configuration: config)
+        let window = NSWindow(contentRect: web.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = web
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        web.loadHTMLString("""
+        <body style="height:2200px">
+        <article data-testid="tweet" style="height:160px">
+          <div data-testid="UserAvatar"><img width=40 height=40></div>
+          <div data-testid="User-Name">Jane @jane</div>
+          <a href="/jane/status/1?s=20"><time>Yesterday</time></a>
+          <div data-testid="tweetText">Briefly visible</div><button>123 likes</button>
+        </article>
+        <article data-testid="tweet" style="margin-top:900px;height:180px">
+          <a href="/test/status/3"><time>Today</time></a><div data-testid="tweetText">Below the fold</div>
+        </article>
+        <script>
+        let c=document.createElement("canvas");c.width=40;c.height=40;
+        c.getContext("2d").fillRect(0,0,40,40);document.querySelector("img").src=c.toDataURL();
+        </script>
+        """, baseURL: URL(string: "https://x.com/home"))
+        for _ in 0..<100 where web.isLoading { try await Task.sleep(for: .milliseconds(30)) }
+        _ = try await run(web, HistoryCapture.script)
+        // XCTest windows are not foreground browser windows. Simulate a visible main frame in the isolated world.
+        _ = try await run(web, "Object.defineProperty(document, 'visibilityState', {value:'visible'})")
+        _ = try await run(web, "__bowserHistory.start('recall',true)")
+        try await Task.sleep(for: .milliseconds(300))
+        _ = try await web.evaluateJavaScript("""
+        document.querySelector('a').href='/jane/status/2?t=tracking';
+        document.querySelector('[data-testid=tweetText]').textContent='Physical devices';
+        """)
+        for _ in 0..<100 where recorder.records.isEmpty { try await Task.sleep(for: .milliseconds(40)) }
+        let post = try XCTUnwrap(recorder.records.first)
+        XCTAssertEqual(post["url"] as? String, "https://x.com/jane/status/2")
+        XCTAssertEqual(post["title"] as? String, "Jane @jane")
+        XCTAssertEqual(post["text"] as? String, "Physical devices")
+        XCTAssertEqual(post["appearance"] as? String, "X post")
+        XCTAssertEqual((post["image"] as? [String: Any])?["width"] as? Int, 40)
+        XCTAssertEqual(recorder.records.count, 1)
+        _ = try await web.evaluateJavaScript("scrollTo(0,960)")
+        for _ in 0..<100 where recorder.records.count < 2 { try await Task.sleep(for: .milliseconds(40)) }
+        XCTAssertEqual(recorder.records.last?["url"] as? String, "https://x.com/test/status/3")
+        _ = try await run(web, "__bowserHistory.stop()")
+    }
+
+    func testMailMetadataRequiresOptInAndExcludesBodies() async throws {
+        _ = NSApplication.shared
+        let recorder = HistoryRecorder(), config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.add(recorder, contentWorld: HistoryCapture.world, name: "bowserHistory")
+        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 680, height: 540), configuration: config)
+        let window = NSWindow(contentRect: web.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = web
+        window.orderFront(nil)
+        defer { window.orderOut(nil); window.contentView = nil }
+        web.loadHTMLString("""
+        <table><tr class="zA"><td class="yW"><span email="private@example.test">Avery</span></td>
+        <td><span class="bog" data-legacy-thread-id="abc123abc123abc1">Design review</span>
+        <span>Confidential body</span></td></tr></table><p>Unrelated private content</p>
+        """, baseURL: URL(string: "https://mail.google.com/mail/u/2/#inbox"))
+        for _ in 0..<100 where web.isLoading { try await Task.sleep(for: .milliseconds(30)) }
+        _ = try await run(web, HistoryCapture.script)
+        _ = try await run(web, "Object.defineProperty(document, 'visibilityState', {value:'visible'});__bowserHistory.start('off',true,false)")
+        try await Task.sleep(for: .milliseconds(1250))
+        XCTAssertTrue(recorder.records.isEmpty)
+        _ = try await run(web, "__bowserHistory.start('on',true,true)")
+        for _ in 0..<100 where recorder.records.isEmpty { try await Task.sleep(for: .milliseconds(40)) }
+        XCTAssertEqual(recorder.records.count, 1)
+        let thread = try XCTUnwrap(recorder.records.first)
+        XCTAssertEqual(thread["url"] as? String, "https://mail.google.com/mail/u/2/#all/abc123abc123abc1")
+        XCTAssertEqual(thread["title"] as? String, "Avery")
+        XCTAssertEqual(thread["text"] as? String, "Design review")
+        XCTAssertNil(thread["image"] as? [String: Any])
+    }
 }

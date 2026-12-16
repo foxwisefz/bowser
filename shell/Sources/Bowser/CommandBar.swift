@@ -99,6 +99,10 @@ import BowserSurfaceKit
         state.choose = { [weak self] in self?.choose($0) }
         state.searchHistory = { [weak self] query in self?.searchHistory(query) }
         state.command = { [weak self] text in
+            if text == "recall", let owner = self?.target {
+                (NSApp.delegate as? AppDelegate)?.showRecall(in: owner)
+                return
+            }
             if text == "watch", let owner = self?.target {
                 WatchCenter.shared.show(profile: owner.profile, suggested: owner.activeTab?.currentURLString)
                 return
@@ -135,6 +139,7 @@ import BowserSurfaceKit
         state.commands = { [weak self] in
             guard let owner = self?.target else { return [:] }
             var commands = ChromeSurface.commands(for: owner.profile.id)
+            if SiteAppConfiguration.current == nil { commands["recall"] = "Recall — Find posts you scrolled past" }
             if SiteAppConfiguration.current == nil { commands["watch"] = "Watch — Track a launch, website or X account" }
             if let id = self?.state.active, let tab = owner.tabs.first(where: { $0.webviewId == id }) {
                 if tab.isKept {
@@ -185,6 +190,10 @@ import BowserSurfaceKit
     } else {
       hide()
       guard BrowserWindowController.all.contains(where: { $0 === target }) else { return }
+      if result.history == nil && result.query.lowercased().hasPrefix("recall:") {
+        (NSApp.delegate as? AppDelegate)?.showRecall(in: target, query: String(result.query.dropFirst(7)).trimmingCharacters(in: .whitespaces))
+        return
+      }
       let url = result.history?.url ?? BrowserWindowController.normalize(result.query)
       if let destinationTab, target.tabs.contains(where: { $0 === destinationTab }) {
         if target.activeTab !== destinationTab { target.activate(destinationTab) }
@@ -209,7 +218,7 @@ import BowserSurfaceKit
         let profile = state.profile
         state.historyLoading = true
         historyTask = Task { [weak self] in
-            if scope == .all {
+            if scope == .all && !query.lowercased().hasPrefix("recall:") {
                 let sites = await HistoryController.shared.sites(profile: profile, query: query)
                 guard !Task.isCancelled, self?.historyQuery == key else { return }
                 if !sites.isEmpty {

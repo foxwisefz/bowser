@@ -999,7 +999,7 @@ struct HistoryScreen: View {
     @FocusState private var searching: Bool
     private var gallery: Bool { context.binding("historyGallery", default: true).wrappedValue }
     private var showTopics: Bool { context.binding("historySiteLabels", default: false).wrappedValue }
-    private var filterIdentity: [String] { [model.selectedProfile, String(model.allProfiles), model.query, model.dateFilter, model.siteFilter] }
+    private var filterIdentity: [String] { [model.selectedProfile, String(model.allProfiles), String(model.recalling), String(describing: model.nearby), model.query, model.dateFilter, model.siteFilter] }
     private var filtered: Bool { !model.query.isEmpty || !model.siteFilter.isEmpty || model.dateFilter != "all" }
     private let dates = [("all", "All time"), ("today", "Today"), ("yesterday", "Yesterday"), ("week", "Last 7 days")]
 
@@ -1009,7 +1009,7 @@ struct HistoryScreen: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .center, spacing: 10) {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("History").font(.system(size: compact ? 29 : 34, weight: .bold)).accessibilityAddTraits(.isHeader)
+                        Text(model.recalling ? "Recall" : "History").font(.system(size: compact ? 29 : 34, weight: .bold)).accessibilityAddTraits(.isHeader)
                         statusButton
                     }
                     Spacer(minLength: 4)
@@ -1019,14 +1019,20 @@ struct HistoryScreen: View {
                     }.buttonStyle(.borderless).accessibilityLabel("History settings").help("History settings")
                 }
                 .padding(.bottom, 12)
-                if compact {
+                if let nearby = model.nearby, model.recalling {
+                    HStack {
+                        Label("Within 5 minutes of " + nearby.formatted(), systemImage: "clock")
+                        Spacer()
+                        Button("Back to results") { model.nearby = nil; searching = true }
+                    }.frame(height: 38)
+                } else if compact {
                     searchField
                     filterControls.padding(.top, 9)
                 } else {
                     HStack(spacing: 12) { searchField; filterControls }
                 }
                 Divider().padding(.top, 14).padding(.bottom, 8)
-                if !model.results.isEmpty && previewID.wrappedValue.isEmpty { resultsToolbar }
+                if !model.recalling && !model.results.isEmpty && previewID.wrappedValue.isEmpty { resultsToolbar }
                 if !model.allProfiles, let warning = model.storageWarning {
                     Label(warning, systemImage: "externaldrive.badge.exclamationmark")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
@@ -1038,7 +1044,7 @@ struct HistoryScreen: View {
                         Button("Refresh") { model.search() }
                     }.padding(.vertical, 8)
                 }
-                if model.results.isEmpty { emptyState } else { timeline }
+                if model.results.isEmpty { emptyState } else if model.recalling { recallResults } else { timeline }
             }
             .padding(.horizontal, compact ? 18 : 36).padding(.top, 18)
             .frame(maxWidth: 1080, maxHeight: .infinity, alignment: .topLeading)
@@ -1048,6 +1054,7 @@ struct HistoryScreen: View {
         .onAppear { model.search(); searching = true }
         .onReceive(context.focusSearchRequests) {
             previewID.wrappedValue = ""
+            model.nearby = nil
             searching = true
             let query = model.query
             querySelection = TextSelection(range: query.startIndex..<query.endIndex)
@@ -1114,9 +1121,9 @@ struct HistoryScreen: View {
     private var searchField: some View {
         HStack(spacing: 9) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search titles, sites and page text", text: Binding(get: { model.query }, set: { model.query = $0 }), selection: $querySelection)
+            TextField(model.recalling ? "Describe a post or avatar…" : "Search titles, sites and page text", text: Binding(get: { model.query }, set: { model.query = $0 }), selection: $querySelection)
                 .textFieldStyle(.plain).font(.system(size: 15)).focused($searching)
-                .onSubmit { if let first = model.results.first { inspect(first) } }
+                .onSubmit { if let first = model.results.first { if model.recalling { model.open(first) } else { inspect(first) } } }
                 .accessibilityIdentifier("history-search").help("Search titles, websites and saved page content")
             if !model.query.isEmpty {
                 Button { model.query = ""; searching = true } label: { Image(systemName: "xmark.circle.fill") }
@@ -1131,6 +1138,8 @@ struct HistoryScreen: View {
 
     private var filterControls: some View {
         HStack(spacing: 9) {
+            Toggle("Recall", isOn: Binding(get: { model.recalling }, set: { model.recalling = $0; searching = true }))
+                .toggleStyle(.button).help("Find posts you saw, even if you never opened them")
             Menu {
                 Picker("Date range", selection: Binding(get: { model.dateFilter }, set: { model.dateFilter = $0 })) {
                     ForEach(dates, id: \.0) { id, title in Text(title).tag(id) }
@@ -1201,6 +1210,70 @@ struct HistoryScreen: View {
         }.frame(minHeight: 28)
     }
 
+    private var recallResults: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(model.nearby != nil ? "Seen nearby" : (model.query.isEmpty ? "Recently seen" : "Matching items")).font(.headline)
+                    Spacer()
+                    if model.nearby == nil {
+                        Text("Add an avatar clue with “avatar: red bicycle”").font(.callout).foregroundStyle(.secondary)
+                    }
+                }.padding(.vertical, 6)
+                ForEach(model.results) { item in
+                    HStack(alignment: .top, spacing: 14) {
+                        if let image = HistoryPreviewImages.load(item.image) {
+                            Image(nsImage: image).resizable().scaledToFill()
+                                .frame(width: 48, height: 48).clipShape(Circle())
+                        } else {
+                            HistorySiteMark(site: item.historySite, size: 36).frame(width: 48, height: 48)
+                        }
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack {
+                                Text(item.historyTitle).font(.headline).lineLimit(1)
+                                Spacer()
+                                Text("Seen " + item.seen.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                            Text(item.matchText(model.query)).lineSpacing(3).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                Text(item.historySite).foregroundStyle(.secondary)
+                                if item.encounters.count > 1 {
+                                    Menu("Seen \(item.encounters.count) times") {
+                                        ForEach(item.encounters, id: \.self) { date in
+                                            Button(date.formatted(date: .abbreviated, time: .standard)) { model.nearby = date }
+                                        }
+                                    }.fixedSize().help("Up to 12 recent sightings")
+                                }
+                                if model.allProfiles { Text(item.profile).foregroundStyle(.secondary) }
+                                Spacer()
+                                if model.nearby == nil {
+                                    Button("Seen nearby") { model.nearby = item.seen }.buttonStyle(.link)
+                                        .help("Other items seen within five minutes")
+                                }
+                                Button("Open original ↗") { model.open(item) }.buttonStyle(.link).help(item.url)
+                                Menu {
+                                    Button("Copy link") {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(item.url, forType: .string)
+                                    }
+                                    Button("Delete from History…", role: .destructive) { pendingDeletion = [item] }
+                                } label: { Image(systemName: "ellipsis.circle") }
+                                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                                .accessibilityLabel("Post actions")
+                            }.font(.callout).padding(.top, 2)
+                        }
+                    }.padding(16).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 13))
+                        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Color.primary.opacity(0.10)))
+                }
+                if model.hasMore {
+                    Button("Show more items") { model.loadMore() }.frame(maxWidth: .infinity)
+                }
+            }.padding(.bottom, 20)
+        }.id(filterIdentity)
+    }
+
     private func clearFilters() {
         model.query = ""; model.dateFilter = "all"; model.siteFilter = ""
         searching = true
@@ -1214,6 +1287,10 @@ struct HistoryScreen: View {
             } else if model.isSearching {
                 ProgressView().controlSize(.small)
                 Text("Searching history…").font(.callout).foregroundStyle(.secondary)
+            } else if model.recalling && !filtered {
+                emptyMessage("No items saved yet", icon: "text.bubble",
+                    detail: "Recall saves posts you pause on in supported feeds while history recording is on.")
+                Button("History settings") { model.showSettings() }
             } else if filtered {
                 emptyMessage("No matching history", icon: "magnifyingglass", detail: "Try a different search, website or date range.")
                 Button("Clear filters", action: clearFilters)
@@ -1747,6 +1824,11 @@ private struct HistorySettingsScreen: View {
                     hint("Older items are permanently deleted after \(model.retentionDays) days or when this profile exceeds 128 MB or 10,000 items, whichever comes first.")
                 }.padding(.vertical, 2)
             }
+            Toggle("Recall posts I see in feeds", isOn: Binding(get: { model.recallEnabled }, set: { model.recallEnabled = $0 }))
+            hint("Save visible posts and their permalinks locally in this profile. With pictures enabled, Recall can also save visible avatars. Website exclusions and retention apply.")
+            Toggle("Include Gmail senders and subjects in Recall", isOn: Binding(get: { model.gmailEnabled }, set: { model.gmailEnabled = $0 }))
+                .disabled(!model.recallEnabled)
+            hint("Off by default. Saves visible inbox rows on this Mac. Recall skips message bodies, drafts and inbox screenshots.")
             Toggle("Include page previews and pictures", isOn: Binding(get: { model.includeImages }, set: { model.includeImages = $0 }))
             HStack(spacing: 12) {
                 if model.isDownloading { ProgressView().controlSize(.small) }

@@ -618,7 +618,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         showHistory(in: owner, profile: profile)
     }
 
-    private func showHistory(in owner: BrowserWindowController?, profile: String? = nil) {
+    func showRecall(in owner: BrowserWindowController, query: String = "") {
+        showHistory(in: owner, profile: owner.profile.id, recalling: true, query: query)
+    }
+
+    private func showHistory(in owner: BrowserWindowController?, profile: String? = nil, recalling: Bool = false, query: String = "") {
         let tab: EngineView
         if let owner, let existing = owner.tabs.first(where: { $0.currentURLString == EngineView.historyURL }) {
             if let profile {
@@ -632,6 +636,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             tab.load(urlString: EngineView.historyURL)
         } else {
             tab = openTab(url: EngineView.historyURL, profile: profile)
+        }
+        if let model = tab.historyTab, recalling || model.recalling != recalling {
+            model.nearby = nil
+            model.query = query
+            model.siteFilter = ""
+            model.dateFilter = "all"
+            model.recalling = recalling
         }
         revealTab(tab)
         tab.focusHistorySearch()

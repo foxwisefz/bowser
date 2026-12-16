@@ -503,6 +503,16 @@ struct PaletteRequest {
             results = PaletteSuggestions.actions(query: query, commands: commands, showAll: true)
         }
 
+        if model.scope == .all, !model.opensInCurrentTab, query.lowercased() == "recall",
+           commands["recall"] != nil, !results.contains(where: { $0.tab != nil }) {
+            results.removeAll { $0.query == ":recall" }
+            results.insert(Result(tab: nil, query: ":recall"), at: 0)
+        }
+        if model.scope == .all && query.lowercased().hasPrefix("recall:") {
+            results = model.historyResults.map { Result(history: $0, query: query) }
+            results.append(Result(tab: nil, query: query))
+        }
+
         // Only a fast site completion may replace the implicit search default.
         // Preserve deliberate keyboard/mouse selection as slower results arrive.
         let preferSite = !userSelected && model.scope == .all && !model.siteResults.isEmpty
@@ -634,9 +644,16 @@ struct PaletteRequest {
             title = result.title
             let site = history.localFileLabel ?? URL(string: history.url)?.host ?? Self.displayAddress(history.url)
             detail = [site, history.snippet].filter { !$0.isEmpty }.joined(separator: "  ·  ")
-            badge = "History"
-            symbol = "clock.arrow.circlepath"
+            let recalled = history.key.hasPrefix("post:") || result.query.lowercased().hasPrefix("recall:")
+            badge = recalled ? "Recall" : "History"
+            symbol = recalled ? "text.bubble" : "clock.arrow.circlepath"
             color = .systemOrange
+        } else if result.query.lowercased().hasPrefix("recall:") {
+            title = "Search all recalled posts"
+            detail = String(result.query.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+            symbol = "text.bubble"
+            badge = "Recall"
+            color = .controlAccentColor
         } else if result.query.hasPrefix(":") {
             let command = String(result.query.dropFirst())
             let label = commandLabels[command] ?? command

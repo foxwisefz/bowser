@@ -6,6 +6,10 @@ import BowserSurfaceKit
 @testable import Bowser
 
 @MainActor private final class HistoryFixture: ObservableObject, HistoryPresentation, HistorySettingsPresentation {
+    var gmailEnabled = false
+    var recallEnabled = true
+    var nearby: Date?
+    var recalling = false
     var allProfiles = false
     var dateFilter = "all"
     var hasMore = false
@@ -346,5 +350,37 @@ import BowserSurfaceKit
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(host.bounds.size, NSSize(width: 820, height: 600))
         try await savePreview(window, name: enabled ? "settings-on" : "settings-off")
+    }
+}
+
+extension HistoryPresentationTests {
+    func testRecallOpensPostResults() async throws {
+        _ = NSApplication.shared
+        let model = HistoryFixture()
+        model.recalling = true
+        model.storageWarning = nil
+        model.query = ""
+        if let path = ProcessInfo.processInfo.environment["BOWSER_RECALL_FIXTURE"] {
+            model.selectedProfile = "default"
+            model.profiles = [ProfileDisplay(id: "default", name: "Bowser", draft: .newProfile)]
+            let source = HistoryController(directory: URL(fileURLWithPath: path))
+            model.results = await source.search(profile: "default", query: "recall:")
+            XCTAssertFalse(model.results.isEmpty)
+        }
+        let context = BrowserScreenContext(kind: "history", model: model)
+        let host = NSHostingView(rootView: HistoryScreen(context: context))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 580),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = "Recall"
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(400))
+        try await savePreview(window, name: "Recall")
+        context.focusSearchRequests.send()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(window.firstResponder is NSTextView)
     }
 }
