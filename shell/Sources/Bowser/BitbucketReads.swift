@@ -1,78 +1,77 @@
-import Foundation
+import WebKit
+import BowserSurfaceKit
 
-/// The API account, not the tab title or browser profile name, defines "my".
-struct BitbucketReads: Sendable {
+enum BitbucketReads {
     static let service = SiteService(website: "bitbucket.org", api: "api.bitbucket.org")
-    let repository: String
-    var path: String { "/2.0/repositories/\(repository)/pullrequests" }
-    var web: String { "https://bitbucket.org/\(repository)/pull-requests" }
-
-    init?(_ repository: String) {
-        let parts = repository.components(separatedBy: "/")
-        guard parts.count == 2, parts.allSatisfy({
-            $0.range(of: #"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$"#, options: .regularExpression) != nil
-        }) else { return nil }
-        self.repository = repository
-    }
-
-    init?(grant: SiteGrant) {
-        guard grant.service == Self.service,
-              let route = grant.paths.first(where: { $0.hasSuffix("/pullrequests") }) else { return nil }
-        self.init(route.split(separator: "/").dropFirst(2).dropLast().joined(separator: "/"))
-        guard grant.paths == [path, "/2.0/user"] else { return nil }
-    }
-
-    static func suggestion(_ address: String) -> String? {
-        guard let url = URL(string: address), service.accepts(url, host: service.website) else { return nil }
-        let parts = url.path.split(separator: "/")
-        guard parts.first != "account", parts.first != "dashboard", parts.first != "workspace" else { return nil }
-        return Self(parts.prefix(2).joined(separator: "/"))?.repository
-    }
+    static let dashboard = URL(string: "https://bitbucket.org/dashboard/overview")!
 
     static func matches(_ query: String) -> Bool {
         let text = query.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return text.range(of: #"^:?(?:(?:show|list|find)(?: me)? )?(?:my )?(?:open )?(?:prs|pull requests)$"#, options: .regularExpression) != nil
     }
 
-    func grant(observe: Bool) -> SiteGrant {
-        SiteGrant(service: Self.service, paths: ["/2.0/user", path], observe: observe)
+    struct Pull: Decodable {
+        let repo, id, title: String
     }
 
-    struct User: Decodable, Sendable { let uuid: String }
-    struct Pull: Decodable, Sendable {
-        let id: Int
-        let title: String
-        let author: User?
-        let state: String
-        let draft: Bool?
+    static func dashboardURL(_ address: String) -> URL {
+        guard let url = URL(string: address), service.accepts(url, host: service.website) else { return dashboard }
+        let parts = url.path.split(separator: "/")
+        guard parts.count >= 2, let workspace = parts.first.map(String.init),
+              workspace.range(of: #"^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$"#, options: .regularExpression) != nil,
+              !["account", "dashboard", "workspace", "product", "site"].contains(workspace)
+        else { return dashboard }
+        return URL(string: "https://bitbucket.org/\(workspace)/workspace/overview/") ?? dashboard
     }
-    struct Page: Decodable, Sendable { let values: [Pull]; let next: String? }
 
-    func mine(_ connection: SiteConnection,
-              transport: @Sendable (URLRequest) async throws -> (Data, Int) = SiteConnection.fetch) async throws -> [Pull] {
-        let me = try await connection.read(SiteRead<User>(service: Self.service, path: "/2.0/user",
-            query: [.init(name: "fields", value: "uuid")]), transport: transport)
-        guard !me.uuid.isEmpty else { throw SiteActionError.credentials }
-        var pulls = [Pull]()
-        var seen = Set<Int>()
-        for number in 1...10 {
-            let operation = SiteRead<Page>(service: Self.service, path: path, query: [
-                .init(name: "state", value: "OPEN"), .init(name: "pagelen", value: "50"),
-                .init(name: "page", value: String(number)), .init(name: "sort", value: "-updated_on"),
-                .init(name: "fields", value: "next,values.id,values.title,values.author.uuid,values.state,values.draft")
-            ])
-            let page = try await connection.read(operation, transport: transport)
-            for pr in page.values where pr.id > 0 && pr.state == "OPEN" && pr.draft != true &&
-                pr.author?.uuid == me.uuid && seen.insert(pr.id).inserted {
-                pulls.append(pr)
-            }
-            guard let next = page.next else { return pulls }
-            // Rebuild each request locally. Never send credentials to a response URL.
-            guard let components = URLComponents(string: next), components.path == path,
-                  Self.service.accepts(components.url, host: Self.service.api),
-                  components.queryItems?.contains(URLQueryItem(name: "page", value: String(number + 1))) == true
-            else { throw SiteActionError.incomplete }
+    @MainActor static func results(_ profile: Profile, store: WKWebsiteDataStore, dashboard: URL) async -> [CommandPaletteState.Live] {
+        typealias Live = CommandPaletteState.Live
+        let reader = SiteSessionReader(service: service) { url in
+            url.host == "id.atlassian.com" || url.path.hasPrefix("/account/signin")
         }
-        throw SiteActionError.incomplete
+        do {
+            try await Task.sleep(for: .milliseconds(160))
+            let (page, pulls) = try await reader.read([Pull].self, from: dashboard, store: store, ready: {
+                $0.path == "/dashboard/overview" || $0.path.hasSuffix("/workspace/overview")
+            }, script: script)
+            var rows = pulls.map {
+                Live("#\($0.id)  " + $0.title, $0.repo + "  ·  " + profile.name, "Open",
+                     .open("https://bitbucket.org/\($0.repo)/pull-requests/\($0.id)"))
+            }
+            rows.append(Live(rows.isEmpty ? "No open PRs on your dashboard" : "Your pull requests",
+                             "Bitbucket dashboard  ·  " + profile.name, "Bitbucket", .repository(page.absoluteString)))
+            return rows
+        } catch SiteSessionReader.Failure.signedOut {
+            return [Live("Sign in to Bitbucket", "Continue in " + profile.name, "Bitbucket", .repository(dashboard.absoluteString))]
+        } catch {
+            return [Live("Open Bitbucket dashboard", "Couldn’t verify your PRs in " + profile.name,
+                         "Bitbucket", .repository(dashboard.absoluteString))]
+        }
     }
+
+    // Restrict extraction to Bitbucket’s own authored section, never nearby
+    // review queues or recently closed tables.
+    static let script = #"""
+(() => {
+  const table = [...document.querySelectorAll('table')].find(t =>
+    /^your pull requests(?:\s*\(\d+\))?$/i.test(t.tHead?.rows[0]?.cells[0]?.innerText.trim() || ''))
+  if (!table || table.closest('[aria-busy=true]')) return null
+  const found = new Map()
+  for (const body of table.tBodies) for (const row of body.rows) {
+    if (row.closest('[hidden],[aria-hidden=true]')) continue
+    const labels = row.innerText.split(/[\n\t]/).map(s => s.trim())
+    if (labels.some(t => /^(draft|merged|declined|closed|superseded)$/i.test(t))) continue
+    for (const link of row.querySelectorAll('a[href]')) {
+      const title = link.innerText.trim().replace(/\s+/g,' ').slice(0,240)
+      if (!title || link.origin !== 'https://bitbucket.org' || link.username || link.password) continue
+      const parts = link.pathname.match(/^\/([\w.-]+\/[\w.-]+)\/pull-requests\/([1-9]\d*)\/?$/)
+      if (!parts) continue
+      found.set(link.pathname, {repo: parts[1], id: parts[2], title})
+      break
+    }
+  }
+  if (!found.size && !/no (?:open )?pull requests|you (?:don't|don’t|have no|haven’t)/i.test(table.innerText)) return null
+  return JSON.stringify([...found.values()])
+})()
+"""#
 }

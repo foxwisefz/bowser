@@ -15,7 +15,7 @@ public struct TabCandidate: Equatable {
     public var favicon: String? = nil
   }
 public struct Live: Equatable {
-    public enum Action: Equatable { case open(String), repository(String), manage, waiting }
+    public enum Action: Equatable { case open(String), repository(String), waiting }
     public let title: String
     public let detail: String
     public let badge: String

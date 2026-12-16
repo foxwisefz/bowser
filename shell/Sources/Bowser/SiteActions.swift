@@ -171,3 +171,7 @@ actor SiteVault {
         guard status == errSecSuccess || status == errSecItemNotFound else { throw SiteActionError.keychain }
     }
 }
+
+extension Profile {
+    var siteAccount: String { id + "." + Self.storeUUID(id: id, uuid: uuid).uuidString }
+}

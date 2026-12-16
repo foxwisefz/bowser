@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 import BowserSurfaceKit
 import XCTest
 @testable import Bowser
@@ -11,42 +12,47 @@ import XCTest
         for request in ["PRs waiting for review", "open prs.com", "ask prs", "close my prs"] {
             XCTAssertFalse(BitbucketReads.matches(request))
         }
-        let repo = BitbucketReads("team/build")!
-        XCTAssertEqual(BitbucketReads(grant: repo.grant(observe: true))?.repository, "team/build")
-        XCTAssertEqual(BitbucketReads.suggestion("https://bitbucket.org/team/build/pull-requests/15"), "team/build")
-        XCTAssertNil(BitbucketReads.suggestion("https://bitbucket.org.other.test/a/b"))
-        XCTAssertNil(BitbucketReads("team/.."))
-        XCTAssertNil(BitbucketReads("team/build?override"))
-        var other = Profile.defaultProfile
-        other.uuid = UUID().uuidString
-        XCTAssertNotEqual(other.siteAccount, Profile.defaultProfile.siteAccount)
+        XCTAssertEqual(BitbucketReads.dashboardURL("https://bitbucket.org/team/project/pull-requests/2").absoluteString,
+                       "https://bitbucket.org/team/workspace/overview/")
+        XCTAssertEqual(BitbucketReads.dashboardURL("https://bitbucket.org.other.test/a/b"), BitbucketReads.dashboard)
+        XCTAssertEqual(BitbucketReads.dashboardURL("https://bitbucket.org/dashboard/overview"), BitbucketReads.dashboard)
     }
 
-    func testOnlyOpenAuthoredAcrossPages() async throws {
-        let repo = BitbucketReads("team/build")!
-        let connection = try SiteConnection(grant: repo.grant(observe: true), email: "owner", token: "fixture")
-        let pulls = try await repo.mine(connection) { request in
-            let url = try XCTUnwrap(request.url)
-            if url.path == "/2.0/user" { return (Data(#"{"uuid":"me"}"#.utf8), 200) }
-            XCTAssertEqual(url.path, repo.path)
-            XCTAssertEqual(url.host, "api.bitbucket.org")
-            let params = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-            XCTAssertTrue(params.contains(.init(name: "state", value: "OPEN")))
-            if params.contains(.init(name: "page", value: "2")) {
-                return (Data(#"{"values":[{"id":4,"title":"My PR","state":"OPEN","author":{"uuid":"me"}}]}"#.utf8), 200)
-            }
-            return (Data("""
-            {"next":"https://api.bitbucket.org/2.0/repositories/team/build/pullrequests?page=2","values":[
-              {"id":1,"title":"Other","author":{"uuid":"other"},"state":"OPEN"},
-              {"id":2,"title":"Draft","author":{"uuid":"me"},"state":"OPEN","draft":true},
-              {"id":3,"title":"Done","author":{"uuid":"me"},"state":"MERGED"}]}
-            """.utf8), 200)
+    func testReadsOnlyAuthoredTable() async throws {
+        _ = NSApplication.shared
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1200, height: 900))
+        view.loadHTMLString("""
+            <title>PR fixture</title>
+            <table><thead><tr><th>Reviewing</th></tr></thead>
+            <tbody><tr><td><a href="/team/build/pull-requests/7">Other</a></td></tr></tbody></table>
+            <table><thead><tr><th>Your pull requests</th><th>Created</th></tr></thead>
+            <tbody><tr><td><a href="/team/build/pull-requests/3">First</a>
+            <a href="/team/build/pull-requests/3">Duplicate</a></td></tr>
+            <tr><td><a href="https://other.test/team/build/pull-requests/6">Foreign</a></td></tr>
+            <tr><td>Draft</td><td><a href="/team/build/pull-requests/9">Draft PR</a></td></tr>
+            <tr><td><a href="/team/second/pull-requests/3">Second</a></td></tr></tbody></table>
+            <table><thead><tr><th>Recently closed pull requests</th></tr></thead>
+            <tbody><tr><td><a href="/team/build/pull-requests/4">Merged</a></td></tr></tbody></table>
+            """, baseURL: BitbucketReads.dashboard)
+        for _ in 0..<100 {
+            if view.title == "PR fixture" { break }
+            try await Task.sleep(for: .milliseconds(25))
         }
-        XCTAssertEqual(pulls.map(\.id), [4])
-        do {
-            _ = try await repo.mine(connection) { _ in (Data(), 401) }
-            XCTFail()
-        } catch SiteActionError.credentials {}
+        let raw = try await view.evaluateJavaScript(BitbucketReads.script)
+        let json = try XCTUnwrap(raw as? String)
+        let pulls = try JSONDecoder().decode([BitbucketReads.Pull].self, from: Data(json.utf8))
+        XCTAssertEqual(pulls.map(\.title), ["First", "Second"])
+        _ = try await view.evaluateJavaScript("document.querySelectorAll('table')[1].remove()")
+        let missing = try await view.evaluateJavaScript(BitbucketReads.script)
+        XCTAssertTrue(missing is NSNull)
+    }
+
+    func testSignedOutSessionOpensDashboard() async throws {
+        guard ProcessInfo.processInfo.environment["BOWSER_TEST_BITBUCKET_SIGNOUT"] == "1" else {
+            throw XCTSkip("Optional live Bitbucket redirect check")
+        }
+        let results = await BitbucketReads.results(.defaultProfile, store: .nonPersistent(), dashboard: BitbucketReads.dashboard)
+        XCTAssertEqual(results.first?.title, "Sign in to Bitbucket")
     }
 
     func testLiveRowsReplaceWebAndCommandReturnOpensRepository() async throws {
@@ -70,11 +76,10 @@ import XCTest
         state.liveResults = [
             .init("#379  Pin every Python package", "team/build  ·  Work", "Open", .open("one")),
             .init("#380  Reuse test image dependencies", "team/build  ·  Work", "Open", .open("two")),
-            .init("All repository pull requests", "team/build  ·  Work", "Bitbucket", .repository("repo")),
-            .init("Manage Bitbucket", "Change repository or disconnect", "Work", .manage)]
+            .init("Your pull requests", "Bitbucket dashboard  ·  Work", "Bitbucket", .repository("repo"))]
         state.refresh()
         XCTAssertEqual(state.results.compactMap(\.live), state.liveResults)
-        XCTAssertEqual(state.results.count, 4)
+        XCTAssertEqual(state.results.count, 3)
         XCTAssertEqual(state.results[state.selected].live?.action, .open("one"))
         let direct = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r",
