@@ -27,6 +27,33 @@ import WebKit
         }
     }
 
+    func testIsolatedKeychainRoundTrip() async throws {
+        guard ProcessInfo.processInfo.environment["BOWSER_TEST_SITE_VAULT"] == "1" else {
+            throw XCTSkip("Opt in to temporary Keychain fixture")
+        }
+        let account = "fixture-" + UUID().uuidString
+        let vault = SiteVault.shared
+        let grant = SiteGrant(service: site, paths: ["/items"], observe: false)
+        var fixture = try SiteConnection(grant: grant, email: "test", token: "fixture")
+        try await vault.save(fixture, profile: account)
+        do {
+            let other = try await vault.connection(account + "-other", site)
+            XCTAssertNil(other)
+            let saved = try await vault.connection(account, site)
+            XCTAssertEqual(saved?.grant, grant)
+            fixture.observe(true)
+            try await vault.save(fixture, profile: account)
+            let updated = try await vault.connection(account, site)
+            XCTAssertEqual(updated?.grant.observe, true)
+            try await vault.revoke(account, site)
+            let removed = try await vault.connection(account, site)
+            XCTAssertNil(removed)
+        } catch {
+            try? await vault.revoke(account, site)
+            throw error
+        }
+    }
+
     func testOnlyDeclaredReadsCanSend() async throws {
         let grant = SiteGrant(service: site, paths: ["/items", "/../other"], observe: false)
         let connection = try SiteConnection(grant: grant, email: "test", token: "fixture")

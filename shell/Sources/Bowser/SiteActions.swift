@@ -74,7 +74,12 @@ struct SiteGrant: Codable, Sendable, Equatable {
 }
 
 struct SiteConnection: Sendable {
-    let grant: SiteGrant
+    private(set) var grant: SiteGrant
+
+    mutating func observe(_ enabled: Bool) {
+        grant = SiteGrant(service: grant.service, paths: grant.paths, observe: enabled)
+    }
+
     private let authorization: String
     init(grant: SiteGrant, email: String, token: String) throws {
         guard !email.isEmpty, !email.contains(":"), !token.isEmpty else { throw SiteActionError.credentials }

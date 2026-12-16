@@ -511,7 +511,11 @@ final class BrainBridge {
 
         case "profiles":
             // The brain changed the profile list: refresh ours and the menu.
+            let priorAccounts = Set(Profile.all.map(\.siteAccount))
             Profile.apply(message["profiles"] as? [[String: Any]] ?? [])
+            for removed in priorAccounts.subtracting(Profile.all.map(\.siteAccount)) {
+                Task { try? await SiteVault.shared.revoke(removed, BitbucketReads.service) }
+            }
             ProfileSettingsModel.shared.replaceProfiles(Profile.all)
             (NSApp.delegate as? AppDelegate)?.rebuildProfileMenu()
             for controller in BrowserWindowController.all { controller.profileDidChange() }

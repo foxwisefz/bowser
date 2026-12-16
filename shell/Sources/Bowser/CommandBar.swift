@@ -19,6 +19,7 @@ import BowserSurfaceKit
     private weak var destinationTab: EngineView?
     private var targetURL = ""
     private var historyQuery: String?
+    private var observationTask: Task<Void, Never>?
     private var historyTask: Task<Void, Never>?
     func show(for controller: BrowserWindowController, invocation: Invocation = .commands) {
         guard SiteAppConfiguration.current == nil, let window = controller.window else { return }
@@ -49,6 +50,21 @@ import BowserSurfaceKit
         state.results = []
         state.profile = controller.profile.id; state.active = source?.webviewId
         historyQuery = nil
+        state.liveResults = nil
+        state.suggestedCommand = nil
+        observationTask?.cancel()
+        if !state.opensInCurrentTab, let source, source.usesPersistentDataStore,
+           BitbucketReads.service.accepts(source.webView.url, host: BitbucketReads.service.website) {
+            let key = controller.profile.siteAccount
+            observationTask = Task { [weak self, weak source] in
+                guard let grant = try? await SiteVault.shared.connection(key, BitbucketReads.service)?.grant,
+                      let repo = BitbucketReads(grant: grant), let source, !Task.isCancelled,
+                      await grant.observed(in: source.webView).contains(repo.path),
+                      !Task.isCancelled, let self, self.state.active == source.webviewId else { return }
+                self.state.suggestedCommand = "prs"
+                self.state.refresh()
+            }
+        }
         state.siteResults = []
         state.historyResults = []
         state.historyLoading = false
@@ -81,6 +97,7 @@ import BowserSurfaceKit
     }
 
     func hide() {
+        observationTask?.cancel()
         historyTask?.cancel()
         state.modScope.freeze()
         panel?.orderOut(nil)
@@ -99,6 +116,10 @@ import BowserSurfaceKit
         state.choose = { [weak self] in self?.choose($0) }
         state.searchHistory = { [weak self] query in self?.searchHistory(query) }
         state.command = { [weak self] text in
+            if text == "prs" || text == "bitbucket", let owner = self?.target {
+                if text == "prs" { self?.showPRs(owner) } else { self?.configure(owner) }
+                return
+            }
             if text == "recall", let owner = self?.target {
                 (NSApp.delegate as? AppDelegate)?.showRecall(in: owner)
                 return
@@ -139,6 +160,10 @@ import BowserSurfaceKit
         state.commands = { [weak self] in
             guard let owner = self?.target else { return [:] }
             var commands = ChromeSurface.commands(for: owner.profile.id)
+            if owner.activeTab?.usesPersistentDataStore == true {
+                commands["prs"] = "Show my open PRs — Bitbucket"
+                commands["bitbucket"] = "Bitbucket — Connect or disconnect this profile"
+            }
             if SiteAppConfiguration.current == nil { commands["recall"] = "Recall — Find posts you scrolled past" }
             if SiteAppConfiguration.current == nil { commands["watch"] = "Watch — Track a launch, website or X account" }
             if let id = self?.state.active, let tab = owner.tabs.first(where: { $0.webviewId == id }) {
@@ -148,6 +173,7 @@ import BowserSurfaceKit
                     commands["keep"] = "Keep Tab — Pin this page to prevent navigation and closing"
                 }
             }
+            if self?.state.suggestedCommand == "prs" { commands["prs"] = "Show my open PRs — Recognized on this page" }
             return commands
         }
         state.tabs = { [weak self] in
@@ -177,6 +203,19 @@ import BowserSurfaceKit
     }
   func choose(_ result: Result) {
     guard let target else { return hide() }
+    if let live = result.live {
+      guard state.liveResults?.contains(live) == true, state.profile == target.profile.id else { return }
+      switch live.action {
+      case .waiting: return
+      case .manage: hide(); configure(target)
+      case .open(let url), .repository(let url):
+        hide()
+        if let tab = target.tabs.first(where: { $0.currentURLString == url && !$0.isKept }) {
+            target.activate(tab)
+        } else { target.openTab().load(urlString: url) }
+      }
+      return
+    }
     if let tab = result.tab {
       guard let controller = BrowserWindowController.host(of: tab.id),
         controller.profile.id == target.profile.id
@@ -204,6 +243,31 @@ import BowserSurfaceKit
     }
   }
 
+    private func showPRs(_ owner: BrowserWindowController) {
+        show(for: owner)
+        state.query = "Show my open PRs"
+        state.refresh()
+        state.focus()
+    }
+
+    private func configure(_ owner: BrowserWindowController) {
+        guard owner.activeTab?.usesPersistentDataStore == true else { return }
+        Task { [weak self, weak owner] in
+            guard let owner else { return }
+            if await BitbucketSetup.present(owner) { self?.showPRs(owner) }
+        }
+    }
+
+    private func loadPRs(_ profile: Profile, key: String) {
+        state.liveResults = [.init("Checking open PRs…", "Bitbucket · " + profile.name, "Live", .waiting)]
+        historyTask = Task { [weak self] in
+            let results = await BitbucketSetup.results(profile)
+            guard !Task.isCancelled, let self, self.historyQuery == key else { return }
+            self.state.liveResults = results
+            self.state.refresh()
+        }
+    }
+
     private func searchHistory(_ query: String) {
         let scope = state.scope
         let key = state.profile + "\n" + scope.rawValue + "\n" + query
@@ -214,6 +278,12 @@ import BowserSurfaceKit
         state.historyResults = []
         state.historyMessage = nil
         state.historyLoading = false
+        state.liveResults = nil
+        if scope == .all, !state.opensInCurrentTab, BitbucketReads.matches(query),
+           let owner = target, owner.activeTab?.usesPersistentDataStore == true {
+            loadPRs(owner.profile, key: key)
+            return
+        }
         guard scope == .history || (scope == .all && query.count >= 2 && !query.hasPrefix(":")) else { return }
         let profile = state.profile
         state.historyLoading = true

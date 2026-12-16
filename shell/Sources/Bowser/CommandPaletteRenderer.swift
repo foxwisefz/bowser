@@ -316,6 +316,7 @@ struct PaletteRequest {
     private func hide() { model.dismiss() }
     @objc private func dismissClicked() { hide() }
     private func choose(_ result: Result) {
+        if result.live != nil { model.choose(result); return }
         if result.tab == nil, result.query.hasPrefix(":") {
             hide(); model.command(String(result.query.dropFirst()))
         } else { model.choose(result) }
@@ -389,6 +390,12 @@ struct PaletteRequest {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if modifiers == .command, [36, 76].contains(event.keyCode), model.liveResults != nil {
+            if let repo = results.first(where: { if case .repository = $0.live?.action { return true }; return false }) {
+                model.choose(repo)
+            }
+            return true
+        }
         if modifiers == .command, [36, 76].contains(event.keyCode), showsFilters, model.scope == .all,
            let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText(),
            let direct = results.first(where: { $0.tab == nil && $0.history == nil && !$0.query.hasPrefix(":") }) {
@@ -513,6 +520,13 @@ struct PaletteRequest {
             results.append(Result(tab: nil, query: query))
         }
 
+        if query.isEmpty, model.scope == .all, let name = model.suggestedCommand, commands[name] != nil {
+            results.insert(Result(tab: nil, query: ":" + name), at: min(1, results.count))
+        }
+        if let live = model.liveResults {
+            results = live.map { Result(live: $0, query: query) }
+        }
+
         // Only a fast site completion may replace the implicit search default.
         // Preserve deliberate keyboard/mouse selection as slower results arrive.
         let preferSite = !userSelected && model.scope == .all && !model.siteResults.isEmpty
@@ -547,7 +561,7 @@ struct PaletteRequest {
         }
         scroll.isHidden = results.isEmpty
         scopeCards.isHidden = modPrompt == nil
-        let showDrafts = request == nil && model.scope == .all && !explicitCommand
+        let showDrafts = request == nil && model.scope == .all && !explicitCommand && model.liveResults == nil
         createMod.isHidden = !showDrafts
         runTask.isHidden = !showDrafts
         footerTrailing.isActive = showDrafts
@@ -576,6 +590,14 @@ struct PaletteRequest {
     }
     private func footerText() -> String {
         let selected = results.indices.contains(table.selectedRow) ? results[table.selectedRow] : nil
+        if let live = selected?.live {
+            switch live.action {
+            case .open: return "↑↓  Select     ↩  Open PR     ⌘↩  Repository PRs"
+            case .repository: return "↩  Open repository PRs"
+            case .manage: return "↩  Bitbucket connection"
+            case .waiting: return "Esc  Cancel"
+            }
+        }
         let action: String
         if selected == nil && results.contains(where: { $0.isLockedTab }) { return "↑↓  Select a tab" }
         if selected?.tab != nil { action = "Switch tab" }
@@ -623,7 +645,17 @@ struct PaletteRequest {
         let badge: String
         let symbol: String
         let color: NSColor
-        if let tab = result.tab {
+        if let live = result.live {
+            title = live.title
+            detail = live.detail
+            badge = live.badge
+            switch live.action {
+            case .open: symbol = "arrow.triangle.branch"; color = .systemGreen
+            case .repository: symbol = "folder"; color = .systemBlue
+            case .manage: symbol = "gearshape"; color = .systemBlue
+            case .waiting: symbol = "clock"; color = .secondaryLabelColor
+            }
+        } else if let tab = result.tab {
             title = result.title
             detail = Self.displayAddress(tab.url)
             if result.isLockedTab {
@@ -720,6 +752,7 @@ private extension CommandPaletteState.Result {
     }
 
     var destination: String {
+        if let live { return "live-" + live.title }
         if let tab { return "tab-\(tab.id)" }
         if let history { return "history-\(history.url)" }
         return query
