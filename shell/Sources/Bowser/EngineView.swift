@@ -136,6 +136,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private var urlObservation: NSKeyValueObservation?
     private var appearanceObservation: NSKeyValueObservation?
     private var mediaObservations: [NSKeyValueObservation] = []
+    private var audioObservation: TabAudioObservation?
     private var titleObservation: NSKeyValueObservation?
     private var loadingCover: PageLoadingView?
     private(set) var hasRenderedContent = false
@@ -277,6 +278,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         webviewId = Self.nextId
         Self.nextId += 1
         Self.live[webviewId] = self
+        audioObservation = TabAudioObservation(webView, id: webviewId)
 
         pageRelay.view = self
         registerRelay()
@@ -883,6 +885,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func tearDown(archived: Bool = false) {
+        audioObservation?.invalidate()
+        audioObservation = nil
         navigationDiagnosticWatchdog?.cancel()
         recoveryCandidate = nil
         retryNavigation = nil

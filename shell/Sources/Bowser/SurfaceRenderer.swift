@@ -587,6 +587,9 @@ struct MagnifyStripView: View {
                         let item = entry.value
                         let active = item["active"] as? Bool ?? false
                         let kept = entry.kept
+                        let audible = surfaceId == "edge_dock" && UInt64(entry.id).map(profileServices.audibleTabs.contains) == true
+                        let status = kept ? (active ? "Active, kept tab" : "Kept tab") : (active ? "Active tab" : "")
+                        let title = item["title"] as? String ?? ""
                         // Visual aging (tab rot): dim fades idle icons; glow is
                         // the warm halo of recently-used tabs. Both animate so
                         // decay ticks crossfade instead of snapping.
@@ -622,6 +625,18 @@ struct MagnifyStripView: View {
                                                     .accessibilityHidden(true)
                                             }
                                         }
+                                        .overlay(alignment: .bottomTrailing) {
+                                            if audible {
+                                                Image(systemName: "speaker.wave.2.fill")
+                                                    .font(.system(size: 9, weight: .semibold))
+                                                    .foregroundStyle(.white)
+                                                    .frame(width: 16, height: 16)
+                                                    .background(Color(white: 0.12), in: Circle())
+                                                    .overlay(Circle().strokeBorder(.white.opacity(0.95), lineWidth: 1))
+                                                    .allowsHitTesting(false)
+                                                    .accessibilityHidden(true)
+                                            }
+                                        }
                                         .animation(active ? nil : .easeOut(duration: 1.2), value: dim)
                                         .shadow(color: .black.opacity(0.18), radius: 1, y: 1)
 
@@ -651,8 +666,8 @@ struct MagnifyStripView: View {
                                     SurfaceDragTarget(webviewID: webviewID) { emit(eventId, item["id"]) }.id(webviewID)
                                 }
                             }
-                            .help(item["title"] as? String ?? "")
-                            .accessibilityValue(kept ? (active ? "Active, kept tab" : "Kept tab") : (active ? "Active tab" : ""))
+                            .help(audible ? "Playing audio · " + title : title)
+                            .accessibilityValue([status, audible ? "Playing audio" : ""].filter { !$0.isEmpty }.joined(separator: ", "))
                         }
                         .offset(y: row.offset)
                         .frame(height: baseSize)

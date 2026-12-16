@@ -8,6 +8,7 @@ import SwiftUI
     public var emit: ([String: Any]) -> Void = { _ in }
     public var tabSnapshot: (UInt64) -> SurfaceTabSnapshot? = { _ in nil }
     @Published public var keptTabs = Set<UInt64>()
+    @Published public var audibleTabs = Set<UInt64>()
     public var toggleKeepTab: (UInt64) -> Void = { _ in }
     public var closeTab: (UInt64) -> Bool = { _ in false }
     public var canMoveTab: (UInt64, UInt64) -> Bool = { _, _ in false }
