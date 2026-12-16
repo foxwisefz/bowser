@@ -1,11 +1,52 @@
 import AppKit
 import BowserSurfaceKit
+import Combine
 import CryptoKit
 import WebKit
 
 /// Opt-in per exact host and browser profile. Before verification only the
 /// permission and salted digests of visits/dismissals survive a restart.
-@MainActor final class ListSuggestions {
+@MainActor final class ListSuggestions: ObservableObject {
+    struct Event: Identifiable {
+        enum Stage { case noticed, checking, saved, skipped, retry }
+        let id = UUID()
+        let time = Date()
+        let account: String
+        let host: String
+        let stage: Stage
+        let title: String
+        let detail: String
+        let fingerprint: String?
+    }
+    @Published private var history: [Event] = []
+
+    func events(host: String, account: String) -> [Event] {
+        Array(history.lazy.filter { $0.host == host && $0.account == account }.prefix(16))
+    }
+
+    func saved(host: String, account: String) -> [LearnedList] {
+        library.lists(account).filter { $0.page.host == host }
+    }
+
+    func prompt(host: String, account: String) -> String? {
+        let lists = library.lists(account)
+        for list in lists.reversed() where list.page.host == host && !list.needsReview {
+            if let prompt = ListVariant.prompt(for: list, lists: lists) { return prompt }
+        }
+        return nil
+    }
+
+    private func note(_ stage: Event.Stage, _ title: String, _ detail: String,
+                      host: String, account: String, key: String? = nil) {
+        guard enabled(host, account: account) else { return }
+        if let key, stage == .saved || stage == .retry {
+            history.removeAll { $0.fingerprint == key && $0.account == account && $0.stage == .checking }
+        }
+        history.insert(Event(account: account, host: host, stage: stage, title: title,
+                             detail: detail, fingerprint: key), at: 0)
+        if history.count > 100 { history.removeLast() }
+    }
+
     static let shared = ListSuggestions(library: .shared)
     private let library: ListLibrary
     private let foreground: @MainActor (NSWindow) -> Bool
@@ -79,6 +120,7 @@ import WebKit
         if on == (sites[host] != nil) { return }
         sites[host] = on ? Permission(salt: UUID()) : nil
         try persist(sites, account: account)
+        history = history.filter { $0.account != account || $0.host != host }
         cancelChecks { $0.account == account && $0.recipe.page.host == host }
         observation?.cancel()
     }
@@ -87,6 +129,7 @@ import WebKit
         observation?.cancel()
         cancelChecks { $0.account == account }
         try persist([:], account: account)
+        history.removeAll { $0.account == account }
     }
 
     static func eligible(_ url: URL) -> Bool {
@@ -145,7 +188,11 @@ import WebKit
               var permission = permissions(account)[host] else { return }
         let choices = lists.filter { $0.rows.count >= 2 }
         guard let primary = choices.max(by: { $0.rows.count < $1.rows.count }),
-              choices.filter({ $0.rows.count == primary.rows.count }).count == 1 else { return }
+              choices.filter({ $0.rows.count == primary.rows.count }).count == 1 else {
+            note(.skipped, "Skipped this view", choices.isEmpty ? "Bowser needs at least two linked items." :
+                    "Two lists have the same number of links. Use Learn to choose one.", host: host, account: account)
+            return
+        }
         let route = LearnedList.route(primary.rows)
         let key = Self.digest([permission.salt.uuidString, page.absoluteString, primary.key, route].joined(separator: "\n"))
         guard !permission.ignored.contains(key), !library.lists(account).contains(where: { $0.page == page && $0.kind == primary.kind && $0.heading == primary.heading }) else { return }
@@ -159,7 +206,12 @@ import WebKit
         var sites = permissions(account)
         sites[host] = permission
         try persist(sites, account: account)
-        guard prior != nil else { return }
+        guard prior != nil else {
+            let title = Self.name(primary, page: page).replacingOccurrences(of: #" by (author|assignee)$"#, with: "", options: .regularExpression)
+            note(.noticed, title, "Found \(primary.rows.count) links. A repeat visit within 14 days triggers verification.",
+                 host: host, account: account, key: key)
+            return
+        }
         cancelChecks { $0.account == account && $0.fingerprint == key }
         let id = UUID()
         var recipe = LearnedList(id: id, name: Self.name(primary, page: page), page: page, kind: primary.kind,
@@ -193,13 +245,19 @@ import WebKit
                 }
                 do {
                     try Task.checkCancellation()
+                    self.note(.checking, item.recipe.name, "Comparing links with a fresh copy in this profile.",
+                              host: item.recipe.page.host ?? "", account: item.account, key: item.fingerprint)
                     let region = try await self.read(item.recipe, store)
                     try Task.checkCancellation()
                     self.checks[item.id] = nil
                     _ = try self.accept(item, account: item.account, rows: region.rows,
                                         filters: region.filters, automatic: true)
                 } catch {
-                    // Leave failed checks available for an explicit retry.
+                    guard !Task.isCancelled else { return }
+                    let reason = (error as? ListLibrary.Failure) == .mismatch
+                        ? "The links changed between loads." : "Couldn’t verify a fresh copy."
+                    self.note(.retry, item.recipe.name, reason + " Revisit the list to retry.",
+                              host: item.recipe.page.host ?? "", account: item.account, key: item.fingerprint)
                 }
             }
         }
@@ -227,6 +285,7 @@ import WebKit
         sites[host] = permission
         try persist(sites, account: account)
         cancelChecks { $0.account == account && $0.fingerprint == key }
+        history.removeAll { $0.account == account && $0.fingerprint == key }
     }
 
     func accept(_ item: Suggestion, account: String, rows: [LearnedList.Row], filters: [String: String]? = nil, automatic: Bool = false) throws -> LearnedList {
@@ -240,8 +299,19 @@ import WebKit
         }) else { throw ListLibrary.Failure.mismatch }
         recipe.runs = automatic ? 0 : 1
         recipe.automatic = automatic
+        if automatic, let person = filters?["author"] ?? filters?["user_filter"] ?? filters?["assignee"] {
+            let named = recipe.name.replacingOccurrences(of: #" by (author|assignee)$"#, with: "", options: .regularExpression)
+                + (filters?["assignee"] == nil ? " by " : " assigned to ") + person
+            if named.count <= 50, !library.lists(account).contains(where: { $0.matches(named) }) {
+                recipe.name = named
+            }
+        }
         try library.save(recipe, account: account)
         cancelChecks { $0.id == item.id }
+        let count = filters?.count ?? 0
+        let learned = count == 0 ? "" : (count == 1 ? " Learned one filter." : " Learned \(count) filters.")
+        note(.saved, recipe.name, "\(rows.count) links matched." + learned,
+             host: recipe.page.host ?? "", account: account, key: item.fingerprint)
         return recipe
     }
 
@@ -292,7 +362,8 @@ extension ListSuggestions {
                       let page = tab.webView.url, page.host == start.host, Self.eligible(page),
                       self.enabled(page.host ?? "", account: account) else { return }
                 guard page != start, !tab.webView.isLoading, tab.inspectionUnavailableReason == nil else { continue }
-                guard let snapshot = try? await LearnedList.inspect(tab.webView), !snapshot.lists.isEmpty else { continue }
+                guard let snapshot = try? await LearnedList.inspect(tab.webView) else { continue }
+                if snapshot.lists.isEmpty && delay != 2500 { continue }
                 guard !Task.isCancelled, page == tab.webView.url, owner.activeTab === tab,
                       self.foreground(window) else { return }
                 guard owner.profile.siteAccount == account, owner.activeTab?.profileId == owner.profile.id else { return }
@@ -306,8 +377,9 @@ extension ListSuggestions {
     func toggle(_ owner: BrowserWindowController) {
         let profile = owner.profile
         guard let tab = owner.activeTab, tab.usesPersistentDataStore,
-              let page = tab.webView.url, Self.eligible(page), let host = page.host else { return }
+              let page = tab.webView.url, let host = page.host else { return }
         let on = enabled(host, account: profile.siteAccount)
+        guard on || Self.eligible(page) else { return }
         let alert = NSAlert()
         alert.messageText = on ? "Stop auto-learning on \(host)?" : "Auto-learn commands on \(host)?"
         alert.informativeText = on
@@ -316,7 +388,10 @@ extension ListSuggestions {
         alert.addButton(withTitle: on ? "Stop and forget" : "Allow on this site")
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn {
-            do { try set(!on, host: host, account: profile.siteAccount) }
+            do {
+                try set(!on, host: host, account: profile.siteAccount)
+                if !on && owner.learningHost == nil { owner.toggleLearning() }
+            }
             catch { NSAlert(error: error).runModal() }
         }
     }

@@ -26,6 +26,7 @@ extension BrowserWindowController {
         askHost = nil
         container.askInset = 0
         guard let session = activeTab?.ask, session.visible, let root = window?.contentView else { return }
+        dismissLearning()
         let panel = AskPanel(session: session, dismiss: { [weak self] in self?.dismissAsk() },
                              layout: { [weak self] in self?.layoutAsk() })
         let view = NSHostingView(rootView: panel)

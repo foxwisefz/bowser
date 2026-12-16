@@ -111,6 +111,7 @@ import BowserSurfaceKit
         state.searchHistory = { [weak self] query in self?.searchHistory(query) }
         state.command = { [weak self] text in
             if let owner = self?.target, owner.activeTab?.usesPersistentDataStore == true {
+                if text == "learning" { owner.toggleLearning(); return }
                 if text == "auto-learn" { ListSuggestions.shared.toggle(owner); return }
                 if text == "suggestions" { ListSuggestions.shared.manage(owner.profile); return }
                 if text.hasPrefix("suggest-") {
@@ -182,6 +183,7 @@ import BowserSurfaceKit
                     let enabled = ListSuggestions.shared.enabled(host, account: account)
                     commands["auto-learn"] = (enabled ? "Stop auto-learning" : "Auto-learn") + " — " + host
                 }
+                commands["learning"] = (owner.learningHost == nil ? "Show" : "Hide") + " Learning Activity — Auto-learn side panel"
                 commands["suggestions"] = "Suggestions — Manage automatic list learning"
                 for item in ListSuggestions.shared.suggestions(account) {
                     commands[item.command] = item.recipe.name + " — " + (item.recipe.page.host ?? "") + " · Verify and save"
@@ -295,6 +297,13 @@ import BowserSurfaceKit
             self.state.liveResults = rows
             self.state.refresh()
         }
+    }
+
+    func tryLearningQuery(_ query: String, owner: BrowserWindowController) {
+        show(for: owner)
+        state.query = query
+        state.refresh()
+        state.focus()
     }
 
     private func showPRs(_ owner: BrowserWindowController) {

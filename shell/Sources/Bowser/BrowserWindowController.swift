@@ -19,10 +19,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// Every webview this window owns, in open order — mounted or not.
     private(set) var tabs: [EngineView] = []
     /// The focused tab; other panes may also be mounted. Closing the last tab closes the window.
+    var learningHost: NSHostingView<LearningPanel>?
     var askHost: NSHostingView<AskPanel>?
     private(set) var activeTab: EngineView! {
         didSet {
-            if oldValue !== activeTab { restoreAsk() }
+            if oldValue !== activeTab {
+                restoreAsk()
+                if learningHost != nil { refreshLearning() }
+            }
         }
     }
     private(set) var focusedTabIDs: [UInt64] = []
@@ -803,6 +807,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     func windowDidResize(_ notification: Notification) {
         layoutAsk()
+        layoutLearning()
         if let window {
             profileBadge.isHidden = window.frame.width < 600
             if window.toolbar != nil { browserToolbar?.trackTitlebar(in: window) }
@@ -933,6 +938,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        dismissLearning()
         pendingTabPreviewCapture?.cancel()
         pendingTabPreviewCapture = nil
         headerFit.stop()

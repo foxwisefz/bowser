@@ -1,0 +1,170 @@
+import SwiftUI
+import WebKit
+import Combine
+
+extension BrowserWindowController {
+    func toggleLearning() {
+        if learningHost != nil { dismissLearning(); return }
+        if askHost != nil { dismissAsk() }
+        refreshLearning()
+    }
+
+    func dismissLearning() {
+        guard let host = learningHost else { return }
+        host.removeFromSuperview()
+        learningHost = nil
+        container.learningInset = 0
+    }
+
+    func refreshLearning() {
+        guard let tab = activeTab, tab.usesPersistentDataStore, let root = window?.contentView,
+              tab.profileId == profile.id, askHost == nil else { dismissLearning(); return }
+        let panel = LearningPanel(learner: .shared, profile: profile, web: tab.webView,
+                                  close: { [weak self] in self?.dismissLearning() },
+                                  toggle: { [weak self] in
+            if let self { ListSuggestions.shared.toggle(self) }
+        }, manage: { [weak self] in
+            if let self { ListLearning.shared.command("learned", owner: self) }
+        }, run: { [weak self] query in
+            if let self { CommandBar.shared.tryLearningQuery(query, owner: self) }
+        })
+        learningHost?.removeFromSuperview()
+        let host = NSHostingView(rootView: panel)
+        host.sizingOptions = []
+        learningHost = host
+        root.addSubview(host, positioned: .above, relativeTo: nil)
+        layoutLearning()
+    }
+
+    func layoutLearning() {
+        guard let host = learningHost, let bounds = window?.contentView?.bounds else { return }
+        let width = min(336, max(0, bounds.width * 0.48))
+        container.learningInset = width
+        host.frame = NSRect(x: bounds.maxX - width, y: 0, width: width, height: max(0, bounds.height - 48))
+    }
+}
+
+struct LearningPanel: View {
+    @ObservedObject var learner: ListSuggestions
+    let profile: Profile
+    let web: WKWebView
+    let close: () -> Void
+    let toggle: () -> Void
+    let manage: () -> Void
+    let run: (String) -> Void
+    @State private var page: URL?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Image(systemName: "waveform.path.ecg").foregroundStyle(Color.accentColor)
+                Text("Learning Activity").font(.headline)
+                Spacer()
+                Button(action: close) { Image(systemName: "xmark.circle.fill").font(.title3) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Close learning activity")
+            }.padding(16)
+            Divider()
+            if let page, let host = page.host, page.scheme == "https" {
+                site(host, page: page).id(host)
+            } else {
+                ContentUnavailableView("Open a website", systemImage: "globe",
+                                       description: Text("Auto-learn works on HTTPS pages in a regular tab."))
+            }
+            Divider()
+            HStack {
+                Button("Learned lists…", action: manage).buttonStyle(.link)
+                Spacer()
+                Text(profile.name).foregroundStyle(.secondary).lineLimit(1)
+            }.font(.callout).padding(14)
+        }
+        .background(.regularMaterial)
+        .overlay(alignment: .leading) { Divider() }
+        .onReceive(web.publisher(for: \.url).removeDuplicates()) { page = $0 }
+    }
+
+    private func site(_ host: String, page: URL) -> some View {
+        let account = profile.siteAccount
+        let enabled = learner.enabled(host, account: account)
+        let eligible = ListSuggestions.eligible(page)
+        let events = learner.events(host: host, account: account)
+        let lists = learner.saved(host: host, account: account)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(host).font(.body.weight(.semibold)).lineLimit(2)
+                        Text(enabled ? "Auto-learn on" : "Auto-learn off").font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("Auto-learn", isOn: Binding(get: { enabled }, set: { _ in toggle() }))
+                        .toggleStyle(.switch).labelsHidden().disabled(!eligible && !enabled)
+                }
+                if !eligible {
+                    Text("This address is excluded. Open a list without search terms, pagination or a fragment.")
+                        .foregroundStyle(.secondary)
+                } else if !enabled {
+                    Text("Turn on Auto-learn for this site in \(profile.name) to discover commands as you browse.")
+                        .foregroundStyle(.secondary)
+                }
+                if let query = learner.prompt(host: host, account: account) {
+                    Button { run(query) } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Try in ⌘K", systemImage: "sparkles").font(.callout.weight(.semibold))
+                            HStack {
+                                Text(query).multilineTextAlignment(.leading)
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                            }
+                        }.padding(12).background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+                    }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                }
+                if enabled {
+                    Text("This session").font(.headline)
+                    if events.isEmpty {
+                        Text("Follow a link or change a filter. When you visit the same list twice, Bowser checks a fresh copy before saving it.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(events) { event in LearningEventRow(event: event) }
+                }
+                if !lists.isEmpty {
+                    Divider()
+                    Text("Saved on this site · \(lists.count)").font(.headline)
+                    ForEach(lists.reversed()) { recipe in
+                        Button { run(recipe.name) } label: {
+                            Label(recipe.name, systemImage: recipe.needsReview ? "exclamationmark.circle" : "list.bullet")
+                                .multilineTextAlignment(.leading)
+                        }.buttonStyle(.plain).disabled(recipe.needsReview)
+                    }
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+        }
+    }
+}
+
+private struct LearningEventRow: View {
+    let event: ListSuggestions.Event
+    private var style: (String, String, Color) {
+        switch event.stage {
+        case .noticed: ("First visit", "eye", .secondary)
+        case .checking: ("Checking", "arrow.triangle.2.circlepath", .blue)
+        case .saved: ("Saved", "checkmark.circle.fill", .green)
+        case .skipped: ("Skipped", "minus.circle", .secondary)
+        case .retry: ("Needs another visit", "exclamationmark.circle", .orange)
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: style.1).foregroundStyle(style.2).frame(width: 18)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(style.0).fontWeight(.medium)
+                    Spacer()
+                    Text(event.time, style: .time).monospacedDigit()
+                }.font(.caption).foregroundStyle(.secondary)
+                Text(event.title).fontWeight(.medium).lineLimit(2)
+                Text(event.detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}

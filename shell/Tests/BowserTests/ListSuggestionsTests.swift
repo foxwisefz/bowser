@@ -1,5 +1,6 @@
 import XCTest
 import WebKit
+import SwiftUI
 import BowserSurfaceKit
 @testable import Bowser
 
@@ -161,6 +162,79 @@ import BowserSurfaceKit
         XCTAssertEqual(finished, 2)
         XCTAssertTrue(library.lists("work").isEmpty)
         XCTAssertTrue(store.suggestions("work").isEmpty)
+    }
+
+    func testActivityIsScopedAndExplainsFailure() async throws {
+        let sample = list
+        let store = ListSuggestions(library: temporary(), read: { _, _ in
+            .init(kind: sample.kind, heading: sample.heading, rows: Array(sample.rows.prefix(2)))
+        })
+        try store.set(true, host: "fixture.test", account: "work")
+        try store.record(from: first, page: page, lists: [], account: "work")
+        for offset in [-10.0,-5] {
+            try store.record(from: first, page: page, lists: [sample], account: "work",
+                             store: .default(), now: Date().addingTimeInterval(offset))
+        }
+        for _ in 0..<100 where store.suggestions("work").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let events = store.events(host: "fixture.test", account: "work")
+        XCTAssertEqual(events.map(\.stage), [.retry, .noticed, .skipped])
+        XCTAssertTrue(events.allSatisfy { !$0.detail.contains("Sensitive") && !$0.title.contains("Sensitive") })
+        XCTAssertTrue(store.events(host: "fixture.test", account: "personal").isEmpty)
+        XCTAssertTrue(store.events(host: "other.test", account: "work").isEmpty)
+        try store.set(false, host: "fixture.test", account: "work")
+        XCTAssertTrue(store.events(host: "fixture.test", account: "work").isEmpty)
+    }
+
+    func testPanelReservesSpaceAndCloses() async throws {
+        _ = NSApplication.shared
+        let owner = BrowserWindowController(profile: .defaultProfile)
+        defer { owner.window?.close() }
+        let root = owner.container
+        root.layoutSubtreeIfNeeded()
+        let original = root.pageArea.frame.width
+        owner.toggleLearning()
+        root.layoutSubtreeIfNeeded()
+        let panel = try XCTUnwrap(owner.learningHost)
+        XCTAssertGreaterThan(panel.frame.width, 0)
+        XCTAssertLessThanOrEqual(root.pageArea.frame.maxX, panel.frame.minX)
+        owner.toggleLearning()
+        root.layoutSubtreeIfNeeded()
+        XCTAssertNil(owner.learningHost)
+        XCTAssertEqual(original, root.pageArea.frame.width, accuracy: 1)
+    }
+
+    func testPanelPreview() async throws {
+        guard let path = ProcessInfo.processInfo.environment["BOWSER_ACTIVITY_PREVIEW"] else { throw XCTSkip("Preview") }
+        _ = NSApplication.shared
+        let profile = Profile.defaultProfile
+        let account = profile.siteAccount
+        let learner = ListSuggestions(library: temporary())
+        try learner.set(true, host: "fixture.test", account: account)
+        let web = WKWebView()
+        web.loadHTMLString("<title>Example</title>", baseURL: page)
+        let panel = LearningPanel(learner: learner, profile: profile, web: web, close: {}, toggle: {}, manage: {}, run: { _ in })
+        let host = NSHostingView(rootView: panel)
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 336, height: 720),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        for (name, state) in [("Alex","closed"),("Michael","open")] {
+            let url = URL(string:"https://fixture.test/issues?status=\(state)&author=\(name)")!
+            for offset in [-10.0,-5] {
+                try learner.record(from: first, page: url, lists: [list], account: account, now: Date().addingTimeInterval(offset))
+            }
+            let item = try XCTUnwrap(learner.suggestions(account).first)
+            _ = try learner.accept(item, account: account, rows: list.rows, filters: ["author": name, "status": state], automatic: true)
+        }
+        XCTAssertNotNil(learner.prompt(host: "fixture.test", account: account))
+        try await Task.sleep(for: .milliseconds(350))
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     }
 
     func testForegroundGestures() async throws {

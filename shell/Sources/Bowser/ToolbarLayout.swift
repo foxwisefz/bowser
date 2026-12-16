@@ -62,6 +62,7 @@ struct ToolbarFrames {
 @MainActor
 final class ToolbarContainerView: NSView {
     let pageArea = NSView()
+    var learningInset: CGFloat = 0 { didSet { if oldValue != learningInset { needsLayout = true } } }
     var askInset: CGFloat = 0 { didSet { if oldValue != askInset { needsLayout = true } } }
     var compactTopInset: CGFloat = 0 {
         didSet { if oldValue != compactTopInset { needsLayout = true } }
@@ -116,7 +117,7 @@ final class ToolbarContainerView: NSView {
         super.layout()
         if subviews.last !== outline { addSubview(outline, positioned: .above, relativeTo: nil) }
         var available = bounds
-        available.size.width = max(0, available.width - askInset)
+        available.size.width = max(0, available.width - askInset - learningInset)
         available.size.height = max(0, available.height - compactTopInset)
         let frames = ToolbarFrames.calculate(bounds: available, bars: bars, border: theme.windowBorderWidth,
                                              topInset: EngineView.pageTopInset)
