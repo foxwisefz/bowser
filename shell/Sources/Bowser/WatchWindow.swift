@@ -41,9 +41,10 @@ struct WatchWindow: View {
                     }
                 }
                 .sheet(isPresented: $showingRuns) {
-                    WatchRunsView(project: project) { run in
+                    WatchBriefingsView(library: library, projectID: project.id) { run, event in
                         reset()
                         inspected = run
+                        eventID = event
                         showingRuns = false
                     }
                 }
@@ -104,7 +105,9 @@ struct WatchWindow: View {
                     }
                 }
                 Spacer()
-                Button("Runs") { showingRuns = true }
+                Button { showingRuns = true } label: {
+                    Label("Run briefings", systemImage: "newspaper")
+                }.help("Discoveries, changes and source checks")
             }
             HStack {
                 if let inspected {
@@ -472,50 +475,3 @@ struct WatchWindow: View {
     }
 }
 
-private struct WatchRunsView: View {
-    let project: WatchProject
-    let inspect: (WatchRun) -> Void
-    @Environment(\.dismiss) var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Runs").font(.title2.bold())
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            Text("Each source runs independently. Previously published items predate its last successful check.").foregroundStyle(.secondary)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    if project.runs?.isEmpty != false {
-                        Text("Detailed history starts with the next check.").font(.headline)
-                        ForEach(project.sources) { source in
-                            HStack {
-                                Text(source.label).lineLimit(1)
-                                Spacer()
-                                Text(source.error ?? source.checked?.formatted() ?? "Pending").foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    ForEach((project.runs ?? []).reversed()) { run in
-                        HStack {
-                            Image(systemName: run.error == nil ? "checkmark.circle" : "exclamationmark.triangle")
-                                .foregroundStyle(run.error == nil ? Color.green : .orange)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(WatchSource(url: run.source).label).fontWeight(.medium).lineLimit(1).help(run.source)
-                                Text(run.outcome)
-                                Text("\(run.finished.formatted()) · \(run.manual ? "Manual" : "Automatic") · \(run.sampled) sampled")
-                                    .foregroundStyle(.secondary).font(.caption)
-                            }
-                            Spacer()
-                            if !run.added.isEmpty || !run.updated.isEmpty {
-                                Button("View changes") { inspect(run) }
-                            }
-                        }
-                        Divider()
-                    }
-                }
-            }
-        }.padding(22).frame(width: 570, height: 500)
-    }
-}

@@ -68,6 +68,13 @@ struct WatchEvent: Identifiable, Codable, Equatable {
             }.joined(separator: "\n")
     }
 
+    var comparableText: String {
+        let text = body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard URL(string: url)?.host == "x.com", url.contains("/status/") else { return text }
+        // X inserts spaces around linked handles in some card layouts.
+        return text.replacingOccurrences(of: #"(@\w+) +([.,!?;:])"#, with: "$1$2", options: .regularExpression)
+    }
+
     func matches(_ query: String) -> Bool {
         let text = [title, body, url, kind, note ?? ""].joined(separator: " ")
         return query.split(whereSeparator: \.isWhitespace).allSatisfy { text.localizedCaseInsensitiveContains(String($0)) }
@@ -82,6 +89,7 @@ struct WatchProject: Codable, Identifiable, Equatable {
     var paused = false
     var intervalMinutes = 60
     // Older archives have no run ledger. Leave existing entries as the baseline.
+    var objective: String?
     var runs: [WatchRun]?
     var unreviewed: [UUID]?
     var updates: [UUID]?
@@ -97,8 +105,8 @@ struct WatchProject: Codable, Identifiable, Equatable {
             // A profile preview may be shorter than the canonical post. Never
             // replace a full post with a truncated card or count it as an edit.
             let post = URL(string: event.url)?.host == "x.com" && event.url.contains("/status/")
-            let a = old.body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            let b = event.body.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            let a = old.comparableText
+            let b = event.comparableText
             let aPreview = a.trimmingCharacters(in: CharacterSet(charactersIn: "… "))
             let bPreview = b.trimmingCharacters(in: CharacterSet(charactersIn: "… "))
             if a == b || (post && (a.hasPrefix(bPreview) || b.hasPrefix(aPreview))) {

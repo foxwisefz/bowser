@@ -6,6 +6,8 @@ struct WatchRun: Identifiable, Codable, Equatable {
     var started: Date
     var finished: Date
     var manual: Bool
+    var batch: UUID?
+    var analysis: String?
     var error: String?
     var sampled = 0
     var added = [UUID]()
@@ -55,10 +57,10 @@ extension WatchProject {
     }
 
     mutating func finishCheck(index: Int, started: Date, finished: Date = Date(), manual: Bool,
-                              items: [WatchEvent], error: String? = nil) -> WatchRun {
+                              items: [WatchEvent], error: String? = nil, batch: UUID? = nil) -> WatchRun {
         let source = sources[index]
         var run = WatchRun(source: source.url, started: started, finished: finished, manual: manual,
-                           error: error, sampled: items.count)
+                           batch: batch, error: error, sampled: items.count)
         if let error {
             sources[index].failed(error, at: finished)
         } else {

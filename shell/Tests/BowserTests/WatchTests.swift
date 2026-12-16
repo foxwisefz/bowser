@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 import WebKit
 @testable import Bowser
@@ -66,6 +67,15 @@ import WebKit
         defer { window.close() }
         try await Task.sleep(for: .seconds(1))
         try await writeWindowPreview(window, to: home.appendingPathComponent("watch.png"))
+        let report = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 850, height: 570),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        report.isReleasedWhenClosed = false
+        report.contentView = NSHostingView(rootView: WatchBriefingsView(library: library, projectID: item.id) { _, _ in })
+        report.center()
+        report.makeKeyAndOrderFront(nil)
+        defer { report.close() }
+        try await Task.sleep(for: .seconds(ProcessInfo.processInfo.environment["WATCH_WAIT_FOR_MODEL"] == "1" ? 12 : 1))
+        try await writeWindowPreview(report, to: home.appendingPathComponent("briefing.png"))
     }
 
     func testNews() throws {
@@ -148,5 +158,71 @@ import WebKit
         project.paused = false
         project.sources[0].enabled = false
         XCTAssertNil(project.nextCheck)
+    }
+
+    func testBriefingsGroupChecksAndKeepUnrelatedEvidence() throws {
+        let t = Date(timeIntervalSince1970: 3000)
+        var project = WatchProject(name: "Example", sources: [
+            WatchSource(url: "https://example.org"), WatchSource(url: "https://example.net")])
+        let news = WatchEvent(url: "https://example.org/1", title: "Journal", body: "A sports update", kind: "Headline", captured: t)
+        let post = WatchEvent(url: "https://example.org/2", title: "Team", body: "Example offers paid access", kind: "Post", published: .distantPast, captured: t)
+        _ = project.finishCheck(index: 0, started: t, finished: t, manual: false, items: [news, post])
+        _ = project.finishCheck(index: 1, started: t.addingTimeInterval(420), finished: t.addingTimeInterval(425), manual: false, items: [], error: "Offline")
+        let cycle = try XCTUnwrap(project.cycles.first)
+        let report = WatchBriefing(project: project, cycle: cycle)
+        XCTAssertEqual(cycle.checks.count, 2)
+        XCTAssertEqual(cycle.failures, 1)
+        XCTAssertEqual(report.older, 1)
+        XCTAssertEqual(report.other.map(\.id), [news.id])
+        XCTAssertEqual(report.findings.first?.evidence.first?.id, post.id)
+        let batch = UUID()
+        for index in 0...1 {
+            _ = project.finishCheck(index: index, started: t.addingTimeInterval(480), finished: t.addingTimeInterval(482), manual: true, items: [], batch: batch)
+        }
+        XCTAssertEqual(project.cycles.count, 2)
+        let quiet = WatchBriefing(project: project, cycle: project.cycles[0])
+        XCTAssertTrue(quiet.findings.isEmpty)
+        XCTAssertTrue(quiet.changes.isEmpty)
+        XCTAssertTrue(quiet.observations.isEmpty)
+    }
+
+    func testBriefingMetricsExcludeFutureAndMissingReadings() {
+        let start = Date(timeIntervalSince1970: 500)
+        let end = start.addingTimeInterval(30)
+        let item = WatchEvent(url: "https://example.org", title: "Sample", body: "Test", kind: "Post", captured: .distantPast, metrics: [
+            WatchReading(at: .distantPast, value: "100 views · 1 like"),
+            WatchReading(at: start, value: "125 views · 2 likes"),
+            WatchReading(at: end, value: "2 likes"),
+            WatchReading(at: .distantFuture, value: "800 views")])
+        let delta = item.change(during: start...end)
+        XCTAssertTrue(delta?.contains("+25") == true)
+        XCTAssertTrue(delta?.contains("+1") == true)
+        XCTAssertFalse(delta?.contains("800") == true)
+    }
+
+    func testLegacyRecapAndHandleWhitespace() throws {
+        var project = WatchProject(name: "Example", sources: [])
+        var item = WatchEvent(url: "https://x.com/example/status/123", title: "Team", body: "Meet @example , our partner", kind: "Post", captured: Date())
+        XCTAssertTrue(project.record(item))
+        item.body = "Meet @example, our partner"
+        XCTAssertFalse(project.record(item))
+        let cycle = try XCTUnwrap(project.cycles.first)
+        XCTAssertTrue(cycle.recap)
+        XCTAssertEqual(WatchBriefing(project: project, cycle: cycle).added, 1)
+        XCTAssertNil(project.runs)
+    }
+
+    func testLegacyDuplicatesAndPartialCoverage() throws {
+        let t = Date(timeIntervalSince1970: 1_000_000)
+        let source = WatchSource(url: "https://x.com/example")
+        let earlier = WatchEvent(url: source.url + "/status/1", title: "@example", body: "Meet @guest , a new partner", kind: "Post", captured: t)
+        let later = WatchEvent(url: earlier.url, title: earlier.title, body: "Meet @guest, a new partner", kind: "Post", captured: t.addingTimeInterval(3600))
+        var project = WatchProject(name: "Example", sources: [source], events: [earlier, later])
+        _ = project.finishCheck(index: 0, started: t.addingTimeInterval(7200), manual: true, items: [], error: "No access")
+        XCTAssertEqual(project.cycles.count, 2)
+        let recap = WatchBriefing(project: project, cycle: project.cycles[1])
+        XCTAssertTrue(recap.findings.isEmpty)
+        XCTAssertEqual(recap.other.map(\.id), [later.id])
+        XCTAssertEqual(project.cycles[0].failures, 1)
     }
 }

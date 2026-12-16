@@ -41,6 +41,7 @@ final class WatchLibrary: ObservableObject {
 
     func stop() {
         worker?.cancel()
+        for task in analyses.values { task.cancel() }
         pending.removeAll()
     }
 
@@ -49,6 +50,7 @@ final class WatchLibrary: ObservableObject {
         guard worker == nil, !projects.isEmpty else { return }
         worker = Task {
             defer { checking = nil; worker = nil }
+            let batch = UUID()
             var attempted = Set<UUID>()
             while !Task.isCancelled {
                 var next: WatchSource?
@@ -74,9 +76,9 @@ final class WatchLibrary: ObservableObject {
                 switch result {
                 case .failure(let error):
                     _ = latest.finishCheck(index: i, started: started, manual: manual,
-                                           items: [], error: error.localizedDescription)
+                                           items: [], error: error.localizedDescription, batch: batch)
                 case .success(let (events, image)):
-                    let run = latest.finishCheck(index: i, started: started, manual: manual, items: events)
+                    let run = latest.finishCheck(index: i, started: started, manual: manual, items: events, batch: batch)
                     if let image, let id = run.added.first, let file = archive.snapshot(id.uuidString + ".jpg"),
                        let index = latest.events.firstIndex(where: { $0.id == id }) {
                         do {
@@ -86,7 +88,25 @@ final class WatchLibrary: ObservableObject {
                     }
                 }
                 put(latest)
+                scheduleAnalysis(for: latest)
             }
+        }
+    }
+
+    private var analyses = [UUID: Task<Void, Never>]()
+
+    func scheduleAnalysis(for project: WatchProject) {
+        analyses[project.id]?.cancel()
+        analyses[project.id] = Task { [weak self] in
+            // Let serial checks coalesce before loading the on-device model.
+            try? await Task.sleep(for: .seconds(45))
+            guard !Task.isCancelled, let cycle = project.cycles.first, let last = cycle.checks.last,
+                  let text = await WatchBriefing(project: project, cycle: cycle).interpret(project.objective),
+                  !Task.isCancelled, let self, var current = projects.first(where: { $0.id == project.id }),
+                  current.runs?.last?.id == last.id, current.objective == project.objective,
+                  let i = current.runs?.indices.last else { return }
+            current.runs?[i].analysis = text
+            put(current)
         }
     }
 
