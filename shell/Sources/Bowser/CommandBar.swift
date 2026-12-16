@@ -99,6 +99,10 @@ import BowserSurfaceKit
         state.choose = { [weak self] in self?.choose($0) }
         state.searchHistory = { [weak self] query in self?.searchHistory(query) }
         state.command = { [weak self] text in
+            if text == "watch", let owner = self?.target {
+                WatchCenter.shared.show(profile: owner.profile, suggested: owner.activeTab?.currentURLString)
+                return
+            }
             if ["keep", "unkeep"].contains(text) {
                 guard let id = self?.state.active, let owner = self?.target,
                       let tab = owner.tabs.first(where: { $0.webviewId == id }) else { return }
@@ -131,6 +135,7 @@ import BowserSurfaceKit
         state.commands = { [weak self] in
             guard let owner = self?.target else { return [:] }
             var commands = ChromeSurface.commands(for: owner.profile.id)
+            if SiteAppConfiguration.current == nil { commands["watch"] = "Watch — Track a launch, website or X account" }
             if let id = self?.state.active, let tab = owner.tabs.first(where: { $0.webviewId == id }) {
                 if tab.isKept {
                     commands["unkeep"] = "Unkeep Tab — Allow navigation and closing"

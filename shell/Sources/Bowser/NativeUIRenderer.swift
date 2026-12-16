@@ -132,6 +132,7 @@ import BowserSurfaceKit
             goMenu.addItem(withTitle: "Open Location", action: NSSelectorFromString("openLocationAction:"), keyEquivalent: "l")
             let history = goMenu.addItem(withTitle: "Search History…", action: NSSelectorFromString("openHistory:"), keyEquivalent: "y")
             history.target = context.target
+            goMenu.addItem(withTitle: "Watch…", action: NSSelectorFromString("openWatch:"), keyEquivalent: "").target = context.target
             let archive = goMenu.addItem(withTitle: "Archived Tabs…", action: NSSelectorFromString("openArchivedTabs:"), keyEquivalent: "")
             archive.target = context.target
         }

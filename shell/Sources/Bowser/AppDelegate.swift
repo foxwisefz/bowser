@@ -83,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // Before any webview exists: embedded players need real third-party
         // cookies (bowser-browser-yll).
         EngineView.disableTrackingPrevention()
+        WatchCenter.shared.start()
         BrainBridge.shared.start()
         BackendLifecycle.shared.start()
         if let configuration = SiteAppConfiguration.current {
@@ -441,9 +442,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private var profileMenu: NSMenu?
 
+    @objc func openWatch(_ sender: Any?) {
+        WatchCenter.shared.show(profile: currentController?.profile ?? Profile.main,
+                                suggested: currentController?.activeTab?.currentURLString)
+    }
+
     /// File → New Window In ▸ one item per profile; rebuilt when the brain
     /// pushes a changed list.
     func rebuildProfileMenu() {
+        WatchCenter.shared.start()
         archivedTabsWindow.profilesDidChange()
         guard let profileMenu else { return }
         let entries: [[String: Any]] = Profile.all.map { profile in
