@@ -85,7 +85,7 @@ final class Host {
         stopped = signal.stream; stopContinuation = signal.continuation
         try mkdir(root); chmod(root.path, 0o700)
     }
-    func boot(_ runtime: URL) async throws -> Generation {
+    func boot(_ runtime: URL, restoring: Bool = false) async throws -> Generation {
         let meta = try readJSON(child(runtime, "HANDOFF.json"))
         guard meta["protocol"] as? Int == 1, meta["state_schema"] as? Int == 5 else {
             throw RuntimeFailure("incompatible release; waiting for native restart")
@@ -98,12 +98,19 @@ final class Host {
                 Task { @MainActor in await self.backend(gen, peer) }
             }
             let process = Process()
-            process.executableURL = child(runtime, "brain/bin/bowser_brain")
-            process.arguments = ["eval", "BowserBrain.Handoff.run()"]
+            let launcher = child(runtime, "brain/bin/bowser-host")
+            if exists(launcher) {
+                process.executableURL = URL(fileURLWithPath: "/bin/sh")
+                process.arguments = [launcher.path]
+            } else {
+                process.executableURL = child(runtime, "brain/bin/bowser_brain")
+                process.arguments = ["eval", "BowserBrain.Handoff.run()"]
+            }
             var env = ProcessInfo.processInfo.environment
             env.merge(["BOWSER_HOME": home.path, "BOWSER_ROOT": runtime.path,
                        "BOWSER_RELAY_DIR": directory.path, "BOWSER_RELAY_PID": String(getpid()),
                        "BOWSER_RELAY_LIFETIME": "stdin",
+                       "BOWSER_RELAY_BOOT": restoring ? "restore" : "start",
                        "BOWSER_NO_SPAWN": "1", "RELEASE_DISTRIBUTION": "none", "RELEASE_TMP": child(directory, "tmp").path]) { _, new in new }
             process.environment = env
             let logPath = child(home, "brain.log")
@@ -270,7 +277,7 @@ final class Host {
         }
         if runtime == old.runtime { return ["ok": true, "already_active": true] }
         _ = try await old.call("preflight")
-        let candidate = try await boot(runtime)
+        let candidate = try await boot(runtime, restoring: true)
         if quitting || Task.isCancelled { await candidate.stop(); children.removeAll { $0 === candidate }; throw CancellationError() }
         let started = ProcessInfo.processInfo.systemUptime
         paused = true; journalError = nil

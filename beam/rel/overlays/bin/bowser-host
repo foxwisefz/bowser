@@ -1,0 +1,26 @@
+#!/bin/sh
+# The host always invokes the same non-distributed eval. Use shell builtins
+# instead of spawning the Mix, Elixir and erl wrapper chains on every boot.
+set -e
+ROOTDIR=${0%/bin/bowser-host}
+fallback() { exec "$ROOTDIR/bin/bowser_brain" eval 'BowserBrain.Handoff.run()'; }
+
+# Mix writes both files without a trailing newline.
+read -r erts vsn < "$ROOTDIR/releases/start_erl.data" || test -n "$vsn" || fallback
+rel="$ROOTDIR/releases/$vsn"
+BINDIR="$ROOTDIR/erts-$erts/bin"
+test -x "$BINDIR/erlexec" || fallback
+test -z "$ELIXIR_ERL_OPTIONS" || fallback
+{
+  read -r encoding
+  read -r runtime_config
+} < "$rel/sys.config" || fallback
+test "$runtime_config" = '%% RUNTIME_CONFIG=false' || fallback
+if [ -z "$RELEASE_COOKIE" ]; then
+  read -r RELEASE_COOKIE < "$ROOTDIR/releases/COOKIE" || test -n "$RELEASE_COOKIE" || fallback
+fi
+export ROOTDIR BINDIR EMU=beam PROGNAME=erl RELEASE_COOKIE
+export RELEASE_ROOT="$ROOTDIR" RELEASE_NAME=bowser_brain RELEASE_VSN="$vsn" RELEASE_COMMAND=eval
+exec "$BINDIR/erlexec" -noshell -s elixir start_cli -setcookie "$RELEASE_COOKIE" \
+  -config "$rel/sys" -boot "$rel/start_clean" -boot_var RELEASE_LIB "$ROOTDIR/lib" \
+  -args_file "$rel/vm.args" -extra --eval 'BowserBrain.Handoff.run()' --

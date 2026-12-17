@@ -96,6 +96,9 @@ class ReleaseTests(unittest.IsolatedAsyncioTestCase):
           def handle_event(_, state), do: state
         end
         ''')
+        if self._testMethodName == 'test_start_compiles_mod_once_before_live_restore':
+            with (self.home / 'mods/Counter.ex').open('a') as source:
+                source.write('File.write!(Path.join(BowserBrain.Paths.home(), "compiles"), "compiled\\n", [:append])\n')
         self.native_writer = None
         self.hold_rpc_replies = False
         self.commands = []
@@ -237,6 +240,16 @@ class ReleaseTests(unittest.IsolatedAsyncioTestCase):
         target = self.home / 'releases' / name
         shutil.copytree(self.runtime, target)
         return target
+
+    async def test_start_compiles_mod_once_before_live_restore(self):
+        compiles = self.home / 'compiles'
+        self.assertEqual(compiles.read_text().splitlines(), ['compiled'])
+        self.event(); await self.count(1)
+        result = await self.control('update', runtime=str(self.candidate()))
+        self.assertTrue(result.get('ok'), result)
+        self.event(); await self.count(2)
+        self.assertEqual(compiles.read_text().splitlines(), ['compiled', 'compiled'])
+        self.assertEqual((self.home / 'init-count').read_text().splitlines(), ['init'])
 
     async def test_native_verification_replies_survive_relay_id_translation(self):
         for tool, args in [('native_screenshot', {}), ('native_click', {'x': 12, 'y': 20}),

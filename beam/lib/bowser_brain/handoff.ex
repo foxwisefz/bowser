@@ -37,12 +37,15 @@ defmodule BowserBrain.Handoff do
     for key <- [:connect_bridge, :spawn_engine, :load_user_mods, :watch_lib, :watch_sites],
       do: Application.put_env(:bowser_brain, key, false)
     {:ok, _} = Application.ensure_all_started(:bowser_brain)
-    # Core views may not render during candidate startup. Load the release's
-    # modules now so their literal atoms exist before safe checkpoint decoding.
-    for module <- Application.spec(:bowser_brain, :modules), do: Code.ensure_loaded!(module)
     Code.put_compiler_option(:ignore_module_conflict, true)
-    for path <- Path.wildcard(Path.join(Paths.home(), "mods/*.ex")),
-        do: Code.compile_file(path)
+    # Only restore candidates need checkpoint atoms and mod code before the
+    # old generation freezes. Older hosts don't specify a role, so keep their
+    # eager preparation. On start and recovery Loader compiles in its peer.
+    unless System.get_env("BOWSER_RELAY_BOOT") == "start" do
+      for module <- Application.spec(:bowser_brain, :modules), do: Code.ensure_loaded!(module)
+      for path <- Path.wildcard(Path.join(Paths.home(), "mods/*.ex")),
+          do: Code.compile_file(path)
+    end
     path = Path.join(dir, "control.sock")
     File.rm(path)
     {:ok, listener} = :gen_tcp.listen(0, [:binary, packet: 4, active: false,
