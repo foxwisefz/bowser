@@ -31,6 +31,8 @@ extension BrowserWindowController {
             if let self { CommandBar.shared.runWorkflow(id, owner: self) }
         }, runList: { [weak self] list in
             if let self { CommandBar.shared.runList(list, owner: self) }
+        }, runBriefing: { [weak self] sources in
+            if let self { CommandBar.shared.runBriefing(sources, owner: self) }
         }, windowID: resourceID)
         learningHost?.removeFromSuperview()
         let host = NSHostingView(rootView: panel)
@@ -58,6 +60,7 @@ struct LearningPanel: View {
     let run: (String) -> Void
     var runWorkflow: (String) -> Void = { _ in }
     var runList: (LearnedList) -> Void = { _ in }
+    var runBriefing: ([ListBriefing.Source]) -> Void = { _ in }
     var windowID: String = ""
     @State private var page: URL?
     @State private var workflowError = false
@@ -100,11 +103,60 @@ struct LearningPanel: View {
         .onReceive(web.publisher(for: \.url).removeDuplicates()) { page = $0 }
     }
 
+    private func briefing(_ sources: [ListBriefing.Source], account: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Briefing", systemImage: "newspaper").font(.headline)
+                Spacer()
+                Button("Catch me up") { runBriefing(sources) }
+                    .buttonStyle(.borderedProminent).controlSize(.small)
+            }
+            ForEach(sources) { source in
+                Divider()
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: source.attention > 0 ? "exclamationmark.circle.fill" :
+                          (source.changed ? "circle.fill" : "circle"))
+                        .foregroundStyle(source.attention > 0 ? Color.orange :
+                            (source.changed ? Color.accentColor : Color.secondary))
+                        .font(.caption).frame(width: 12, height: 16)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(source.list.name).fontWeight(.medium)
+                        if let date = source.date {
+                            if source.attention > 0 {
+                                Text(source.attention == 1 ? "1 needs attention" : "\(source.attention) need attention").foregroundStyle(.orange)
+                            }
+                            Text(source.summary ?? "First check saved").font(.callout)
+                            HStack(spacing: 4) {
+                                Text(source.list.page.host ?? "").lineLimit(1)
+                                Text("·")
+                                Text(date.formatted(.relative(presentation: .numeric)))
+                            }.font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("No checks yet · " + (source.list.page.host ?? ""))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Menu {
+                        Button("Check this list") { runList(source.list) }
+                        Button("Hide from briefing and predictions for 14 days") {
+                            do { try learner.mute(source.list, account: account) }
+                            catch { workflowError = true }
+                        }
+                    } label: { Image(systemName: "ellipsis") }
+                    .menuStyle(.borderlessButton).fixedSize().accessibilityLabel(source.list.name + " options")
+                }
+            }
+        }.padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+    }
+
     private func site(_ host: String, page: URL) -> some View {
         let account = profile.siteAccount
         let enabled = learner.enabled(host, account: account)
         let eligible = ListSuggestions.eligible(page)
         let workflows = learner.routines(account)
+        let next = learner.prediction(account, host: host, window: windowID)
+        let sources = learner.briefing(account, host: host, predicted: next?.list.id)
         let events = learner.events(host: host, account: account)
         let lists = learner.saved(host: host, account: account)
         return ScrollView {
@@ -125,7 +177,14 @@ struct LearningPanel: View {
                     Text("Turn on Auto-learn for this site in \(profile.name) to discover commands as you browse.")
                         .foregroundStyle(.secondary)
                 }
-                if let next = learner.prediction(account, host: host, window: windowID) {
+                if !sources.isEmpty {
+                    briefing(sources, account: account)
+                } else if enabled {
+                    Label("Your briefing", systemImage: "newspaper").font(.headline)
+                    Text("Open a list and choose Learn in ⌘K, or revisit it for Auto-learn. Verified lists appear here unless hidden or awaiting review.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if let next {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Label("Up next", systemImage: "sparkles").font(.headline)

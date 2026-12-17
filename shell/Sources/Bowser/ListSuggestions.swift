@@ -66,6 +66,22 @@ import WebKit
                                 after: workflows.lastStep(account, window: window), flows: routines(account))
     }
 
+    func briefing(_ account: String, host: String?, predicted: UUID?) -> [ListBriefing.Source] {
+        let lists = library.lists(account).filter {
+            enabled($0.page.host ?? "", account: account) && LearnedList.permitted($0.page, from: $0.page)
+        }
+        guard !lists.isEmpty else { return [] }
+        return insights.briefing(lists, account: account, predicted: predicted, host: host)
+    }
+
+    func canBrief(_ sources: [ListBriefing.Source], account: String) -> Bool {
+        let lists = library.lists(account)
+        return !sources.isEmpty && sources.allSatisfy { source in
+            lists.contains(source.list) && eligible(source.list, account: account) &&
+                insights.current(source, account: account)
+        }
+    }
+
     func mute(_ list: LearnedList, account: String) throws {
         guard eligible(list, account: account) else { return }
         try insights.mute(list.id, account: account)

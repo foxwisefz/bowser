@@ -72,9 +72,17 @@ struct PaletteRequest {
         results.append(contentsOf: manual)
         return results
     }
+    static func isBriefing(_ query: String) -> Bool {
+        ["briefing", "my briefing", "morning briefing", "catch me up", "what needs my attention",
+         "what changed", "what changed since my last check"].contains(
+            query.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)))
+    }
     static func results(query: String, tabs: [TabCandidate], profile: String, active: UInt64?, commands: [String: String]) -> [Result] {
         let navigation = suggestions(query: query, tabs: tabs, profile: profile, active: active)
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isBriefing(text), commands["briefing"] != nil {
+            return [Result(tab: nil, query: ":briefing")] + navigation
+        }
         if ["workflow", "workflows"].contains(text.lowercased()) {
             let flows = commands.keys.filter { $0.hasPrefix("workflow-") }.sorted {
                 (commands[$0] ?? "") < (commands[$1] ?? "")
@@ -689,6 +697,8 @@ struct PaletteRequest {
             switch live.action {
             case .item:
                 switch live.badge {
+                case "Failed", "Blocked": symbol = "exclamationmark.circle.fill"; color = .systemRed
+                case "Review": symbol = "person.crop.circle.badge.clock"; color = .systemOrange
                 case "New": symbol = "plus.circle.fill"; color = .systemBlue
                 case "Changed": symbol = "arrow.triangle.2.circlepath"; color = .systemOrange
                 case "Resolved": symbol = "checkmark.circle.fill"; color = .systemGreen
@@ -740,9 +750,10 @@ struct PaletteRequest {
             title = parts[0].isEmpty ? command : parts[0]
             detail = parts.dropFirst().joined(separator: " — ")
             if predictionCommand(result) != nil { badge = "Up next" }
+            else if command == "briefing" { badge = "Briefing" }
             else if command.hasPrefix("workflow-") { badge = "Workflow" }
             else { badge = command.hasPrefix("suggest-") ? "Suggested" : (command.hasPrefix("list-") ? "Learned" : result.query) }
-            symbol = ["settings": "gearshape", "profiles": "person.2", "profile": "person.crop.circle",
+            symbol = ["briefing": "newspaper", "settings": "gearshape", "profiles": "person.2", "profile": "person.crop.circle",
                       "ask": "bubble.left", "do": "sparkles", "do+": "sparkles",
                       "keep": "pin", "unkeep": "pin.slash",
                       "mods": "puzzlepiece.extension", "panels": "sidebar.right"][command] ?? (command.hasPrefix("suggest-") || predictionCommand(result) != nil ? "sparkles" : "command")

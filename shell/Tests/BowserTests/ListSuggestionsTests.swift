@@ -230,6 +230,12 @@ import BowserSurfaceKit
             _ = try learner.accept(item, account: account, rows: list.rows, filters: ["author": name, "status": state], automatic: true)
         }
         XCTAssertNotNil(learner.prompt(host: "fixture.test", account: account))
+        for recipe in learner.saved(host: "fixture.test", account: account) {
+            let before = learner.compare(Array(list.rows.prefix(2)), list: recipe, account: account, started: Date().addingTimeInterval(-3600))
+            learner.remember(before, list: recipe, account: account, host: nil, train: false)
+            let latest = learner.compare(list.rows, list: recipe, account: account, started: Date().addingTimeInterval(-120))
+            learner.remember(latest, list: recipe, account: account, host: nil, train: false)
+        }
         let windowID = UUID().uuidString
         for _ in 0..<3 {
             for recipe in learner.saved(host: "fixture.test", account: account) {
@@ -341,6 +347,13 @@ import BowserSurfaceKit
         XCTAssertGreaterThan(results.count, 2)
         XCTAssertEqual(ListLibrary(root: library.root).lists(profile.siteAccount).first?.runs, 1)
         XCTAssertTrue(store.suggestions(profile.siteAccount).isEmpty)
+
+        let sources = store.briefing(profile.siteAccount, host: host, predicted: nil)
+        let report = await ListBriefing.run(sources, account: profile.siteAccount, learner: store,
+            authorized: { store.canBrief(sources, account: profile.siteAccount) },
+            progress: { _, _ in }, read: { try await ListBriefing.read($0, profile: profile) })
+        XCTAssertEqual(report?.checks.count, 1)
+        XCTAssertEqual(report?.summaries.first?.action, .source(destination.absoluteString))
 
         // Exercise the same live page through the hands-free path.
         let automatic = temporary()

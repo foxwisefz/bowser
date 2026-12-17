@@ -43,6 +43,10 @@ import Foundation
     fileprivate struct Snapshot: Codable {
         let date: Date
         let items: [String: String]
+        // Derived counts only. Optional fields keep older baselines readable.
+        var summary: String?
+        var attention: Int?
+        var changed: Bool?
     }
     private struct Visit: Codable {
         let date: Date
@@ -107,13 +111,15 @@ import Foundation
                 else { changed += 1; badges[url] = "Changed" }
             } else { added += 1; badges[url] = "New" }
         }
-        let summary = previous.map { old in
-            let gone = old.items.keys.filter { items[$0] == nil }.count
+        let gone = previous?.items.keys.filter { items[$0] == nil }.count ?? 0
+        let summary = previous.map { _ in
             let parts = [(added,"new"), (changed,"changed"), (resolved,"resolved"), (gone,"left this view")]
                 .compactMap { count, label in count > 0 ? "\(count) \(label)" : nil }
             return parts.isEmpty ? "No changes since last check" : parts.joined(separator: " · ")
         }
-        return Check(account: account, generation: generations[account, default: 0], id: list.id, snapshot: Snapshot(date: now, items: items),
+        return Check(account: account, generation: generations[account, default: 0], id: list.id, snapshot: Snapshot(date: now, items: items,
+                     summary: summary, attention: rows.filter { ListBriefing.attention($0) != nil }.count,
+                     changed: !badges.isEmpty || gone > 0),
                      badges: badges, summary: summary)
     }
 
@@ -171,6 +177,44 @@ import Foundation
             if score > (best?.0 ?? 0) { best = (score, Prediction(list: list, reason: reason)) }
         }
         return best?.1
+    }
+
+    func current(_ source: ListBriefing.Source, account: String) -> Bool {
+        let entry = entries(account)[source.id]
+        return source.generation == generations[account, default: 0] && entry?.latest?.date == source.date &&
+            (entry?.mutedUntil ?? .distantPast) <= Date()
+    }
+
+    func briefing(_ lists: [LearnedList], account: String, predicted: UUID?, host: String?,
+                  now: Date = Date()) -> [ListBriefing.Source] {
+        let records = entries(account)
+        var ranked = [(Int, ListBriefing.Source)]()
+        for list in lists where !list.needsReview {
+            let entry = records[list.id] ?? Entry()
+            guard (entry.mutedUntil ?? .distantPast) <= now else { continue }
+            let last = entry.latest
+            let visits = entry.visits.filter { (0...fortnight).contains(now.timeIntervalSince($0.date)) }
+            let source = ListBriefing.Source(generation: generations[account, default: 0], list: list, date: last?.date, summary: last?.summary,
+                                            attention: last?.attention ?? 0, changed: last?.changed ?? false)
+            var score = visits.count
+            if list.id == predicted { score += 100 }
+            if host != nil && host == list.page.host { score += 10 }
+            if last != nil { score += 5 }
+            if let date = last?.date, now.timeIntervalSince(date) < 86400 {
+                if source.attention > 0 { score += 35 }
+                if source.changed { score += 15 }
+            }
+            ranked.append((score, source))
+        }
+        ranked.sort { $0.0 == $1.0 ? $0.1.list.verified > $1.1.list.verified : $0.0 > $1.0 }
+        // Give other sites a chance before filling the remaining slots.
+        var hosts = Set<String>()
+        var unique = [ListBriefing.Source](), rest = [ListBriefing.Source]()
+        for (_, source) in ranked {
+            if hosts.insert(source.list.page.host ?? "").inserted { unique.append(source) }
+            else { rest.append(source) }
+        }
+        return Array((unique + rest).prefix(4))
     }
 
     func mute(_ id: UUID, account: String, now: Date = Date()) throws {

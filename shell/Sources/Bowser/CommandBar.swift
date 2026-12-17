@@ -19,6 +19,7 @@ import BowserSurfaceKit
     private weak var destinationTab: EngineView?
     private var targetURL = ""
     private var previewedList: (recipe: LearnedList, check: ListInsights.Check?, host: String?)?
+    private var briefingSources = [ListBriefing.Source]()
     private var prediction: ListInsights.Prediction?
     private var intentLists = [LearnedList]()
     private var offered: (account: String, query: String, first: String)?
@@ -38,6 +39,7 @@ import BowserSurfaceKit
         guard SiteAppConfiguration.current == nil, let window = controller.window else { return }
         previewedList = nil
         prediction = nil
+        briefingSources = []
         target = controller
         let panel = ensurePanel()
         panel.browserOwner = controller
@@ -77,6 +79,9 @@ import BowserSurfaceKit
             if let item = local ?? suggestions.first { state.suggestedCommand = item.command }
             prediction = ListSuggestions.shared.prediction(controller.profile.siteAccount,
                 host: source?.webView.url?.host, window: controller.resourceID)
+            briefingSources = ListSuggestions.shared.briefing(controller.profile.siteAccount,
+                host: source?.webView.url?.host, predicted: prediction?.list.id)
+            if briefingSources.count > 1, state.suggestedCommand == nil { state.suggestedCommand = "briefing" }
             if let prediction { state.suggestedCommand = prediction.command }
         }
         if !state.opensInCurrentTab, ListLearning.shared.teaching(source) { state.suggestedCommand = "learn" }
@@ -138,6 +143,14 @@ import BowserSurfaceKit
             if text == "passwords", let owner = self?.target { BrowserSignIn.show(owner); return }
             if text == "print", let owner = self?.target { owner.activeTab?.printPage(); return }
             if let owner = self?.target, owner.activeTab?.usesPersistentDataStore == true {
+                if text == "briefing", let self, self.state.profile == owner.profile.id {
+                    if self.briefingSources.isEmpty {
+                        if owner.learningHost == nil { owner.toggleLearning() }
+                    } else {
+                        self.runBriefing(self.briefingSources, owner: owner)
+                    }
+                    return
+                }
                 if let recipe = ListLibrary.shared.lists(owner.profile.siteAccount).first(where: { "watch-list-" + $0.id.uuidString == text }) {
                     WatchCenter.shared.watchList(recipe, profile: owner.profile)
                     return
@@ -146,6 +159,7 @@ import BowserSurfaceKit
                    self.state.profile == owner.profile.id, self.state.suggestedCommand == prediction.command {
                     do {
                         try ListSuggestions.shared.mute(prediction.list, account: owner.profile.siteAccount)
+                        self.briefingSources.removeAll { $0.id == prediction.list.id }
                         self.prediction = nil
                         self.state.suggestedCommand = nil
                         self.state.refresh()
@@ -230,6 +244,11 @@ import BowserSurfaceKit
                 commands["learning"] = (owner.learningHost == nil ? "Show" : "Hide") + " Learning Activity — Auto-learn side panel"
                 commands["suggestions"] = "Suggestions — Manage automatic list learning"
                 if self?.state.opensInCurrentTab == false {
+                    if let sources = self?.briefingSources, !sources.isEmpty {
+                        commands["briefing"] = ListBriefing.label(sources)
+                    } else if let query = self?.state.query, PaletteSuggestions.isBriefing(query) {
+                        commands["briefing"] = "Set up a briefing — Open Learning Activity to enable Auto-learn on a list"
+                    }
                     for flow in ListSuggestions.shared.routines(account) {
                         commands[flow.id] = flow.title + " — Workflow · " + flow.sources
                     }
@@ -476,6 +495,46 @@ import BowserSurfaceKit
         state.focus()
     }
 
+    func runBriefing(_ sources: [ListBriefing.Source], owner: BrowserWindowController) {
+        let profile = owner.profile
+        let account = profile.siteAccount
+        let learner = ListSuggestions.shared
+        guard let tab = owner.activeTab, tab.profileId == profile.id, tab.usesPersistentDataStore else { return }
+        guard learner.canBrief(sources, account: account) else {
+            if owner.learningHost == nil { owner.toggleLearning() }
+            return
+        }
+        let store = tab.webView.configuration.websiteDataStore
+        guard store.isPersistent, store.identifier == profile.dataStore.identifier else { return }
+        show(for: owner)
+        state.query = "Catch me up"
+        let key = profile.id + "\n" + state.scope.rawValue + "\n" + state.query
+        historyQuery = key
+        state.liveResults = [.init("Preparing briefing…", profile.name, "Briefing", .waiting)]
+        state.refresh()
+        state.focus()
+        historyTask = Task { [weak self] in
+            guard let self else { return }
+            let report = await ListBriefing.run(sources, account: account, learner: learner, authorized: {
+                self.historyQuery == key && self.target === owner && owner.profile.siteAccount == account &&
+                    owner.activeTab === tab && tab.usesPersistentDataStore &&
+                    tab.webView.configuration.websiteDataStore === store && learner.canBrief(sources, account: account)
+            }, progress: { number, list in
+                self.state.liveResults = [.init("Checking " + list.name + "…", list.page.host ?? "",
+                                                "\(number) of \(sources.count)", .waiting)]
+                self.state.refresh()
+            }, read: { try await ListBriefing.read($0, profile: profile) })
+            guard !Task.isCancelled, self.historyQuery == key else { return }
+            guard let report else { self.hide(); return }
+            for (list, check) in report.checks {
+                learner.remember(check, list: list, account: account, host: nil, train: false)
+            }
+            learner.objectWillChange.send()
+            self.state.liveResults = report.results
+            self.state.refresh()
+        }
+    }
+
     func runWorkflow(_ id: String, owner: BrowserWindowController) {
         let profile = owner.profile
         let account = profile.siteAccount
@@ -595,6 +654,8 @@ import BowserSurfaceKit
         state.historyMessage = nil
         state.historyLoading = false
         state.liveResults = nil
+        if scope == .all, !state.opensInCurrentTab, target?.activeTab?.usesPersistentDataStore == true,
+           PaletteSuggestions.isBriefing(query) { return }
         if scope == .all, !state.opensInCurrentTab, let owner = target, owner.activeTab?.usesPersistentDataStore == true,
            let changes = WatchCenter.shared.recentChanges(query, profile: owner.profile) {
             state.liveResults = changes
