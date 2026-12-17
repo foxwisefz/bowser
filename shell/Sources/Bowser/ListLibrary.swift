@@ -77,7 +77,8 @@ import WebKit
         return result
     }
 
-    func results(_ recipe: LearnedList, profile: Profile, store: WKWebsiteDataStore) async -> [CommandPaletteState.Live] {
+    func results(_ recipe: LearnedList, profile: Profile, store: WKWebsiteDataStore,
+                 verified: (([LearnedList.Row]) -> Void)? = nil) async -> [CommandPaletteState.Live] {
         let account = profile.siteAccount
         guard store.isPersistent, store.identifier == profile.dataStore.identifier,
               lists(account).contains(where: { $0.id == recipe.id && $0.page == recipe.page }) else { return [] }
@@ -96,6 +97,7 @@ import WebKit
             current.needsReview = false
         } else { current.needsReview = true }
         try? save(current, account: account)
+        if let rows, !rows.isEmpty { verified?(rows) }
         return Self.liveRows(rows ?? [], recipe: recipe, profile: profile)
     }
 

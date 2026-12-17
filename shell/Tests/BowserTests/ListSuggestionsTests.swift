@@ -237,6 +237,7 @@ import BowserSurfaceKit
             }
         }
         XCTAssertEqual(learner.routines(account).count, 1)
+        learner.completed(learner.saved(host: "fixture.test", account: account).first, account: account, window: panel.windowID)
         try await Task.sleep(for: .milliseconds(350))
         host.layoutSubtreeIfNeeded()
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))

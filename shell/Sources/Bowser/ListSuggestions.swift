@@ -51,6 +51,38 @@ import WebKit
     private let library: ListLibrary
     private lazy var workflows = ListWorkflows(root: library.root.appendingPathComponent("workflows"))
 
+    private lazy var insights = ListInsights(root: library.root.appendingPathComponent("insights"))
+
+    private func eligible(_ list: LearnedList, account: String) -> Bool {
+        enabled(list.page.host ?? "", account: account) && library.lists(account).contains {
+            $0.id == list.id && $0.page == list.page && !$0.needsReview
+        }
+    }
+
+    func prediction(_ account: String, host: String?, window: String) -> ListInsights.Prediction? {
+        let candidates = library.lists(account).filter { enabled($0.page.host ?? "", account: account) }
+        guard !candidates.isEmpty else { return nil }
+        return insights.predict(candidates, account: account, host: host,
+                                after: workflows.lastStep(account, window: window), flows: routines(account))
+    }
+
+    func mute(_ list: LearnedList, account: String) throws {
+        guard eligible(list, account: account) else { return }
+        try insights.mute(list.id, account: account)
+        objectWillChange.send()
+    }
+
+    func compare(_ rows: [LearnedList.Row], list: LearnedList, account: String, started: Date) -> ListInsights.Check? {
+        guard eligible(list, account: account) else { return nil }
+        return insights.compare(rows, list: list, account: account, now: started)
+    }
+
+    func remember(_ check: ListInsights.Check?, list: LearnedList, account: String, host: String?, train: Bool) {
+        guard let check, eligible(list, account: account) else { return }
+        do { try insights.remember(check, list: list, account: account, host: host, train: train) }
+        catch { NSLog("Could not save local list observations") }
+    }
+
     func routines(_ account: String) -> [ListWorkflows.Suggestion] {
         workflows.suggestions(account, available: library.lists(account).filter {
             enabled($0.page.host ?? "", account: account)
@@ -73,6 +105,7 @@ import WebKit
     }
 
     func resetWorkflows(_ account: String) throws {
+        try insights.forget(account)
         try workflows.forget(account)
         objectWillChange.send()
     }
@@ -147,7 +180,11 @@ import WebKit
         var sites = permissions(account)
         if on == (sites[host] != nil) { return }
         sites[host] = on ? Permission(salt: UUID()) : nil
-        if !on { try workflows.forget(account, ids: Set(saved(host: host, account: account).map(\.id))) }
+        if !on {
+            let ids = Set(saved(host: host, account: account).map(\.id))
+            try insights.forget(account, ids: ids)
+            try workflows.forget(account, ids: ids)
+        }
         try persist(sites, account: account)
         history = history.filter { $0.account != account || $0.host != host }
         cancelChecks { $0.account == account && $0.recipe.page.host == host }
@@ -299,6 +336,7 @@ import WebKit
                                    recipe.kind + "|" + recipe.heading, recipe.route].joined(separator: "\n"))
             try ignore(key, host: host, account: account)
         }
+        try insights.forget(account, ids: [recipe.id])
         try workflows.forget(account, ids: [recipe.id])
         try library.replace(library.lists(account).filter { $0.id != recipe.id }, for: account)
         if library === ListLibrary.shared {
@@ -420,7 +458,7 @@ extension ListSuggestions {
         alert.messageText = on ? "Stop auto-learning on \(host)?" : "Auto-learn commands on \(host)?"
         alert.informativeText = on
             ? "Forget this site’s suggestion history in \(profile.name). Saved commands stay in Learned lists."
-            : "When you revisit a list within 14 days, Bowser checks a fresh copy using your \(profile.name) session. Bowser compares visible items with same-site JSON reads. It saves the page, filters and verified JSON read addresses and field names locally. ⌘K can refresh these lists directly using this profile’s session. Bowser remembers which learned lists you run together on enabled sites for 14 days to suggest workflows. Manage these in Learning Activity."
+            : "When you revisit a list within 14 days, Bowser checks a fresh copy using your \(profile.name) session. Bowser compares visible items with same-site JSON reads. It saves the page, filters and verified JSON read addresses and field names locally. ⌘K can refresh these lists directly using this profile’s session. Bowser remembers which learned lists you run together on enabled sites for 14 days to suggest workflows. It also stores local item fingerprints and usage times to highlight changes and suggest your next command. Reset these in Learning Activity."
         alert.addButton(withTitle: on ? "Stop and forget" : "Allow on this site")
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn {

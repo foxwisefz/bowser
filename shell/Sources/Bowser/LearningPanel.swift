@@ -31,7 +31,7 @@ extension BrowserWindowController {
             if let self { CommandBar.shared.runWorkflow(id, owner: self) }
         }, runList: { [weak self] list in
             if let self { CommandBar.shared.runList(list, owner: self) }
-        })
+        }, windowID: resourceID)
         learningHost?.removeFromSuperview()
         let host = NSHostingView(rootView: panel)
         host.sizingOptions = []
@@ -58,6 +58,7 @@ struct LearningPanel: View {
     let run: (String) -> Void
     var runWorkflow: (String) -> Void = { _ in }
     var runList: (LearnedList) -> Void = { _ in }
+    var windowID: String = ""
     @State private var page: URL?
     @State private var workflowError = false
     @State private var resetFlows = false
@@ -89,12 +90,12 @@ struct LearningPanel: View {
         }
         .background(.regularMaterial)
         .overlay(alignment: .leading) { Divider() }
-        .alert("Forget workflow patterns?", isPresented: $resetFlows) {
+        .alert("Reset predictions and workflows?", isPresented: $resetFlows) {
             Button("Cancel", role: .cancel) {}
             Button("Forget", role: .destructive) {
                 do { try learner.resetWorkflows(profile.siteAccount) } catch { workflowError = true }
             }
-        } message: { Text("Clears pairs and dismissals for this profile. Your saved lists stay available.") }
+        } message: { Text("Clears usage patterns, item comparisons and dismissals for this profile. Your saved lists stay available.") }
         .alert("Couldn’t update workflows", isPresented: $workflowError) { Button("OK") {} }
         .onReceive(web.publisher(for: \.url).removeDuplicates()) { page = $0 }
     }
@@ -124,13 +125,33 @@ struct LearningPanel: View {
                     Text("Turn on Auto-learn for this site in \(profile.name) to discover commands as you browse.")
                         .foregroundStyle(.secondary)
                 }
+                if let next = learner.prediction(account, host: host, window: windowID) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Label("Up next", systemImage: "sparkles").font(.headline)
+                            Spacer()
+                            Button("Hide for 14 days") {
+                                do { try learner.mute(next.list, account: account) }
+                                catch { workflowError = true }
+                            }.buttonStyle(.link).font(.caption)
+                        }
+                        Button { runList(next.list) } label: {
+                            HStack {
+                                Text(next.list.name).fontWeight(.medium)
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        Text(next.reason + " · " + (next.list.page.host ?? "")).font(.callout).foregroundStyle(.secondary)
+                    }.padding(12).background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                }
                 if enabled || !workflows.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Label("Workflows", systemImage: "point.3.connected.trianglepath.dotted").font(.headline)
                             Spacer()
                             Menu {
-                                Button("Forget workflow patterns…", role: .destructive) { resetFlows = true }
+                                Button("Reset predictions and workflows…", role: .destructive) { resetFlows = true }
                             } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
                                 .accessibilityLabel("Manage workflows")
                         }

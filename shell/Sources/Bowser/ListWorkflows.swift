@@ -85,6 +85,11 @@ import Foundation
         try save(records, account: account)
     }
 
+    func lastStep(_ account: String, window: String, now: Date = Date()) -> UUID? {
+        guard let step = pending[account]?[window], (0...600).contains(now.timeIntervalSince(step.time)) else { return nil }
+        return step.id
+    }
+
     func suggestions(_ account: String, available: [LearnedList], now: Date = Date()) -> [Suggestion] {
         recent(account, now: now).reversed().compactMap { pair in
             guard !pair.dismissed, let first = available.first(where: { $0.id == pair.first && !$0.needsReview }),
