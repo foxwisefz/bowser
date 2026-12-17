@@ -45,7 +45,7 @@ import FoundationModels
         return !text.split(whereSeparator: { !$0.isLetter }).contains { blocked.contains(String($0)) }
     }
 
-    static func resolve(_ query: String, lists: [LearnedList],
+    static func resolve(_ query: String, lists: [LearnedList], account: String? = nil, ranking: LocalRanking = .shared,
                         classify: ((String) async -> String?)? = nil) async -> [LearnedList] {
         guard accepts(query), !Task.isCancelled else { return [] }
         let wanted = words(query)
@@ -58,6 +58,19 @@ import FoundationModels
             ranked.append((list, String(label.prefix(140)), score))
         }
         ranked.sort { $0.2 == $1.2 ? $0.0.verified > $1.0.verified : $0.2 > $1.2 }
+        var relevance = [UUID: Double]()
+        if let account, ranked.count > 1 {
+            let inputs = ranked.prefix(96).map { LocalRanking.Candidate(id: $0.0.id.uuidString, text: $0.1) }
+            let scores = await ranking.scores(account, kind: .list, query: query, candidates: inputs)
+            guard !Task.isCancelled else { return [] }
+            for (item, score) in zip(ranked, scores) { relevance[item.0.id] = score }
+            // Preserve exact coverage and use semantic evidence to shortlist
+            // descriptions before asking the language model to verify intent.
+            ranked.sort {
+                if ($0.2 == wanted.count) != ($1.2 == wanted.count) { return $0.2 == wanted.count }
+                return Double($0.2) + relevance[$0.0.id, default: 0] > Double($1.2) + relevance[$1.0.id, default: 0]
+            }
+        }
         let candidates = ranked.prefix(16)
         guard !candidates.isEmpty else { return [] }
         let exact = candidates.filter { $0.2 == wanted.count }.map { $0.0 }
@@ -72,7 +85,13 @@ import FoundationModels
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard (1...5).contains(ids.count), Set(ids).count == ids.count,
               ids.allSatisfy({ id in data.contains { $0["id"] == id } }) else { return [] }
-        return ids.compactMap { id in data.firstIndex { $0["id"] == id }.map { candidates[$0].0 } }
+        let matches = ids.compactMap { id in data.firstIndex { $0["id"] == id }.map { candidates[$0].0 } }
+        // Only a learned preference can override model order.
+        func preference(_ list: LearnedList) -> Int {
+            let score = relevance[list.id, default: 0]
+            return score > 1 ? 1 : (score < -1 ? -1 : 0)
+        }
+        return matches.sorted { preference($0) > preference($1) }
     }
 
     private static func rank(_ prompt: String) async -> String? {

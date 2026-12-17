@@ -1313,7 +1313,7 @@ struct HistoryScreen: View {
 
     private var collection: some View {
         HistoryCollection(
-            sessions: HistorySession.group(model.results), selection: selection, collapsed: collapsed, gallery: gallery,
+            sessions: model.query.isEmpty ? HistorySession.group(model.results) : HistorySession.ranked(model.results), selection: selection, collapsed: collapsed, gallery: gallery,
             showTopics: showTopics, showsMatches: !model.query.isEmpty, showProfiles: model.allProfiles, hasMore: model.hasMore, searchIdentity: filterIdentity,
             card: { item in
                 AnyView(HistoryVisitCard(

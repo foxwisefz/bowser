@@ -19,6 +19,15 @@ import BowserSurfaceKit
     private weak var destinationTab: EngineView?
     private var targetURL = ""
     private var intentLists = [LearnedList]()
+    private var offered: (account: String, query: String, first: String)?
+    private func dismissOffer() {
+        guard let offer = offered else { return }
+        offered = nil
+        Task {
+            await LocalRanking.shared.record(offer.account, kind: .list, query: offer.query,
+                                             first: offer.first, chosen: nil)
+        }
+    }
     private var intentTask: Task<Void, Never>?
     private var variants = [ListVariant]()
     private var historyQuery: String?
@@ -96,6 +105,7 @@ import BowserSurfaceKit
     }
 
     func hide() {
+        dismissOffer()
         intentTask?.cancel()
         historyTask?.cancel()
         state.modScope.freeze()
@@ -261,7 +271,9 @@ import BowserSurfaceKit
         if intentLists.indices.contains(index) {
             let recipe = intentLists[index]
             guard ListLibrary.shared.lists(target.profile.siteAccount).contains(where: { $0.id == recipe.id && !$0.needsReview }) else { return hide() }
-            loadSaved(recipe, owner: target, key: key)
+            let choice = offered
+            offered = nil
+            loadSaved(recipe, owner: target, key: key, choice: choice)
             state.refresh()
             return
         }
@@ -299,6 +311,9 @@ import BowserSurfaceKit
       if result.history == nil && result.query.lowercased().hasPrefix("recall:") {
         (NSApp.delegate as? AppDelegate)?.showRecall(in: target, query: String(result.query.dropFirst(7)).trimmingCharacters(in: .whitespaces))
         return
+      }
+      if let item = result.history, target.activeTab?.usesPersistentDataStore == true {
+        HistoryController.shared.recordChoice(item, query: state.query, results: state.historyResults)
       }
       let url = result.history?.url ?? BrowserWindowController.normalize(result.query)
       if let destinationTab, target.tabs.contains(where: { $0 === destinationTab }) {
@@ -413,7 +428,8 @@ import BowserSurfaceKit
         }
     }
 
-    private func loadSaved(_ recipe: LearnedList, owner: BrowserWindowController, key: String) {
+    private func loadSaved(_ recipe: LearnedList, owner: BrowserWindowController, key: String,
+                           choice: (account: String, query: String, first: String)? = nil) {
         let profile = owner.profile
         guard let source = owner.activeTab, source.profileId == profile.id, source.usesPersistentDataStore else { return }
         let store = source.webView.configuration.websiteDataStore
@@ -426,6 +442,12 @@ import BowserSurfaceKit
             let rows = await ListLibrary.shared.results(recipe, profile: profile, store: store)
             guard !Task.isCancelled, let self, self.historyQuery == key, self.target?.activeTab === source,
                   self.target?.profile.siteAccount == profile.siteAccount else { return }
+            if let choice, choice.account == profile.siteAccount {
+                let success = rows.contains { if case .item = $0.action { return true }; return false }
+                await LocalRanking.shared.record(choice.account, kind: .list, query: choice.query,
+                                                 first: choice.first, chosen: recipe.id.uuidString, verified: success)
+                guard !Task.isCancelled, self.historyQuery == key else { return }
+            }
             self.state.liveResults = rows
             self.state.refresh()
         }
@@ -437,12 +459,13 @@ import BowserSurfaceKit
               !ListLibrary.shared.lists(account).isEmpty else { return }
         intentTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            let found = await ListIntent.resolve(query, lists: ListLibrary.shared.lists(account))
+            let found = await ListIntent.resolve(query, lists: ListLibrary.shared.lists(account), account: account)
             guard !Task.isCancelled, let self, self.historyQuery == key, self.target?.activeTab === source,
                   self.target?.profile.siteAccount == account, self.state.liveResults == nil else { return }
             let valid = Set(ListLibrary.shared.lists(account).filter { !$0.needsReview }.map(\.id))
             self.intentLists = found.filter { valid.contains($0.id) }
-            guard !self.intentLists.isEmpty else { return }
+            guard let first = self.intentLists.first else { return }
+            self.offered = (account, query, first.id.uuidString)
             self.state.liveResults = self.intentLists.enumerated().map { index, list in
                 .init(list.name, (list.page.host ?? "") + " · " + owner.profile.name, "Learned", .variant(index))
             }
@@ -454,6 +477,7 @@ import BowserSurfaceKit
         let scope = state.scope
         let key = state.profile + "\n" + scope.rawValue + "\n" + query
         guard historyQuery != key else { return }
+        dismissOffer()
         historyQuery = key
         historyTask?.cancel()
         intentTask?.cancel()
@@ -507,6 +531,7 @@ import BowserSurfaceKit
         if scope == .all, !state.opensInCurrentTab, let owner = target { suggestLists(query, owner: owner, key: key) }
         guard scope == .history || (scope == .all && query.count >= 2 && !query.hasPrefix(":")) else { return }
         let profile = state.profile
+        let personalize = target?.activeTab?.usesPersistentDataStore == true
         state.historyLoading = true
         historyTask = Task { [weak self] in
             if scope == .all && !query.lowercased().hasPrefix("recall:") {
@@ -521,7 +546,7 @@ import BowserSurfaceKit
                 do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
             }
             guard let self, !Task.isCancelled else { return }
-            let found = await HistoryController.shared.search(profile: profile, query: query) { matches in
+            let found = await HistoryController.shared.search(profile: profile, query: query, personalize: personalize) { matches in
                 guard !Task.isCancelled, self.historyQuery == key, !matches.isEmpty else { return }
                 self.state.historyResults = matches
                 self.state.refresh()

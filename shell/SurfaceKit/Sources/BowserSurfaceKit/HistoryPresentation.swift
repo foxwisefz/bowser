@@ -67,8 +67,8 @@ public protocol HistoryPresentation: HistoryDisplay {
 public struct HistorySession: Identifiable, Sendable {
     public let id: String
     public let items: [HistorySearchItem]
-    public var latest: Date { items[0].seen }
-    public var earliest: Date { items[items.count - 1].seen }
+    public var latest: Date { items.map(\.seen).max()! }
+    public var earliest: Date { items.map(\.seen).min()! }
     public var isVisit: Bool { items[0].isVisit }
     public var topic: String {
         var seen = Set<String>()
@@ -78,6 +78,16 @@ public struct HistorySession: Identifiable, Sendable {
         }
             .filter { seen.insert($0).inserted }.prefix(3).joined(separator: " · ")
     }
+    /// Keep time blocks intact while surfacing the best match in each.
+    public static func ranked(_ items: [HistorySearchItem]) -> [Self] {
+        let positions = Dictionary(items.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: min)
+        func order(_ a: HistorySearchItem, _ b: HistorySearchItem) -> Bool {
+            positions[a.id, default: .max] < positions[b.id, default: .max]
+        }
+        return group(items).map { Self(id: $0.id, items: $0.items.sorted(by: order)) }
+            .sorted { order($0.items[0], $1.items[0]) }
+    }
+
     /// Stable time blocks; domain labels never move visits into invented sessions.
     public static func group(_ items: [HistorySearchItem], calendar: Calendar = .current) -> [Self] {
         var groups: [[HistorySearchItem]] = []

@@ -516,7 +516,11 @@ final class BrainBridge {
             for removed in priorAccounts.subtracting(Profile.all.map(\.siteAccount)) {
                 try? ListLibrary.shared.replace([], for: removed)
                 try? ListSuggestions.shared.clear(removed)
-                Task { try? await SiteVault.shared.revoke(removed, BitbucketReads.service) }
+                Task {
+                    try? await LocalRanking.shared.reset(removed, kind: .history)
+                    try? await LocalRanking.shared.reset(removed, kind: .list)
+                    try? await SiteVault.shared.revoke(removed, BitbucketReads.service)
+                }
             }
             ProfileSettingsModel.shared.replaceProfiles(Profile.all)
             (NSApp.delegate as? AppDelegate)?.rebuildProfileMenu()

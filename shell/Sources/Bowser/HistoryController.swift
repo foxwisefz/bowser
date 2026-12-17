@@ -418,9 +418,36 @@ fileprivate struct HistoryPreferences: Codable {
         }
     }
 
-    func search(profile: String, query: String,
+    private func rankingAccount(_ profile: String) -> String? {
+        Profile.all.first { $0.id == profile }?.siteAccount
+    }
+
+    private func forgetRanking(_ profile: String) {
+        guard let account = rankingAccount(profile) else { return }
+        Task { try? await LocalRanking.shared.reset(account, kind: .history) }
+    }
+
+    func recordChoice(_ item: HistorySearchItem, query: String, results: [HistorySearchItem]) {
+        let phrase = RecallQuery(query)?.text ?? query
+        guard phrase.count >= 3, !phrase.contains("://"), results.contains(where: { $0.id == item.id }),
+              let first = results.first, first.profile == item.profile,
+              permits(profile: item.profile, url: item.url), let account = rankingAccount(item.profile) else { return }
+        Task {
+            await LocalRanking.shared.record(account, kind: .history, query: phrase,
+                                             first: first.url, chosen: item.url)
+        }
+    }
+
+    fileprivate func ranked(_ items: [HistorySearchItem], profile: String, query: String) async -> [HistorySearchItem] {
+        guard items.count > 1, query.count >= 3, !isResourceLimited, preferences[profile]?.enabled == true,
+              let account = rankingAccount(profile) else { return items }
+        return await LocalRanking.shared.history(items, account: account, query: query)
+    }
+
+    func search(profile: String, query: String, personalize: Bool = true,
                 onLocalMatches: (([HistorySearchItem]) -> Void)? = nil) async -> [HistorySearchItem] {
         guard preferences[profile] != nil else { return [] }
+        let generation = revision
         lastWork = Date()
         do {
             let (hits, stats) = try await repository.browse(profile: profile, query: query, limit: 20, days: preferences[profile]?.days ?? 90)
@@ -431,14 +458,20 @@ fileprivate struct HistoryPreferences: Codable {
                     seen.insert($0.record.url).inserted && HistoryPolicy.permits($0.record.url, exclusions: self.preferences[profile]?.exclusions ?? [])
                 }.prefix(20).map { Self.item($0, profile: profile) }
             }
-            guard !Task.isCancelled else { return [] }
-            let local = uniquePages(hits)
+            guard !Task.isCancelled, generation == revision else { return [] }
+            var local = uniquePages(hits)
             let recall = RecallQuery(query)
-            guard !query.isEmpty, recall?.isEmpty != true, !isResourceLimited, modelReady, local.count < 20 || recall != nil else { return local }
+            guard !query.isEmpty, recall?.isEmpty != true, !isResourceLimited else { return local }
             onLocalMatches?(local)
-            let request = HistoryRequest("search", profile: profile, query: query, days: preferences[profile]?.days ?? 90)
-            guard let response = try? await worker.send(request), response.error == nil else { return local }
-            return uniquePages(recall == nil ? hits + response.hits : response.hits + hits)
+            if modelReady, local.count < 20 || recall != nil {
+                let request = HistoryRequest("search", profile: profile, query: query, days: preferences[profile]?.days ?? 90)
+                if let response = try? await worker.send(request), response.error == nil {
+                    local = uniquePages(recall == nil ? hits + response.hits : response.hits + hits)
+                }
+            }
+            guard !Task.isCancelled, generation == revision else { return [] }
+            if personalize { local = await ranked(local, profile: profile, query: query) }
+            return generation == revision && !Task.isCancelled ? local : []
         } catch { searchError = "History could not be read. Your saved data has not been cleared."; return [] }
     }
     /// Settings only needs the current storage figures, never a tab's search results.
@@ -461,6 +494,11 @@ fileprivate struct HistoryPreferences: Codable {
         revision += 1; worker.stop(); stopCapture(); pending.removeAll()
         let generation = revision
         let groups = Dictionary(grouping: items, by: { $0.profile.isEmpty ? selectedProfile : $0.profile })
+        for (profile, removed) in groups {
+            guard let account = rankingAccount(profile) else { continue }
+            let urls = Set(removed.map(\.url))
+            Task { await LocalRanking.shared.forget(account, kind: .history, ids: urls) }
+        }
         let ids = Set(items.map(\.key))
         for item in items where !item.isVisit && (item.key.hasPrefix("post:") || item.url.contains("/status/")) {
             for view in EngineView.live.values where item.profile == view.profileId &&
@@ -485,6 +523,7 @@ fileprivate struct HistoryPreferences: Codable {
         }
     }
     func clear() {
+        forgetRanking(selectedProfile)
         revision += 1; pending.removeAll { $0.0 == selectedProfile }
         for view in EngineView.live.values where view.profileId == selectedProfile {
             suppressedPages[view.webviewId] = view.webView.url?.absoluteString
@@ -501,6 +540,7 @@ fileprivate struct HistoryPreferences: Codable {
         let rules = HistoryPolicy.normalizedExclusions(excludedSites)
         change { $0.exclusions = rules }
         guard settings.exclusions == rules else { return }
+        forgetRanking(selectedProfile)
         excludedSites = rules.joined(separator: "\n")
         let profile = selectedProfile, generation = revision
         Task {
@@ -547,7 +587,12 @@ fileprivate struct HistoryPreferences: Codable {
     var lastSaved: Date? {
         allProfiles ? source.profileStats.values.compactMap(\.lastVisit).max() : source.profileStats[selectedProfile]?.lastVisit
     }
-    func open(_ item: HistorySearchItem) { source.open(item) }
+    func open(_ item: HistorySearchItem) {
+        if !allProfiles && nearby == nil {
+            source.recordChoice(item, query: recalling ? "recall: " + query : query, results: results)
+        }
+        source.open(item)
+    }
     func delete(_ items: [HistorySearchItem]) {
         source.delete(items) { [weak self] error in self?.searchError = error }
     }
@@ -628,6 +673,11 @@ fileprivate struct HistoryPreferences: Codable {
                         } else { found += extra }
                         results = Array(found.prefix(limit))
                     }
+                }
+                if profiles.count == 1, let profile = profiles.first, !query.isEmpty, contextTime == nil {
+                    let ordered = await source.ranked(Array(found.prefix(limit)), profile: profile, query: query)
+                    guard !Task.isCancelled, source.revision == generation else { return }
+                    results = ordered
                 }
             } catch {
                 guard !Task.isCancelled, source.revision == generation else { return }

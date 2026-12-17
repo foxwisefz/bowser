@@ -71,6 +71,8 @@ struct LearningPanel: View {
                                        description: Text("Auto-learn works on HTTPS pages in a regular tab."))
             }
             Divider()
+            RankingActivity(account: profile.siteAccount).id(profile.siteAccount)
+            Divider()
             HStack {
                 Button("Learned lists…", action: manage).buttonStyle(.link)
                 Spacer()
@@ -193,5 +195,54 @@ private struct LearningEventRow: View {
                 Text(event.detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+private struct RankingActivity: View {
+    let account: String
+    @State private var expanded = false
+    @State private var confirming = false
+    @State private var failed = false
+    @State private var lists = LocalRanking.Stats()
+    @State private var pages = LocalRanking.Stats()
+
+    var body: some View {
+        DisclosureGroup("Personalization on this Mac", isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Your choices help rank suggestions in this profile.").foregroundStyle(.secondary)
+                Text("Learned commands").bold()
+                Text("First choice \(lists.first) of \(lists.choices) · \(lists.corrections) alternate picks")
+                Text("\(lists.successes) verified · \(lists.failures) failed · \(lists.ignored) dismissed")
+                Text("History and Recall").bold()
+                Text("First choice \(pages.first) of \(pages.choices) · \(pages.corrections) alternate picks")
+                if failed { Text("Couldn’t reset all preferences. Try again.").foregroundStyle(.red) }
+                Button("Reset ranking…") { confirming = true }.buttonStyle(.link)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+        }.font(.callout).padding(12)
+        .task(id: expanded) {
+            guard expanded else { return }
+            await refresh()
+            for await _ in NotificationCenter.default.notifications(named: LocalRanking.changed) {
+                await refresh()
+            }
+        }
+        .alert("Reset ranking for this profile?", isPresented: $confirming) {
+            Button("Cancel", role: .cancel) {}
+            Button("Reset", role: .destructive) {
+                Task {
+                    failed = false
+                    do {
+                        try await LocalRanking.shared.reset(account, kind: .list)
+                        try await LocalRanking.shared.reset(account, kind: .history)
+                    } catch { failed = true }
+                    await refresh()
+                }
+            }
+        } message: { Text("Clears learned preferences and counts. Your lists and browsing history stay saved.") }
+    }
+
+    private func refresh() async {
+        lists = await LocalRanking.shared.stats(account, kind: .list)
+        pages = await LocalRanking.shared.stats(account, kind: .history)
     }
 }

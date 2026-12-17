@@ -270,6 +270,9 @@ import WebKit
             try ignore(key, host: host, account: account)
         }
         try library.replace(library.lists(account).filter { $0.id != recipe.id }, for: account)
+        if library === ListLibrary.shared {
+            Task { await LocalRanking.shared.forget(account, kind: .list, ids: [recipe.id.uuidString]) }
+        }
     }
 
     func dismiss(_ item: Suggestion) throws {
