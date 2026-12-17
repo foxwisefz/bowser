@@ -24,6 +24,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private(set) var activeTab: EngineView! {
         didSet {
             if oldValue !== activeTab {
+                oldValue?.cancelWebsiteDialog?()
                 restoreAsk()
                 if learningHost != nil { refreshLearning() }
             }
@@ -562,8 +563,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Close one tab. The window goes with the last one.
-    func closeTab(_ view: EngineView, selecting preferred: UInt64? = nil) {
-        guard !view.isKept else { return }
+    func closeTab(_ view: EngineView, selecting preferred: UInt64? = nil, approved: Bool = false) {
+        guard !view.isKept, tabs.contains(where: { $0 === view }) else { return }
+        guard approved || BrainBridge.shared.resources.applying || view.canCloseImmediately() else { return }
         if BrainBridge.shared.resources.shouldCoordinate {
             var intent: [String: Any] = ["action":"close", "tab":view.webviewId]
             if let preferred { intent["selecting"] = preferred }
@@ -932,7 +934,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// Explicit Close Window and application teardown call close() directly.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if activeTab?.isKept == true { SurfaceManager.shared.pulseDock(); return false }
-        guard tabs.count > 1, let active = activeTab else { return true }
+        guard let active = activeTab else { return true }
+        if tabs.count == 1 { return active.canCloseImmediately() }
         closeTab(active)
         return false
     }

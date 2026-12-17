@@ -110,6 +110,8 @@ import BowserSurfaceKit
         state.choose = { [weak self] in self?.choose($0) }
         state.searchHistory = { [weak self] query in self?.searchHistory(query) }
         state.command = { [weak self] text in
+            if text == "passwords", let owner = self?.target { BrowserSignIn.show(owner); return }
+            if text == "print", let owner = self?.target { owner.activeTab?.printPage(); return }
             if let owner = self?.target, owner.activeTab?.usesPersistentDataStore == true {
                 if let recipe = ListLibrary.shared.lists(owner.profile.siteAccount).first(where: { "watch-list-" + $0.id.uuidString == text }) {
                     WatchCenter.shared.watchList(recipe, profile: owner.profile)
@@ -181,6 +183,8 @@ import BowserSurfaceKit
         state.commands = { [weak self] in
             guard let owner = self?.target else { return [:] }
             var commands = ChromeSurface.commands(for: owner.profile.id)
+            commands["passwords"] = "Passwords & Passkeys — 1Password and AutoFill settings"
+            commands["print"] = "Print page… — ⌘P"
             if owner.activeTab?.usesPersistentDataStore == true {
                 let account = owner.profile.siteAccount
                 if let page = owner.activeTab?.webView.url, let host = page.host, ListSuggestions.eligible(page) {

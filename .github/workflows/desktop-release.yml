@@ -120,12 +120,13 @@ jobs:
             xcodebuild -version
             swift --version
           } > "$RUNNER_TEMP/bowser-test-diagnostics/toolchain.txt"
-          swift test --package-path shell --filter 'UpdateTests|TelemetryTests|ModSmithTests|OnboardingTests|ModScriptTests' \
+          swift test --package-path shell --filter 'UpdateTests|TelemetryTests|ModSmithTests|OnboardingTests|ModScriptTests|WebsiteDialogTests|PopupCloseTests|SitePermissionTests' \
             --xunit-output "$RUNNER_TEMP/bowser-test-diagnostics/results.xml" \
             2>&1 | tee "$RUNNER_TEMP/bowser-test-diagnostics/swift-test.log"
           swift build --package-path shell --product BowserRuntimeTool
           python3 -m unittest discover -s tests -p test_apply_update.py
           python3 -m unittest discover -s tests -p test_update_host_identity.py
+          python3 -m unittest discover -s tests -p test_browser_entitlements.py
           python3 -m unittest discover -s tests -p test_notarize.py
       - name: Collect native test crash reports
         if: failure() && steps.contracts.outcome == 'failure'
@@ -157,7 +158,16 @@ jobs:
           path: ${{ runner.temp }}/bowser-test-diagnostics/
           retention-days: 7
       - name: Build fresh application and runtime
-        run: bin/install --stage-only
+        env:
+          PASSKEY_PROFILE: ${{ secrets.BOWSER_PASSKEY_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PASSKEY_PROFILE" ]; then
+            export BOWSER_PASSKEY_PROFILE="$RUNNER_TEMP/Bowser.provisionprofile"
+            printf '%s' "$PASSKEY_PROFILE" | /usr/bin/base64 -D > "$BOWSER_PASSKEY_PROFILE"
+          fi
+          unset PASSKEY_PROFILE
+          bin/install --stage-only
       - name: Enforce release performance budgets
         run: bin/check-performance --stage "$(cat "$BOWSER_STAGE_FILE")" --output "$RUNNER_TEMP/performance"
       - name: Upload release performance diagnostics

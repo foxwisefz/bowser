@@ -30,6 +30,7 @@ import BowserSurfaceKit
         appMenu.addItem(.separator())
         if context.siteHost == nil {
             appMenu.addItem(withTitle: "Settings…", action: NSSelectorFromString("openSettings:"), keyEquivalent: ",")
+            appMenu.addItem(withTitle: "Passwords & Passkeys…", action: NSSelectorFromString("browserPasswords:"), keyEquivalent: "").target = context.target
             let updates = appMenu.addItem(withTitle: Bundle.main.infoDictionary?["BowserChannel"] as? String == "staging" ? "Update Staging from Dev…" : "Check for Updates…", action: NSSelectorFromString("checkForUpdates:"), keyEquivalent: "")
             updates.target = context.targets["updates"]
         }
@@ -66,6 +67,7 @@ import BowserSurfaceKit
         fileMenu.addItem(.separator())
         let saveResource = fileMenu.addItem(withTitle: "Save As…", action: NSSelectorFromString("saveResource:"), keyEquivalent: "s")
         saveResource.target = context.target
+        fileMenu.addItem(withTitle: "Print…", action: NSSelectorFromString("printPage:"), keyEquivalent: "p").target = context.target
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 

@@ -210,6 +210,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case "r":
             controller?.activeTab?.reloadPage()
             return nil
+        case "p":
+            guard let controller, event.window === controller.window, controller.window?.attachedSheet == nil else { return event }
+            if !event.isARepeat { controller.activeTab?.printPage() }
+            return nil
         case "s":
             guard controller?.activeTab?.downloadableResource != nil else { return event }
             controller?.activeTab?.saveResource(destination: .saveAs)
@@ -503,6 +507,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func reloadPage(_ sender: Any?) {
         currentController?.activeTab?.reloadPage()
     }
+
+    @objc func browserPasswords(_ sender: Any?) {
+        if let controller = currentController { BrowserSignIn.show(controller) }
+    }
+
+    @objc func printPage(_ sender: Any?) { currentController?.activeTab?.printPage() }
 
     @objc func saveResource(_ sender: Any?) {
         currentController?.activeTab?.saveResource(destination: .saveAs)

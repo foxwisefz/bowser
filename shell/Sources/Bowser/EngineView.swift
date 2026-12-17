@@ -368,6 +368,16 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private(set) var lastVisibleAt = Date()
     private(set) var hasUnsavedInteraction = false
     private var hasDocumentEdit = false
+
+    // WebKit owns the beforeunload decision. A deferred approval comes
+    // back through webViewDidClose, which must not request it a second time.
+    func canCloseImmediately() -> Bool {
+        guard hasDocumentEdit, !isSleeping else { return true }
+        let selector = NSSelectorFromString("_tryClose")
+        guard webView.responds(to: selector), let implementation = webView.method(for: selector) else { return true }
+        typealias TryClose = @convention(c) (AnyObject, Selector) -> Bool
+        return unsafeBitCast(implementation, to: TryClose.self)(webView, selector)
+    }
     private var wasMounted = false
     var warmingInBackground = false
     private var hasSubmittedForm = false
@@ -898,6 +908,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         loadingCover = nil
         dismissTabPreview()
         TabPreviewCache.shared.remove(webviewId)
+        cancelWebsiteDialog?()
         stopMediaCapture()
         SiteAppBadge.shared.clear(id: webviewId)
         ask?.stopLocal()
@@ -1127,6 +1138,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    var cancelWebsiteDialog: (() -> Void)?
     private var cancelMediaPermission: (() -> Void)?
 
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
@@ -1241,6 +1253,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
                 }
             }
         }
+        cancelWebsiteDialog?()
         cancelMediaPermission?()
         faviconGeneration = UUID()
         iconCandidates = []
@@ -1546,6 +1559,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     // The chrome/engine split, delivered by WebKit: a page crash kills only
     // Apple's WebContent process. Reload and move on; the window never blinks.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        cancelWebsiteDialog?()
         navigationDiagnosticWatchdog?.cancel()
         recoveryCandidate = nil
         recordNavigationDiagnostic("webcontent_terminated")
@@ -1573,7 +1587,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     func webViewDidClose(_ webView: WKWebView) {
         guard webView === self.webView,
               let host = BrowserWindowController.host(of: webviewId) else { return }
-        host.closeTab(self, selecting: popupOpener?.webviewId)
+        host.closeTab(self, selecting: popupOpener?.webviewId, approved: true)
     }
 
     // target=_blank / window.open: open a real tab, with opener lineage.
