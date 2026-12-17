@@ -479,15 +479,21 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         return false
     }
 
-    func reloadPage() {
+    func reloadPage(fromOrigin: Bool = false) {
         if isHistoryPage { historyTab?.search(); return }
-        if let url = failedNavigationURL { load(urlString: url); return }
+        if let url = failedNavigationURL { load(urlString: url, fromOrigin: fromOrigin); return }
+        if fromOrigin, sleepingInteractionState == nil, let url = pendingRestoreURL {
+            load(urlString: url, fromOrigin: true)
+            return
+        }
         if resumePageIfNeeded() { return }
         // Stopping the very first response leaves WebKit with no history item
         // to reload. Retry the intended address unless it was a form submission.
         if webView.url == nil, webView.backForwardList.currentItem == nil,
            !hasSubmittedForm, let requestedURL {
-            load(urlString: requestedURL)
+            load(urlString: requestedURL, fromOrigin: fromOrigin)
+        } else if fromOrigin {
+            webView.reloadFromOrigin()
         } else {
             webView.reload()
         }
@@ -675,7 +681,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
             action.absoluteString == original.absoluteString + "/")
     }
 
-    func load(urlString: String, fromAddressField: Bool = false) {
+    func load(urlString: String, fromAddressField: Bool = false, fromOrigin: Bool = false) {
         if isKept, let current = currentURLString, current != "about:blank", current != urlString {
             keptPage.explain(in: self)
             return
@@ -732,7 +738,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
             let dir = URL(fileURLWithPath: url.path).deletingLastPathComponent()
             webView.loadFileURL(url, allowingReadAccessTo: dir)
         } else {
-            let request = URLRequest(url: url)
+            let request = URLRequest(url: url, cachePolicy: fromOrigin ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy)
             let navigation = webView.load(request)
             if fromAddressField, let navigation, Self.canRetryStall(request) {
                 recoveryCandidate = (navigation, request)

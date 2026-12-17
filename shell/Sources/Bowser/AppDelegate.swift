@@ -171,6 +171,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             case "]":
                 controller?.activateAdjacentTab(offset: 1)
                 return nil
+            case "r":
+                if !event.isARepeat { controller?.activeTab?.reloadPage(fromOrigin: true) }
+                return nil
             case "g":
                 controller?.findNext(backwards: true)
                 return nil
@@ -506,6 +509,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc func reloadPage(_ sender: Any?) {
         currentController?.activeTab?.reloadPage()
+    }
+
+    @objc func hardReloadPage(_ sender: Any?) {
+        currentController?.activeTab?.reloadPage(fromOrigin: true)
     }
 
     @objc func browserPasswords(_ sender: Any?) {

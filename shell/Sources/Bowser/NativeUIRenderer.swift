@@ -106,6 +106,8 @@ import BowserSurfaceKit
             view.addItem(.separator())
         }
         view.addItem(withTitle: "Reload Page", action: NSSelectorFromString("reloadPage:"), keyEquivalent: "r")
+        let hardReload = view.addItem(withTitle: "Reload Page from Origin", action: NSSelectorFromString("hardReloadPage:"), keyEquivalent: "r")
+        hardReload.keyEquivalentModifierMask = [.command, .shift]
         view.addItem(.separator())
         view.addItem(withTitle: "Actual Size", action: NSSelectorFromString("actualSize:"), keyEquivalent: "0")
         view.addItem(withTitle: "Zoom In", action: NSSelectorFromString("zoomIn:"), keyEquivalent: "+")

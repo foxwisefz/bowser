@@ -48,13 +48,14 @@ final class BrowserFixtureServer: @unchecked Sendable {
             lock.lock(); counts[path, default: 0] += 1; lock.unlock()
             let root = path == "/" ? self.rootMode : .normal
             let image = path == "/delayed-image"
-            let body = image ? "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='red'/></svg>" : """
-            <!doctype html><html><head><title>Browser fixture</title>
+            let script = path == "/cache-test" ? "<script src='/cached-script'></script>" : ""
+            let body = path == "/cached-script" ? "window.version=\(requests(path))" : image ? "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><rect width='20' height='20' fill='red'/></svg>" : """
+            <!doctype html><html><head><title>Browser fixture</title>\(script)
             <style>html { background:#203040;color:white } body { margin:24px } p { height:32px }</style></head>
             <body><h1>Ready to read</h1>\(path == "/slow-image" || root == .slowImage ? "<img src='/delayed-image'>" : "")
             \((0..<200).map { "<p>Row \($0)</p>" }.joined())</body></html>
             """
-            let type = image ? "image/svg+xml" : "text/html"
+            let type = path == "/cached-script" ? "application/javascript" : image ? "image/svg+xml" : "text/html"
             let response = root == .redirect
                 ? "HTTP/1.1 302 Found\r\nLocation: /slow\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 : "HTTP/1.1 200 OK\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\nCache-Control: max-age=3600\r\nConnection: close\r\n\r\n\(body)"

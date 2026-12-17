@@ -9,6 +9,39 @@ import XCTest
         override var occlusionState: NSWindow.OcclusionState { visibleForTest ? [.visible] : [] }
     }
 
+    func testShiftCommandRRevalidatesCachedSubresources() async throws {
+        _ = NSApplication.shared
+        let server = try BrowserFixtureServer()
+        defer { server.stop() }
+        try await wait { server.origin != nil }
+        let owner = BrowserWindowController(profile: .defaultProfile)
+        let window = try XCTUnwrap(owner.window)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        let tab = try XCTUnwrap(owner.activeTab)
+        let url = try XCTUnwrap(server.origin) + "/cache-test"
+        tab.load(urlString: url)
+        try await wait { server.requests("/cached-script") == 1 && !tab.webView.isLoading }
+        let app = AppDelegate()
+        func reload(_ hard: Bool) throws {
+            let key = hard ? "R" : "r"
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                modifierFlags: hard ? [.command, .shift] : .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
+                isARepeat: false, keyCode: 15))
+            XCTAssertNil(app.handleShortcut(event))
+        }
+        try reload(false)
+        try await wait { server.requests("/cache-test") >= 2 && !tab.webView.isLoading }
+        let before = server.requests("/cached-script")
+        try reload(true)
+        try await wait { server.requests("/cached-script") > before && !tab.webView.isLoading }
+        let version = try await tab.webView.evaluateJavaScript("window.version") as? Int
+        XCTAssertEqual(version, before + 1)
+        XCTAssertEqual(tab.webView.url?.absoluteString, url)
+        XCTAssertFalse(tab.webView.canGoBack)
+    }
+
     func testLineFollowsActiveTabAndStopsWhenNavigationStops() async throws {
         let server = try BrowserFixtureServer()
         defer { server.stop() }
