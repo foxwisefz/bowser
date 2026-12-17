@@ -1,17 +1,43 @@
-# Bowser
+<p align="center"><img src="https://www.bowser.app/app-icon.webp" width="96" height="96" alt=""></p>
 
-**Bowser: the browser that builds itself.**
+<h1 align="center">Bowser</h1>
+<p align="center"><strong>The browser that builds itself.</strong></p>
+<p align="center">
+  <a href="https://assets.bowser.app/Bowser.dmg"><strong>Download for Mac ↓</strong></a> ·
+  <a href="https://www.bowser.app/">Take the tour</a> ·
+  <a href="https://www.bowser.app/learn">Try a mod</a> ·
+  <a href="https://www.bowser.app/changes">What’s new</a>
+</p>
+<p align="center">Apple silicon · macOS 15 or later · <a href="LICENSE">MIT licensed</a></p>
 
-A personalizable browser for Apple Silicon Macs. Every surface — chrome, tabs,
-omnibar, panels, and the *websites themselves* — is moddable, live, with
-no restart. Mods are Elixir processes, usually written on demand by an AI
-agent, hot-loaded into the running browser in under a second.
+## What would you change about your favorite website?
 
-Type `:do remove the side panels and leave only the timeline` into the
-omnibar and an LLM writes, installs, and hot-applies the site mod while
-you watch.
+Open it in Bowser. Press **⌘K**, choose **Create a mod**, and tell Bowser what you want.
 
-## How it works
+> Hide the scores until I click a game. I watch the replays after work.
+
+Bowser builds a mod for that site. Try it on the page, ask for a tweak, and keep it for next time. Change your mind? Disable the mod or undo the last edit in ModSmith.
+
+You can change the browser itself, too. Start with a [page notes panel](beam/example_mods/page_notes.ex), borrow a [status bar](beam/example_mods/status_bar.ex), or [write your own](#your-first-mod). Mods run with your Mac account’s privileges. Only run code you trust.
+
+## A little more room for the web
+
+| When you want to… | In Bowser |
+| --- | --- |
+| Get your screen back | Move to the edge to reveal **DockTabs**. Pick a tab and the dock slips away. |
+| Give a site a home on your Mac | Drag a tab straight into the **macOS Dock**. Open it in its own window next time. |
+| Find that page with the blue chart | Turn on History and previews, then press **⌘Y** and browse the gallery by sight. |
+| Ask about a confusing paragraph | Select it and press **⌘J**. Keep the answer beside the page while you read. |
+| Work and play on the same Mac | Give each **profile** its own sign-ins, tabs, and mods. |
+
+**AI is optional.** Browse, save apps, and write mods locally. The [community build](#build-from-source) runs without a Bowser account and lets you bring your own AI provider.
+
+## Under the hood
+
+Bowser pairs a native Mac interface with a live mod runtime. Edit a mod while the browser is running and see the change without restarting.
+
+<details>
+<summary>Architecture and update model</summary>
 
 ```
 ┌──────────────────────────────────────────────┐
@@ -28,8 +54,6 @@ That protocol is the engine abstraction: the shell currently implements it
 with WKWebView (see `brain/decisions/0008`); a dormant Rust/Servo host
 lives in `host/`, revivable behind the same boundary.
 
-The brain is the differentiator:
-
 - **Mods are OTP processes.** The supervisor can restart a crashing mod. Mods
   run with your user account’s privileges, not in an extension sandbox. Only
   run code you trust. Edit a mod’s `.ex` file to hot-swap its code.
@@ -40,6 +64,8 @@ The brain is the differentiator:
   Bowser and its saved apps quit.
 - **No extension store, ever.** You build the exact mod you want, the
   moment you want it (see `brain/decisions/0004`).
+
+</details>
 
 ## Build from source
 
@@ -69,6 +95,9 @@ Use a separate `BOWSER_HOME` to keep source-build tabs, mods, settings and
 website data separate from an installed Bowser. The API server, marketing
 website and production deployment are maintained in a separate private project;
 they are not required for this source-build workflow.
+
+<details>
+<summary>Keyboard shortcuts, saved apps, updates, and development profiles</summary>
 
 A browser window appears. Type an address or search term to start browsing in
 its first tab. `⌘T` opens a fresh tab with the address field focused.
@@ -163,10 +192,13 @@ dev brain with `bin/dev stop` first. The launcher prints the directory and
 log command; the directory stays available after stopping and can then be
 deleted. Plain `bin/dev start` keeps the usual seeded `~/.bowser-dev` profile.
 
+</details>
+
 ### Your first mod
 
 ```sh
-cp beam/example_mods/hello.ex ~/.bowser/mods/
+mkdir -p "${BOWSER_HOME:-$HOME/.bowser}/mods"
+cp beam/example_mods/hello.ex "${BOWSER_HOME:-$HOME/.bowser}/mods/"
 ```
 
 Running in under a second — no restart. Edit the file: it hot-swaps.
@@ -229,8 +261,8 @@ settled, and ADRs in `brain/decisions/` are reopened by filing an issue,
 not by building around them. Every change ships with tests:
 
 ```sh
-cd beam && mix test
-cd shell && swift test
+(cd beam && mix test)
+(cd shell && swift test)
 ```
 
 This repo is tracked with [beads](https://github.com/gastownhall/beads)
@@ -242,7 +274,7 @@ after the module-capable signed host is installed. See
 [the native rendering update boundary](docs/native-toolbar-updates.md) for signing,
 activation and restart behavior.
 
-## Contributing and license
+## License
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for development and checks. Source code
 is available under the [MIT license](LICENSE). Dependencies retain their own
