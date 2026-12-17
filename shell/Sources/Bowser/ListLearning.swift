@@ -68,7 +68,7 @@ import WebKit
                 guard !lists.isEmpty else { throw Failure.missing }
                 let alert = NSAlert()
                 alert.messageText = "Learn a live list"
-                alert.informativeText = context + "Save this address, list layout, visible filter labels and matching JSON field names in " + owner.profile.name +
+                alert.informativeText = context + "Save this address, list layout, visible filters and verified JSON read addresses and fields in " + owner.profile.name +
                     ". Bowser checks a fresh copy before saving.\n\n" + page.absoluteString
                 let picker = NSPopUpButton(frame: .zero, pullsDown: false)
                 for (i,list) in lists.enumerated() {
@@ -123,7 +123,7 @@ import WebKit
                 try self.library.save(recipe, account: account)
                 let done = NSAlert()
                 done.messageText = "⌘K  " + title
-                done.informativeText = recipe.feed == nil ? "Verified against the signed-in page. Bowser will read it again when you run this command." : "Verified against the website and its JSON feed. Bowser will use the feed first."
+                done.informativeText = recipe.operation?.direct != nil ? "Bowser verified a direct JSON read using this profile’s web session." : recipe.feed == nil ? "Verified against the signed-in page. Bowser will read it again when you run this command." : "Verified against the website and its JSON feed. Bowser will use the feed first."
                 if let query = ListVariant.prompt(for: recipe, lists: self.library.lists(account)) {
                     done.informativeText += "\n\nYou can now combine filters. Try “" + query + "” in ⌘K."
                 }
@@ -151,7 +151,7 @@ import WebKit
         }
         let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 410, height: 28), pullsDown: false)
         for item in lists {
-            let state = item.needsReview ? "Check source" : (item.automatic == true ? "Auto-learned" : (item.feed == nil ? "Page" : "JSON"))
+            let state = item.needsReview ? "Check source" : item.operation?.direct != nil ? "Direct read" : (item.automatic == true ? "Auto-learned" : (item.feed == nil ? "Page" : "JSON"))
             picker.addItem(withTitle: "\(item.name) · \(item.page.host ?? "") · \(state) · \(item.runs) runs")
         }
         alert.accessoryView = picker

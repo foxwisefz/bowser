@@ -311,7 +311,7 @@ import WebKit
         cancelChecks { $0.id == item.id }
         let count = filters?.count ?? 0
         let learned = count == 0 ? "" : (count == 1 ? " Learned one filter." : " Learned \(count) filters.")
-        let origin = operation == nil ? " links matched." : " links matched a JSON response."
+        let origin = operation?.direct != nil ? " links verified for direct reads." : operation == nil ? " links matched." : " links matched a JSON response."
         note(.saved, recipe.name, "\(rows.count)" + origin + learned,
              host: recipe.page.host ?? "", account: account, key: item.fingerprint)
         return recipe
@@ -386,7 +386,7 @@ extension ListSuggestions {
         alert.messageText = on ? "Stop auto-learning on \(host)?" : "Auto-learn commands on \(host)?"
         alert.informativeText = on
             ? "Forget this site’s suggestion history in \(profile.name). Saved commands stay in Learned lists."
-            : "When you revisit a list within 14 days, Bowser checks a fresh copy using your \(profile.name) session. Bowser compares visible items with same-site JSON reads. It saves the address, layout, filters and matching field names locally for ⌘K. Manage or forget commands in Learned lists."
+            : "When you revisit a list within 14 days, Bowser checks a fresh copy using your \(profile.name) session. Bowser compares visible items with same-site JSON reads. It saves the page, filters and verified JSON read addresses and field names locally. ⌘K can refresh these lists directly using this profile’s session. Manage or forget commands in Learned lists."
         alert.addButton(withTitle: on ? "Stop and forget" : "Allow on this site")
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn {

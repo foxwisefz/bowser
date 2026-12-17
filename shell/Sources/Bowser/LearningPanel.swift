@@ -106,6 +106,21 @@ struct LearningPanel: View {
                     Text("Turn on Auto-learn for this site in \(profile.name) to discover commands as you browse.")
                         .foregroundStyle(.secondary)
                 }
+                if !lists.isEmpty {
+                    Text("Ask in ⌘K").font(.headline)
+                    ForEach(lists.filter { !$0.needsReview }.suffix(5)) { list in
+                        Button { run("Show " + list.name) } label: {
+                            HStack {
+                                Text(list.name).lineLimit(2).multilineTextAlignment(.leading)
+                                Spacer()
+                                Text(list.operation?.direct != nil ? "Direct" : list.feed != nil ? "Feed" : "Page")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Image(systemName: "arrow.up.right")
+                            }
+                            .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }
                 if !ListOperation.reviewSources(lists).isEmpty {
                     Button("Which PRs need my review?") { run("Which PRs need my review?") }.buttonStyle(.link)
                 }

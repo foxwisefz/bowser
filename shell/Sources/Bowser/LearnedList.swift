@@ -112,7 +112,18 @@ struct LearnedList: Codable, Equatable, Identifiable, Sendable {
                                                script: try readScript(), refineList: { web, candidates in
             let visible = try self.region(candidates)
             let match = await ListOperation.match(web, sample: visible.rows)
-            return [try self.enrich(visible, using: match)]
+            var region = try self.enrich(visible, using: match)
+            if !Task.isCancelled, let mapping = region.operation, let address = match?.endpoint,
+               let endpoint = URL(string: address), store.isPersistent,
+               ListRead.allowed(endpoint, page: self.page) {
+                let read = ListRead(endpoint: endpoint, source: self.page)
+                if let rows = try? await read.read(web, list: self, mapping: mapping, verify: true),
+                   rows.count >= 2,
+                   rows.count == region.rows.count, rows.allSatisfy(region.rows.contains) {
+                    region.operation?.direct = read
+                }
+            }
+            return [region]
         })
         return lists[0]
     }
@@ -120,7 +131,7 @@ struct LearnedList: Codable, Equatable, Identifiable, Sendable {
     func enrich(_ visible: Candidate, using match: ListOperation.Match?) throws -> Candidate {
         guard let match, match.urls == visible.rows.map({ $0.url.absoluteString }),
               match.states.count == visible.rows.count,
-              operation == match.schema || (operation == nil && visible.rows.count >= 2) else {
+              operation?.fields == match.schema || (operation == nil && visible.rows.count >= 2) else {
             if operation?.state != nil || operation?.review != nil { throw SiteActionError.incomplete }
             return visible
         }
@@ -141,10 +152,23 @@ struct LearnedList: Codable, Equatable, Identifiable, Sendable {
         try await renderedRegion(store).rows
     }
 
+    @MainActor func liveRegion(_ store: WKWebsiteDataStore) async throws -> Candidate {
+        try Task.checkCancellation()
+        if !needsReview, store.isPersistent, let mapping = operation, let read = mapping.direct,
+           let rows = try? await read.execute(store, list: self, mapping: mapping) {
+            // Only state/status have independent row-level evidence in this mapping.
+            let checked = (filters ?? [:]).filter { ["state", "status"].contains($0.key) &&
+                rows.allSatisfy { $0.state != nil } }
+            return Candidate(kind: kind, heading: heading, rows: rows, filters: checked, operation: mapping)
+        }
+        try Task.checkCancellation()
+        return try await renderedRegion(store)
+    }
+
     @MainActor func run(_ store: WKWebsiteDataStore) async throws -> [Row] {
         if operation?.state == nil, operation?.review == nil, let feed, let rows = try? await feed.read(page: page, route: route), !rows.isEmpty { return rows }
         try Task.checkCancellation()
-        return try await rendered(store)
+        return try await liveRegion(store).rows
     }
 
     @MainActor static func inspect(_ web: WKWebView) async throws -> Snapshot {

@@ -79,17 +79,18 @@ import WebKit
 
     func results(_ recipe: LearnedList, profile: Profile, store: WKWebsiteDataStore) async -> [CommandPaletteState.Live] {
         let account = profile.siteAccount
-        guard lists(account).contains(where: { $0.id == recipe.id }) else { return [] }
+        guard store.isPersistent, store.identifier == profile.dataStore.identifier,
+              lists(account).contains(where: { $0.id == recipe.id && $0.page == recipe.page }) else { return [] }
         var discovered: ListOperation?
         let rows: [LearnedList.Row]?
-        if recipe.operation == nil && recipe.feed == nil {
-            let region = try? await recipe.renderedRegion(store)
+        if recipe.feed == nil || recipe.operation?.direct != nil {
+            let region = try? await recipe.liveRegion(store)
             rows = region?.rows
             discovered = region?.operation
         } else { rows = try? await recipe.run(store) }
         guard !Task.isCancelled, var current = lists(account).first(where: { $0.id == recipe.id }) else { return [] }
         if let rows, !rows.isEmpty {
-            current.operation = discovered ?? current.operation
+            if recipe.feed == nil || recipe.operation?.direct != nil { current.operation = discovered }
             current.runs += 1
             current.verified = Date()
             current.needsReview = false

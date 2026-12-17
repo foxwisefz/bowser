@@ -1,13 +1,20 @@
 import WebKit
 
-/// Only the field mapping survives verification. WebKit issues the site's
-/// original requests on a fresh page load. No request is reconstructed.
+/// A response mapping can acquire a direct read only after independent verification.
+/// The page-world observer cannot authorize a request on its own.
 struct ListOperation: Codable, Equatable, Sendable {
     let collection: String
     let title: String
     let link: String
     let state: String?
     var review: String?
+    var direct: ListRead?
+
+    var fields: Self {
+        var copy = self
+        copy.direct = nil
+        return copy
+    }
 
     static func reviewQuery(_ query: String) -> Bool {
         let phrase = LearnedList.normalize(query).trimmingCharacters(in: .punctuationCharacters)
@@ -30,6 +37,7 @@ struct ListOperation: Codable, Equatable, Sendable {
         let urls: [String]
         let states: [String]
         let reviews: [Bool]
+        var endpoint: String?
     }
 
     // Installed only in the temporary verification view. Keep a bounded
@@ -42,7 +50,7 @@ struct ListOperation: Codable, Equatable, Sendable {
         catch { return false }
       }
       const json = type => /^application\/(?:[\w.-]+\+)?json(?:\s*;|$)/i.test(type||'')
-      const array = (rows,collection) => {
+      const array = (rows,collection,endpoint) => {
         if (!Array.isArray(rows)||!rows.length||rows.length>80||batches.length>=8) return
         const mapped = rows.map(r=>{
           if (!r || typeof r!=='object') return null
@@ -54,14 +62,14 @@ struct ListOperation: Codable, Equatable, Sendable {
           return {links,titles,fields}
         })
         if(mapped.every(r=>r && Object.values(r.links).some(v=>typeof v==='string') &&
-                              Object.values(r.titles).some(v=>typeof v==='string'))) batches.push({collection,mapped})
+                              Object.values(r.titles).some(v=>typeof v==='string'))) batches.push({collection,mapped,endpoint})
       }
-      function remember(data) {
+      function remember(data,endpoint) {
         if (!data || batches.length>=8) return
-        if (Array.isArray(data)) return array(data,'')
+        if (Array.isArray(data)) return array(data,'',endpoint)
         for (const name of Object.keys(data).slice(0,32)) {
           if (!/^[a-zA-Z_][a-zA-Z0-9_-]{0,39}$/.test(name)) continue
-          array(data[name],name)
+          array(data[name],name,endpoint)
         }
       }
       const send = window.fetch
@@ -81,14 +89,14 @@ struct ListOperation: Codable, Equatable, Sendable {
             if(size>524288) { reader.cancel(); return }
             text+=decoder.decode(value,{stream:true})
           }
-          remember(JSON.parse(text+decoder.decode()))
+          remember(JSON.parse(text+decoder.decode()),r.url)
         }).catch(()=>{})
         return promise
       }
       const open=XMLHttpRequest.prototype.open, active=new WeakMap()
       XMLHttpRequest.prototype.open=function(method,url) {
         const result=open.apply(this,arguments)
-        const stamp={}
+        const stamp={url:new URL(url,document.baseURI).href}
         active.set(this,stamp)
         if(String(method).toUpperCase()==='GET' && own(new URL(url,document.baseURI).href)) {
           this.addEventListener('load',function(){
@@ -96,7 +104,7 @@ struct ListOperation: Codable, Equatable, Sendable {
               if(active.get(this)!==stamp || !remaining || this.status!==200 || !own(this.responseURL) || !json(this.getResponseHeader('content-type'))) return
               remaining--
               const text=this.responseType==='json'?JSON.stringify(this.response):this.responseText
-              if(text && text.length<=524288) remember(JSON.parse(text))
+              if(text && text.length<=524288) remember(JSON.parse(text),this.responseURL===stamp.url?stamp.url:null)
             } catch {}
           },{once:true})
         }
@@ -106,7 +114,7 @@ struct ListOperation: Codable, Equatable, Sendable {
       const href = s => {try {return typeof s==='string'?new URL(s,location.href).href:null} catch {return null}}
       window.__bowserListMatch = sample => {
         const matches=[]
-        for (const {collection,mapped} of batches) {
+        for (const {collection,mapped,endpoint} of batches) {
           if(mapped.length!==sample.length) continue
           for(const link of Object.keys(mapped[0].links)) {
             const rows=sample.map(s=>mapped.find(r=>href(r.links[link])===s.url))
@@ -115,7 +123,7 @@ struct ListOperation: Codable, Equatable, Sendable {
             if(!title) continue
             const state=['state','status'].find(k=>rows.every(r=>typeof r.fields[k]==='string' && /^[a-zA-Z][a-zA-Z _-]{0,31}$/.test(r.fields[k])))
             const review=Object.keys(rows[0].fields).find(k=>k!=='state' && k!=='status' && rows.every(r=>typeof r.fields[k]==='boolean'))
-            matches.push({schema:{collection,title,link,state,review},urls:sample.map(s=>s.url),
+            matches.push({endpoint,schema:{collection,title,link,state,review},urls:sample.map(s=>s.url),
                           reviews:review?rows.map(r=>r.fields[review]):[],
                           states:rows.map(r=>state?r.fields[state].trim().toLowerCase():'')})
             break
@@ -131,7 +139,7 @@ struct ListOperation: Codable, Equatable, Sendable {
         guard let text = try? await web.callAsyncJavaScript("const result=window.__bowserListMatch?.(sample); return typeof result==='string'?result:null",
              arguments: ["sample": rows], in: nil, contentWorld: .page) as? String,
               text.utf8.count < 128000, let match = try? JSONDecoder().decode(Match.self, from: Data(text.utf8)),
-              match.urls == sample.map({ $0.url.absoluteString }), match.states.count == sample.count,
+              match.schema.direct == nil, match.urls == sample.map({ $0.url.absoluteString }), match.states.count == sample.count,
               match.schema.collection.range(of: #"^(?:[a-zA-Z_][a-zA-Z0-9_-]{0,39})?$"#, options: .regularExpression) != nil,
               ["title","name","summary","subject"].contains(match.schema.title),
               ["href","link","html_url","url","links.html.href"].contains(match.schema.link),

@@ -18,6 +18,8 @@ import BowserSurfaceKit
     private weak var target: BrowserWindowController?
     private weak var destinationTab: EngineView?
     private var targetURL = ""
+    private var intentLists = [LearnedList]()
+    private var intentTask: Task<Void, Never>?
     private var variants = [ListVariant]()
     private var historyQuery: String?
     private var historyTask: Task<Void, Never>?
@@ -59,6 +61,8 @@ import BowserSurfaceKit
             if let item = local ?? suggestions.first { state.suggestedCommand = item.command }
         }
         if !state.opensInCurrentTab, ListLearning.shared.teaching(source) { state.suggestedCommand = "learn" }
+        intentTask?.cancel()
+        intentLists = []
         variants = []
         state.siteResults = []
         state.historyResults = []
@@ -92,6 +96,7 @@ import BowserSurfaceKit
     }
 
     func hide() {
+        intentTask?.cancel()
         historyTask?.cancel()
         state.modScope.freeze()
         panel?.orderOut(nil)
@@ -252,7 +257,15 @@ import BowserSurfaceKit
       guard state.liveResults?.contains(live) == true, state.profile == target.profile.id else { return }
       switch live.action {
       case .variant(let index):
-        guard variants.indices.contains(index), let key = historyQuery else { return }
+        guard let key = historyQuery else { return }
+        if intentLists.indices.contains(index) {
+            let recipe = intentLists[index]
+            guard ListLibrary.shared.lists(target.profile.siteAccount).contains(where: { $0.id == recipe.id && !$0.needsReview }) else { return hide() }
+            loadSaved(recipe, owner: target, key: key)
+            state.refresh()
+            return
+        }
+        guard variants.indices.contains(index) else { return }
         loadVariant(variants[index], owner: target, key: key)
         state.refresh()
       case .learning:
@@ -383,7 +396,7 @@ import BowserSurfaceKit
                 guard !Task.isCancelled, self?.historyQuery == key, self?.target?.activeTab === tab,
                       self?.target?.profile.siteAccount == account,
                       ListLibrary.shared.lists(account).contains(where: { $0.id == list.id }) else { return }
-                let region = try? await list.renderedRegion(store)
+                let region = try? await list.liveRegion(store)
                 guard !Task.isCancelled else { return }
                 let requested = region?.rows.filter { $0.needsReview == true } ?? []
                 for row in requested where seen.insert(row.url).inserted {
@@ -400,12 +413,51 @@ import BowserSurfaceKit
         }
     }
 
+    private func loadSaved(_ recipe: LearnedList, owner: BrowserWindowController, key: String) {
+        let profile = owner.profile
+        guard let source = owner.activeTab, source.profileId == profile.id, source.usesPersistentDataStore else { return }
+        let store = source.webView.configuration.websiteDataStore
+        historyTask?.cancel()
+        state.liveResults = [.init("Refreshing " + recipe.name + "…", recipe.page.host ?? "", "Live", .waiting)]
+        historyTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            guard self?.historyQuery == key, self?.target?.activeTab === source,
+                  self?.target?.profile.siteAccount == profile.siteAccount else { return }
+            let rows = await ListLibrary.shared.results(recipe, profile: profile, store: store)
+            guard !Task.isCancelled, let self, self.historyQuery == key, self.target?.activeTab === source,
+                  self.target?.profile.siteAccount == profile.siteAccount else { return }
+            self.state.liveResults = rows
+            self.state.refresh()
+        }
+    }
+
+    private func suggestLists(_ query: String, owner: BrowserWindowController, key: String) {
+        let account = owner.profile.siteAccount
+        guard ListIntent.accepts(query), let source = owner.activeTab, source.usesPersistentDataStore,
+              !ListLibrary.shared.lists(account).isEmpty else { return }
+        intentTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            let found = await ListIntent.resolve(query, lists: ListLibrary.shared.lists(account))
+            guard !Task.isCancelled, let self, self.historyQuery == key, self.target?.activeTab === source,
+                  self.target?.profile.siteAccount == account, self.state.liveResults == nil else { return }
+            let valid = Set(ListLibrary.shared.lists(account).filter { !$0.needsReview }.map(\.id))
+            self.intentLists = found.filter { valid.contains($0.id) }
+            guard !self.intentLists.isEmpty else { return }
+            self.state.liveResults = self.intentLists.enumerated().map { index, list in
+                .init(list.name, (list.page.host ?? "") + " · " + owner.profile.name, "Learned", .variant(index))
+            }
+            self.state.refresh()
+        }
+    }
+
     private func searchHistory(_ query: String) {
         let scope = state.scope
         let key = state.profile + "\n" + scope.rawValue + "\n" + query
         guard historyQuery != key else { return }
         historyQuery = key
         historyTask?.cancel()
+        intentTask?.cancel()
+        intentLists = []
         variants = []
         state.siteResults = []
         state.historyResults = []
@@ -435,16 +487,7 @@ import BowserSurfaceKit
         if scope == .all, !state.opensInCurrentTab, !query.hasPrefix(":"), let owner = target,
            let source = owner.activeTab, source.usesPersistentDataStore,
            let recipe = ListLibrary.shared.lists(owner.profile.siteAccount).first(where: { $0.matches(query) }) {
-            let profile = owner.profile
-            let store = source.webView.configuration.websiteDataStore
-            state.liveResults = [.init("Refreshing " + recipe.name + "…", recipe.page.host ?? "", "Live", .waiting)]
-            historyTask = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
-                let rows = await ListLibrary.shared.results(recipe, profile: profile, store: store)
-                guard !Task.isCancelled, let self, self.historyQuery == key else { return }
-                self.state.liveResults = rows
-                self.state.refresh()
-            }
+            loadSaved(recipe, owner: owner, key: key)
             return
         }
         if scope == .all, !state.opensInCurrentTab, !query.hasPrefix(":"), let owner = target,
@@ -461,6 +504,7 @@ import BowserSurfaceKit
                 return
             }
         }
+        if scope == .all, !state.opensInCurrentTab, let owner = target { suggestLists(query, owner: owner, key: key) }
         guard scope == .history || (scope == .all && query.count >= 2 && !query.hasPrefix(":")) else { return }
         let profile = state.profile
         state.historyLoading = true

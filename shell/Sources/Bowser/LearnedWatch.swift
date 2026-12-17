@@ -51,7 +51,12 @@ extension WatchLibrary {
             ListLibrary.shared.lists(account).first { $0.id == rule.recipeID && $0.page.absoluteString == source.url }
         }
         guard let list = recipe() else { throw WatchCollector.CheckError(message: "List forgotten. Remove this source.") }
-        let region = try await list.renderedRegion(profile.dataStore)
+        let region: LearnedList.Candidate
+        if (list.filters ?? [:]).keys.allSatisfy({ ["state", "status"].contains($0) }) {
+            region = try await list.liveRegion(profile.dataStore)
+        } else {
+            region = try await list.renderedRegion(profile.dataStore)
+        }
         try Task.checkCancellation()
         guard recipe() != nil, !region.rows.isEmpty,
               (list.filters ?? [:]).allSatisfy({ region.filters?[$0.key] == $0.value }),

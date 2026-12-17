@@ -390,7 +390,7 @@ struct PaletteRequest {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        if modifiers == .command, [36, 76].contains(event.keyCode), model.liveResults != nil {
+        if modifiers == .command, [36, 76].contains(event.keyCode), model.liveResults != nil, !results.contains(where: { $0.live == nil }) {
             if let repo = results.first(where: { switch $0.live?.action { case .repository, .source: return true; default: return false } }) {
                 model.choose(repo)
             }
@@ -398,7 +398,7 @@ struct PaletteRequest {
         }
         if modifiers == .command, [36, 76].contains(event.keyCode), showsFilters, model.scope == .all,
            let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText(),
-           let direct = results.first(where: { $0.tab == nil && $0.history == nil && !$0.query.hasPrefix(":") }) {
+           let direct = results.first(where: { $0.live == nil && $0.tab == nil && $0.history == nil && !$0.query.hasPrefix(":") }) {
             model.choose(direct)
             return true
         }
@@ -531,14 +531,20 @@ struct PaletteRequest {
             results.insert(Result(tab: nil, query: ":" + name), at: min(1, results.count))
         }
         if let live = model.liveResults {
-            results = live.map { Result(live: $0, query: query) }
+            let choices = live.map { Result(live: $0, query: query) }
+            if !live.isEmpty && live.allSatisfy({ if case .variant = $0.action { return true }; return false }) {
+                results.insert(contentsOf: choices, at: 0)
+            } else {
+                results = choices
+            }
         }
 
         // Only a fast site completion may replace the implicit search default.
         // Preserve deliberate keyboard/mouse selection as slower results arrive.
         let preferSite = !userSelected && model.scope == .all && !model.siteResults.isEmpty
         let preserved = previous.flatMap { prior in results.firstIndex { $0.destination == prior.destination } }
-        let selection = preferSite ? 0 : preserved ?? model.selected
+        let preferList = !userSelected && previous?.tab == nil && previous?.live == nil && results.first?.live != nil
+        let selection = preferSite || preferList ? 0 : preserved ?? model.selected
         let explicit = userSelected && preserved != nil
         refreshing = true
         defer { refreshing = false }
@@ -605,7 +611,7 @@ struct PaletteRequest {
             case .source: return "↩  Open source"
             case .open: return "↑↓  Select     ↩  Open PR     ⌘↩  Dashboard"
             case .repository: return "↩  Open Bitbucket"
-            case .variant: return "↑↓  Choose a list    ↩  Check filters"
+            case .variant: return "↑↓  Choose a list    ↩  Run list"
             case .waiting: return "Esc  Cancel"
             }
         }
