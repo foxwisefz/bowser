@@ -24,6 +24,22 @@ public final class HistoryStore {
         CREATE INDEX IF NOT EXISTS recent ON records(seen);
         CREATE INDEX IF NOT EXISTS record_urls ON records(url,seen DESC);
         CREATE INDEX IF NOT EXISTS record_models ON records(model);
+        CREATE TABLE IF NOT EXISTS encounters (
+          id TEXT NOT NULL, seen REAL NOT NULL, PRIMARY KEY(id,seen)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS encounters_recent ON encounters(seen);
+        CREATE TRIGGER IF NOT EXISTS post_first AFTER INSERT ON records WHEN new.id LIKE 'post:%' BEGIN
+          INSERT OR IGNORE INTO encounters VALUES(new.id,new.seen);
+        END;
+        CREATE TRIGGER IF NOT EXISTS post_seen AFTER UPDATE OF seen ON records
+          WHEN new.id LIKE 'post:%' AND new.seen>old.seen BEGIN
+          DELETE FROM encounters WHERE id=new.id AND seen>new.seen-60;
+          INSERT OR IGNORE INTO encounters VALUES(new.id,new.seen);
+          DELETE FROM encounters WHERE id=new.id AND seen < (
+            SELECT seen FROM encounters WHERE id=new.id ORDER BY seen DESC LIMIT 1 OFFSET 11);
+        END;
+        CREATE TRIGGER IF NOT EXISTS post_deleted AFTER DELETE ON records WHEN old.id LIKE 'post:%' BEGIN
+          DELETE FROM encounters WHERE id=old.id;
+        END;
         CREATE TABLE IF NOT EXISTS visits (id TEXT PRIMARY KEY, url TEXT NOT NULL, title TEXT NOT NULL, host TEXT NOT NULL, seen REAL NOT NULL, preview BLOB);
         CREATE INDEX IF NOT EXISTS visits_recent ON visits(seen DESC);
         CREATE INDEX IF NOT EXISTS visits_urls ON visits(url);
@@ -37,6 +53,11 @@ public final class HistoryStore {
         """)
         // Populate the normalized host once for content saved before visit logging.
         try transaction {
+            let visitColumns = try statement("PRAGMA table_info(visits)")
+            var hasTypedHost = false
+            while sqlite3_step(visitColumns) == SQLITE_ROW { if string(visitColumns, 1) == "typed_host" { hasTypedHost = true } }
+            sqlite3_finalize(visitColumns)
+            if !hasTypedHost { try execute("ALTER TABLE visits ADD COLUMN typed_host TEXT") }
             let columns = try statement("PRAGMA table_info(records)")
             var hasHost = false
             while sqlite3_step(columns) == SQLITE_ROW { if string(columns, 1) == "host" { hasHost = true } }
@@ -88,7 +109,7 @@ public final class HistoryStore {
 
     public func ingest(_ raw: HistoryRecord) throws {
         guard let record = raw.validated() else { throw Failure.invalidRecord }
-        let stmt = try statement("INSERT INTO records(id,url,title,text,appearance,seen,image,host) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET seen=MAX(seen,excluded.seen)")
+        let stmt = try statement("INSERT INTO records(id,url,title,text,appearance,seen,image,host) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET seen=MAX(seen,excluded.seen),image=COALESCE(records.image,excluded.image),model=CASE WHEN records.image IS NULL AND excluded.image IS NOT NULL THEN NULL ELSE records.model END")
         defer { sqlite3_finalize(stmt) }
         bind(record.key, 1, stmt); bind(record.url, 2, stmt); bind(record.title, 3, stmt)
         bind(record.text, 4, stmt); bind(record.appearance, 5, stmt)
@@ -99,6 +120,9 @@ public final class HistoryStore {
     public func prune(days: Int, now: Date = Date(), budget: Int64 = HistoryStore.budget, limit: Int = HistoryStore.recordLimit) throws {
         let expiration = now.addingTimeInterval(-Double(max(1, min(days, 365))) * 86400).timeIntervalSince1970
         try transaction {
+            let observations = try statement("DELETE FROM encounters WHERE seen < ?")
+            defer { sqlite3_finalize(observations) }
+            sqlite3_bind_double(observations, 1, expiration); try step(observations)
             let expired = try statement("DELETE FROM records WHERE seen < ?")
             defer { sqlite3_finalize(expired) }
             sqlite3_bind_double(expired, 1, expiration); try step(expired)
@@ -200,6 +224,9 @@ public final class HistoryStore {
                 let domain = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 guard !domain.isEmpty else { return }
                 let predicate = " WHERE host=? OR host LIKE ? ESCAPE '\\'"
+                let aliases = try statement("UPDATE visits SET typed_host=NULL WHERE typed_host=? OR typed_host LIKE ? ESCAPE '\\'")
+                defer { sqlite3_finalize(aliases) }
+                bind(domain, 1, aliases); bind("%." + Self.likeLiteral(domain), 2, aliases); try step(aliases)
                 for table in ["records", "visits"] {
                     let stmt = try statement("DELETE FROM " + table + predicate)
                     defer { sqlite3_finalize(stmt) }
@@ -269,13 +296,74 @@ public final class HistoryStore {
 
     /// A navigation identity is independent of the URL/content hash. Repeated visits
     /// survive deduplication of the much larger captured-content records.
-    public func visit(id: String, record: HistoryRecord) throws {
+    public func visit(id: String, record: HistoryRecord, typedHost: String? = nil) throws {
         guard UUID(uuidString: id) != nil, let value = record.validated(requireContent: false), value.seen.timeIntervalSince1970.isFinite else { throw Failure.invalidRecord }
-        let stmt = try statement("INSERT INTO visits(id,url,title,host,seen) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title WHERE visits.url=excluded.url")
+        let stmt = try statement("INSERT INTO visits(id,url,title,host,seen,typed_host) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title WHERE visits.url=excluded.url")
         defer { sqlite3_finalize(stmt) }
         bind(id, 1, stmt); bind(value.url, 2, stmt); bind(value.title, 3, stmt)
         bind(URL(string: value.url)?.host?.lowercased() ?? "", 4, stmt)
-        sqlite3_bind_double(stmt, 5, value.seen.timeIntervalSince1970); try step(stmt)
+        sqlite3_bind_double(stmt, 5, value.seen.timeIntervalSince1970)
+        if let typedHost { bind(typedHost, 6, stmt) }
+        try step(stmt)
+    }
+
+    /// Only complete origins. Reopening the most recent URL could replay an
+    /// OAuth callback, an old search, or an individual message from an inbox.
+    public func sites(matching input: String, days: Int, exclusions: [String]) throws -> [HistoryRecord] {
+        let query = input.lowercased()
+        guard (2...253).contains(query.count), query.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." }) else { return [] }
+        let stmt = try statement("""
+            SELECT host, typed_host, count(*), max(seen) FROM visits
+            WHERE seen >= ? AND (url = 'https://' || host OR url LIKE 'https://' || host || '/%' OR typed_host IS NOT NULL)
+            GROUP BY host, typed_host
+            """)
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, Date().addingTimeInterval(-Double(max(1, min(days, 365))) * 86400).timeIntervalSince1970)
+        struct Site {
+            var host: String
+            var visits = 0
+            var typed = 0
+            var seen = 0.0
+        }
+        var sites: [String: Site] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let final = string(stmt, 0), typed = string(stmt, 1)
+            guard HistoryPolicy.permits("https://" + final, exclusions: exclusions) else { continue }
+            for host in Set([final, typed]) where !host.isEmpty {
+                guard HistoryPolicy.permits("https://" + host, exclusions: exclusions) else { continue }
+                var site = sites[host] ?? Site(host: host)
+                let count = Int(sqlite3_column_int(stmt, 2))
+                site.visits += count
+                if typed == host { site.typed += count }
+                site.seen = max(site.seen, sqlite3_column_double(stmt, 3))
+                sites[host] = site
+            }
+        }
+        var matches: [(site: Site, score: Int)] = []
+        for site in sites.values {
+            let host = site.host.hasPrefix("www.") ? String(site.host.dropFirst(4)) : site.host
+            let labels = host.split(separator: ".")
+            let score: Int
+            if host == query || host.hasPrefix(query + ".") { score = 4 }
+            else if host.hasPrefix(query) || site.host.hasPrefix(query) { score = 3 }
+            // A recurring service subdomain can be known by its parent initial
+            // plus its name, e.g. mail.example.com → email.
+            else if labels.count == 3, site.visits >= 2, query.count >= 3,
+                    let initial = labels[1].first, (String(initial) + labels[0]).hasPrefix(query) { score = 2 }
+            else { continue }
+            matches.append((site, score))
+        }
+        return matches.sorted {
+            let a = $0.site, b = $1.site
+            if $0.score != $1.score { return $0.score > $1.score }
+            if a.typed != b.typed { return a.typed > b.typed }
+            if a.visits != b.visits { return a.visits > b.visits }
+            if a.seen != b.seen { return a.seen > b.seen }
+            return a.host < b.host
+        }.prefix(3).map {
+            HistoryRecord(url: "https://" + $0.site.host + "/", title: $0.site.host, text: "",
+                          seen: Date(timeIntervalSince1970: $0.site.seen))
+        }
     }
 
     public func preview(id: String, data: Data) throws {
@@ -303,7 +391,13 @@ public final class HistoryStore {
                 }
             }
             if !records.isEmpty {
-                let record = try statement("DELETE FROM records WHERE id=?")
+                // Historic feed cards can have many layout variants for one post.
+                let record = try statement("""
+                    DELETE FROM records WHERE id=?1 OR url IN (
+                      SELECT url FROM records WHERE id=?1 AND
+                        (id LIKE 'post:%' OR (host IN ('x.com','www.x.com') AND url GLOB 'https://*/status/[0-9]*'))
+                    )
+                    """)
                 defer { sqlite3_finalize(record) }
                 for id in records {
                     sqlite3_reset(record); bind(id, 1, record); try step(record)
@@ -317,9 +411,92 @@ public final class HistoryStore {
         value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_")
     }
 
+    /// Search individual permalinks independently of visits, including older
+    /// X article fragments that predate structured capture. Fetch blobs only
+    /// after ranking so a busy feed cannot load its entire image cache.
+    public func recall(_ query: RecallQuery, textVector: [Float]? = nil, imageVector: [Float]? = nil,
+                       after: Date? = nil, before: Date? = nil, host: String = "", limit: Int = 60) throws -> [HistoryHit] {
+        let text = try textVector.map(Self.normalized)
+        let visual = try imageVector.map(Self.normalized)
+        let terms = query.terms
+        let columns = text == nil && visual == nil ? "NULL,NULL" : "embedding,image_embedding"
+        let statementSQL = """
+        SELECT id,url,title,text,
+          CASE WHEN seen < ?2 THEN seen ELSE (SELECT max(e.seen) FROM encounters e WHERE e.id=records.id AND e.seen < ?2) END AS encountered,
+          appearance,\(columns),model FROM records
+        WHERE (appearance IN ('X post','Feed post','Gmail thread') OR
+               (host IN ('x.com','www.x.com') AND url GLOB 'https://*/status/[0-9]*'))
+          AND encountered >= ?1 AND (?3='' OR host=?3 OR host LIKE ?4 ESCAPE '\\')
+        ORDER BY encountered DESC
+        """
+        let stmt = try statement(statementSQL)
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, after?.timeIntervalSince1970 ?? -Double.greatestFiniteMagnitude)
+        sqlite3_bind_double(stmt, 2, before?.timeIntervalSince1970 ?? Double.greatestFiniteMagnitude)
+        bind(host.lowercased(), 3, stmt)
+        bind("%." + Self.likeLiteral(host.lowercased()), 4, stmt)
+        func similarity(_ vector: [Float]?, column: Int32) -> Double {
+            guard let vector, let bytes = data(stmt, column), bytes.count == HistoryModel.dimensions * 4 else { return 0 }
+            var values = [Float](repeating: 0, count: HistoryModel.dimensions)
+            _ = values.withUnsafeMutableBytes { bytes.copyBytes(to: $0) }
+            var score: Float = 0
+            vDSP_dotpr(vector, 1, values, 1, &score, vDSP_Length(values.count))
+            return Double(score)
+        }
+        var best = [String: (id: String, score: Double, seen: Double)]()
+        var status = sqlite3_step(stmt)
+        while status == SQLITE_ROW {
+            defer { status = sqlite3_step(stmt) }
+            let url = string(stmt, 1)
+            let structured = ["X post","Feed post","Gmail thread"].contains(string(stmt, 5))
+            let seen = sqlite3_column_double(stmt, 4)
+            var score = 0.0
+            if !query.isEmpty {
+                let haystack = (string(stmt, 2) + " " + string(stmt, 3) + " " + url).lowercased()
+                let matches = terms.filter { haystack.contains($0) }.count
+                let indexed = string(stmt, 8) == HistoryModel.version
+                let concept = indexed ? similarity(text, column: 6) : 0
+                let image = indexed ? similarity(visual ?? text, column: 7) : 0
+                guard matches > 0 || concept >= 0.30 || image >= 0.30 else { continue }
+                score = Double(matches) / Double(max(1, terms.count)) + max(0, concept) + max(0, image) * (visual == nil ? 0.5 : 1.5)
+            }
+            if structured && !query.isEmpty { score += 0.04 }
+            if let previous = best[url], previous.score >= score { continue }
+            best[url] = (string(stmt, 0), score, seen)
+        }
+        guard status == SQLITE_DONE else { throw Failure.database }
+        let row = try statement("SELECT url,title,text,appearance,seen,image FROM records WHERE id=?")
+        defer { sqlite3_finalize(row) }
+        let dates = try statement("SELECT seen FROM encounters WHERE id=? ORDER BY seen DESC LIMIT 12")
+        defer { sqlite3_finalize(dates) }
+        let ranked = best.values.sorted { $0.score == $1.score ? $0.seen > $1.seen : $0.score > $1.score }
+        var hits = [HistoryHit]()
+        for hit in ranked.prefix(max(1, min(limit, Self.recordLimit))) {
+            sqlite3_reset(row); bind(hit.id, 1, row)
+            if sqlite3_step(row) == SQLITE_ROW {
+                var post = record(row)
+                post.seen = Date(timeIntervalSince1970: hit.seen)
+                var result = HistoryHit(id: hit.id, record: post, score: hit.score)
+                if post.isPost {
+                    sqlite3_reset(dates); bind(hit.id, 1, dates)
+                    var encounters = [Date]()
+                    while sqlite3_step(dates) == SQLITE_ROW {
+                        encounters.append(Date(timeIntervalSince1970: sqlite3_column_double(dates, 0)))
+                    }
+                    result.encounters = encounters
+                }
+                hits.append(result)
+            }
+        }
+        return hits
+    }
+
     /// No model is loaded for browsing, date/site filtering, or ordinary text search.
     /// Content captured before visit logging is explicitly returned as saved content.
     public func browse(query: String = "", after: Date? = nil, before: Date? = nil, host: String = "", limit: Int = 60) throws -> [HistoryHit] {
+        if let recall = RecallQuery(query) {
+            return try self.recall(recall, after: after, before: before, host: host, limit: limit)
+        }
         let query = String(query.prefix(512)).trimmingCharacters(in: .whitespacesAndNewlines)
         let terms = query.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.prefix(20)
         let match = terms.isEmpty ? "\"\"" : terms.map { "\"\($0)\"*" }.joined(separator: " AND ")

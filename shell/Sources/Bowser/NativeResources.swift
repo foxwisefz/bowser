@@ -37,6 +37,7 @@ import Foundation
     private(set) var applying = false
     var emit: ([String: Any]) -> Void = { BrainBridge.shared.send($0) }
     private var pending: [(String, [String: Any])] = []
+    var hasPendingIntents: Bool { !pending.isEmpty }
     var shouldCoordinate: Bool { enabled && !applying && SiteAppConfiguration.current == nil }
     @discardableResult func request(_ intent: [String: Any]) -> Bool {
         guard shouldCoordinate, pending.count < 256 else { return false }
@@ -62,11 +63,13 @@ import Foundation
     func snapshot() -> [String: Any] {
         let windows: [[String: Any]] = BrowserWindowController.all.map { host in
             ["id": host.resourceID, "profile": host.profile.id,
-             "tabs": host.tabs.map(\.webviewId), "panes": host.websiteLayout?.ids ?? [], "active": host.activeTab?.webviewId ?? 0]
+             "tabs": host.tabs.map(\.webviewId), "panes": host.websiteLayout?.ids ?? [], "active": host.activeTab?.webviewId ?? 0,
+             "focus_history": host.focusedTabIDs]
         }
-        let data = (try? JSONSerialization.data(withJSONObject: ["windows":windows, "downloads":NativeDownloads.shared.snapshot], options: [.sortedKeys])) ?? Data()
+        let downloads = NativeDownloads.shared.snapshot
+        let data = (try? JSONSerialization.data(withJSONObject: ["windows":windows, "downloads":downloads], options: [.sortedKeys])) ?? Data()
         let revision = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        return ["version": 1, "session": journal.session, "next": journal.next, "revision": revision, "windows": windows, "downloads":NativeDownloads.shared.snapshot]
+        return ["version": 1, "session": journal.session, "next": journal.next, "revision": revision, "windows": windows, "downloads":downloads]
     }
     func apply(_ message: [String: Any]) -> [String: Any] {
         journal.apply(message) { command in
@@ -91,6 +94,7 @@ import Foundation
                 guard let order = command["order"] as? [UInt64], let active = command["active"] as? UInt64,
                       host.arrangeTabs(order: order, active: active, focusPage: command["focus_page"] as? Bool ?? true) else { return ["ok":false, "error":"invalid_arrangement"] }
             case "close":
+                guard EngineView.live[id]?.isKept != true else { return ["ok": false, "error": "tab_kept"] }
                 let remaining = host.tabs.filter { $0.webviewId != id }
                 let next = command["active"] as? UInt64
                 guard remaining.isEmpty || remaining.contains(where: { $0.webviewId == next }) else { return ["ok":false, "error":"invalid_successor"] }

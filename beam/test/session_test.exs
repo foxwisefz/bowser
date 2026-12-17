@@ -39,6 +39,16 @@ defmodule BowserBrain.SessionTest do
     state
   end
 
+  test "engine restart discards old cookie snapshots and retains profile tabs" do
+    state = base_state(%{tabs: %{4 => "https://restart.test/"}, active: 4, profiles: %{4 => "work"},
+      cookies: %{{"work", "https://restart.test"} => %{url: "https://restart.test/", profile: "work",
+        cookies: [%{"name" => "login", "value" => "stale"}]}}})
+    restored = event(state, %{"event" => "hello", "tabs" => [%{"id" => 1, "url" => "about:blank"}], "active" => 1})
+    refute Map.has_key?(restored, :cookies)
+    assert restored.pending_restore == [%{url: "https://restart.test/", profile: "work"}]
+    assert event(restored, %{"event" => "load_status", "status" => 2, "webview" => 1}) == restored
+  end
+
   test "native insertion order persists and reconnect preserves it", %{path: path} do
     state = base_state()
       |> event(%{"event" => "hello", "tabs" => [
@@ -94,6 +104,118 @@ defmodule BowserBrain.SessionTest do
 
     assert state.active == nil
     assert state.tabs == %{}
+  end
+
+  test "keeping a tab survives restore without affecting duplicates or other profiles" do
+    url = "https://same.example/"
+    state = base_state() |> event(%{"event" => "hello", "tabs" => [
+      %{"id" => 1, "url" => url, "kept" => true},
+      %{"id" => 2, "url" => url, "profile" => "work"},
+      %{"id" => 3, "url" => url, "profile" => "work"}
+    ]}) |> event(%{"event" => "tab_kept", "webview" => 2, "kept" => true, "keep_id" => "work-id"})
+    assert %{1 => legacy_id, 2 => "work-id"} = state.kept
+    assert is_binary(legacy_id)
+    disk = Session.load_disk()
+    assert Enum.map(disk.tabs, & &1[:kept]) == [true, true, nil]
+    fresh = base_state(%{disk: disk}) |> event(%{"event" => "hello", "tabs" => [%{"id" => 11}], "deferred_restore" => true})
+    assert fresh.kept == %{11 => legacy_id}
+    assert Session.restore_message(hd(fresh.pending_restore), true).keep_id == "work-id"
+    restored = fresh |> event(%{"event" => "tab_opened", "webview" => 12})
+      |> event(%{"event" => "tab_opened", "webview" => 13})
+    assert restored.kept == %{11 => legacy_id, 12 => "work-id"}
+    event(restored, %{"event" => "tab_kept", "webview" => 12, "kept" => false})
+    assert Enum.map(Session.load_disk().tabs, & &1[:kept]) == [true, nil, nil]
+    launch = base_state(%{disk: disk}) |> event(%{"event" => "hello", "engine_session_id" => "fresh",
+      "tabs" => [%{"id" => 21, "url" => url, "profile" => "work"}, %{"id" => 22, "url" => url, "profile" => "work"}]})
+    assert launch.kept == %{}
+    assert Enum.map(launch.pending_restore, & &1.keep_id) == [legacy_id, "work-id"]
+    launch = launch |> event(%{"event" => "tab_opened", "webview" => 23})
+      |> event(%{"event" => "tab_opened", "webview" => 24})
+    assert launch.kept == %{23 => legacy_id, 24 => "work-id"}
+
+    live = %{"id" => 21, "url" => url, "profile" => "work", "kept" => true, "keep_id" => "work-id"}
+    [personal, work, ordinary] = disk.tabs
+    assert Session.missing_entries(disk.tabs, [live]) == [personal, ordinary]
+    assert Session.missing_entries([work], [%{live | "keep_id" => "different"}]) == [work]
+    assert Session.missing_entries([work], [%{live | "profile" => "default"}]) == [work]
+  end
+
+  test "inactivity follows the specific tab across quit and restore, including duplicate URLs", %{path: path} do
+    url = "https://same.example/"
+    saved = [
+      %{"url" => url, "profile" => "default", "last_active_at" => 100},
+      %{"url" => url, "profile" => "work", "last_active_at" => 200},
+      %{"url" => url, "profile" => "work", "last_active_at" => 300}
+    ]
+    File.write!(path, JSON.encode!(%{tabs: saved, active: 2}))
+    state = base_state(%{disk: Session.load_disk()})
+      |> event(%{"event" => "hello", "tabs" => [%{"id" => 11}], "active" => 11, "deferred_restore" => true})
+    assert state.activity[11] == 100
+    [work, _] = state.pending_restore
+    assert Session.restore_message(work, true).last_active_at == 200
+    assert Session.restore_message(%{url: url, profile: "work"}, true)[:last_active_at] == nil
+
+    # The shell assigns a temporary creation date before hydrating a deferred tab.
+    state = event(state, %{"event" => "tab_opened", "webview" => 12, "last_active_at" => 900})
+    assert state.activity[12] == 200
+    {:reply, :ok, _} = Session.handle_call(:prepare_quit, self(), state)
+    assert %{"tabs" => ^saved, "active" => 2} = JSON.decode!(File.read!(path))
+
+    state = event(state, %{"event" => "tab_opened", "webview" => 13, "last_active_at" => 900})
+    assert Session.load_disk().active == 2
+    state = state
+      |> event(%{"event" => "tab_activated", "webview" => 13, "last_active_at" => 950})
+      |> event(%{"event" => "tab_inactive", "webview" => 12, "last_active_at" => 960})
+    {:noreply, _} = Session.handle_info(:flush_tab_activity, state)
+    assert Enum.map(Session.load_disk().tabs, & &1.last_active_at) == [100, 960, 950]
+  end
+
+  test "adopts live timestamps after reconnect and clears the last archived URL", %{path: path} do
+    url = "https://archived.example/"
+    state = event(base_state(), %{"event" => "hello", "active" => 1, "tabs" => [
+      %{"id" => 1, "url" => "about:blank"}, %{"id" => 2, "url" => url, "last_active_at" => 42}]})
+    assert Session.load_disk().tabs == [%{url: url, profile: "default", last_active_at: 42}]
+    # Closing the last window normally keeps the existing resurrection behavior.
+    event(state, %{"event" => "webview_closed", "webview" => 2})
+    assert Session.load_disk().urls == [url]
+    removed = event(state, %{"event" => "webview_closed", "webview" => 2, "archived" => true})
+    assert removed.disk.tabs == []
+    assert JSON.decode!(File.read!(path))["tabs"] == []
+    refute Map.has_key?(removed.activity, 2)
+  end
+
+  test "a switch saves both timestamps together and a lone detach has a bounded flush", %{path: path} do
+    state = base_state(%{tabs: %{1 => "https://one.example/", 2 => "https://two.example/"}, active: 1})
+    pending = event(state, %{"event" => "tab_inactive", "webview" => 1, "last_active_at" => 100})
+    refute File.exists?(path)
+    first = pending.activity_dirty
+    refute_received {:flush_tab_activity, ^first}
+    switched = event(pending, %{"event" => "tab_activated", "webview" => 2, "last_active_at" => 101})
+    inode = File.stat!(path).inode
+    assert Enum.map(Session.load_disk().tabs, & &1.last_active_at) == [100, 101]
+
+    pending = event(switched, %{"event" => "tab_inactive", "webview" => 2, "last_active_at" => 105})
+    latest = pending.activity_dirty
+    pending = event(pending, %{"event" => "tab_inactive", "webview" => 1, "last_active_at" => 106})
+    assert pending.activity_dirty == latest
+    assert_receive {:flush_tab_activity, ^first} = stale, 2_000
+    assert {:noreply, ^pending} = Session.handle_info(stale, pending)
+    assert File.stat!(path).inode == inode
+    assert_receive {:flush_tab_activity, ^latest} = flush, 2_000
+    {:noreply, _} = Session.handle_info(flush, pending)
+    assert Enum.map(Session.load_disk().tabs, & &1.last_active_at) == [106, 105]
+  end
+
+  test "quit and backend handoff flush standalone activity before the old timer fires" do
+    state = base_state(%{tabs: %{1 => "https://one.example/"}, active: 1})
+    pending = event(state, %{"event" => "tab_inactive", "webview" => 1, "last_active_at" => 100})
+    {:reply, :ok, _} = Session.handle_call(:prepare_quit, self(), pending)
+    assert [%{last_active_at: 100}] = Session.load_disk().tabs
+
+    pending = event(state, %{"event" => "tab_inactive", "webview" => 1, "last_active_at" => 101})
+    {:noreply, state} = Session.handle_info(:flush_tab_activity, pending)
+    refute Map.has_key?(state, :activity_dirty)
+    assert [%{last_active_at: 101}] = Session.load_disk().tabs
   end
 
   test "persist writes tab records and the active index to disk", %{path: path} do

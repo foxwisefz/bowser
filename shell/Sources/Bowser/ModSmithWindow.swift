@@ -30,6 +30,7 @@ final class ModSmithModel: ObservableObject, ModSmithPresentation {
     var key: String { snapshot.selected ?? newDraftKey }
     private var newDraftKey: String { snapshot.workspace_profile.map { "new:" + $0.id } ?? "new" }
     init() {
+        scopeChoice.chooseKind("mod")
         choicesObserver = scopeChoice.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         scopeChoice.request = { [weak self] id, text, host in
             guard let self, self.connected() else { return }
@@ -39,7 +40,14 @@ final class ModSmithModel: ObservableObject, ModSmithPresentation {
 
     func receive(_ message: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: message),
-              let incoming = try? JSONDecoder().decode(ModSmithSnapshot.self, from: data) else { return }
+              var incoming = try? JSONDecoder().decode(ModSmithSnapshot.self, from: data) else { return }
+        for tab in EngineView.live.values { tab.ask?.receive(incoming) }
+        if incoming.projects.contains(where: { $0.isTask && $0.id == incoming.selected }) {
+            incoming.selected = nil
+        }
+        if incoming.projects.contains(where: { $0.isTask && $0.ask_request != nil && $0.ask_request == incoming.accepted }) {
+            incoming.accepted = nil
+        }
         for next in incoming.projects {
             guard !next.isTask, let previous = snapshot.projects.first(where: { $0.id == next.id }) else { continue }
             if previous.status == "working", next.status != "working" {
@@ -74,26 +82,6 @@ final class ModSmithModel: ObservableObject, ModSmithPresentation {
     }
 
     func action(_ action: String, project id: String? = nil, path: String? = nil) {
-        if action == "choose_kind", let path { scopeChoice.chooseKind(path); return }
-        if action == "reveal_file", let path, project?.artifacts?.contains(where: { $0.path == path }) == true {
-            guard FileManager.default.fileExists(atPath: path) else { connectionError = "This export was moved or deleted."; return }
-            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-            return
-        }
-        if ["run_again", "make_reusable"].contains(action), let project, project.isTask,
-           let original = project.turns.first(where: { $0.role == "user" })?.text {
-            guard !snapshot.busy else { return }
-            if action == "run_again", let webview = (NSApp.delegate as? AppDelegate)?.currentWebviewId,
-               let view = EngineView.live[webview] {
-                targetWebview = webview; targetURL = view.currentURLString ?? ""
-            }
-            if action == "make_reusable" { targetURL = project.url; targetWebview = projectTargets[project.id] ?? targetWebview }
-            let text = action == "make_reusable"
-                ? "Create a reusable mod for this task: \(original)\nPrevious result (context only; verify the new mod): \(project.summary)"
-                : original
-            prepareNewDraft(text, kind: action == "make_reusable" ? "mod" : "task", start: action == "run_again")
-            return
-        }
         if action == "overview" { workspacePage = "overview"; return }
         if action == "open" { workspacePage = "overview" }
         if ["new", "select", "edit_existing"].contains(action) {
@@ -128,7 +116,7 @@ final class ModSmithModel: ObservableObject, ModSmithPresentation {
             }
             return
         }
-        if action == "new" { scopeChoice.reset(url: targetURL, faviconPath: targetFavicon) }
+        if action == "new" { scopeChoice.reset(url: targetURL, faviconPath: targetFavicon, kind: "mod", manualKind: true) }
         guard connected() else { connectionError = "Connecting to Bowser. Your draft is saved here; try again shortly."; return }
         var message: [String: Any] = ["op": "event", "event": "modsmith", "action": action]
         if let id = id ?? snapshot.selected { message["project"] = id }
@@ -147,19 +135,19 @@ final class ModSmithModel: ObservableObject, ModSmithPresentation {
         send(message)
     }
 
-    func prepareNewDraft(_ text: String, scope: String = "site", kind: String = "mod", start: Bool = false) {
+    func prepareNewDraft(_ text: String, scope: String = "site", start: Bool = false) {
         workspacePage = "new"
         instructionsOpen = false
         drafts[key] = draft
         snapshot.selected = nil
         drafts[newDraftKey] = text
         draft = text
-        scopeChoice.reset(url: targetURL, selected: scope, manual: start, faviconPath: targetFavicon, kind: kind, manualKind: true)
+        scopeChoice.reset(url: targetURL, selected: scope, manual: start, faviconPath: targetFavicon, kind: "mod", manualKind: true)
         if start && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             submit()
         } else {
             action("new")
-            scopeChoice.reset(url: targetURL, selected: scope, manual: scope == "browser", faviconPath: targetFavicon, kind: kind, manualKind: true)
+            scopeChoice.reset(url: targetURL, selected: scope, manual: scope == "browser", faviconPath: targetFavicon, kind: "mod", manualKind: true)
             scopeChoice.update(text)
         }
     }
@@ -168,18 +156,18 @@ final class ModSmithModel: ObservableObject, ModSmithPresentation {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, pending == nil else { return }
         guard !snapshot.busy else { connectionError = "Another request is running. Your draft is saved; send it when that finishes."; return }
-        if project == nil && !isSiteApp && !(requestKind == "task" ? scopeChoice.host != nil : scopeChoice.valid) {
-            connectionError = requestKind == "task" ? "Open a website to run this task." : "Open a website or choose Across Bowser."; return
+        if project == nil && !isSiteApp && !scopeChoice.valid {
+            connectionError = "Open a website or choose Across Bowser."; return
         }
         guard connected() else { connectionError = "Connecting to Bowser. Your draft is saved here; try again shortly."; return }
         scopeChoice.freeze()
         let requestID = UUID().uuidString
         pending = (requestID, key, draft)
         var message: [String: Any] = ["op": "event", "event": "modsmith", "action": "submit", "text": text,
-                                      "scope": requestKind == "task" ? "site" : scope, "kind": requestKind, "request_id": requestID, "url": targetURL]
+                                      "scope": scope, "kind": "mod", "request_id": requestID, "url": targetURL]
         if let id = snapshot.selected { message["project"] = id }
         if let id = targetWebview { message["webview"] = id }
-        if requestKind == "mod" { LearnGuideProgress.shared.begin(request: requestID, webview: targetWebview, url: targetURL) }
+        LearnGuideProgress.shared.begin(request: requestID, webview: targetWebview, url: targetURL)
         send(message)
     }
 }
@@ -201,13 +189,13 @@ final class ModSmithWindow: NSObject {
         model.targetURL = SiteAppConfiguration.current?.url.absoluteString
             ?? BrowserWindowController.all.first(where: { $0.window?.isMainWindow == true })?.activeTab?.currentURLString
             ?? EngineView.live[(NSApp.delegate as? AppDelegate)?.currentWebviewId ?? 0]?.currentURLString ?? ""
-            if model.project == nil { model.scopeChoice.reset(url: model.targetURL, faviconPath: model.targetFavicon) }
+            if model.project == nil { model.scopeChoice.reset(url: model.targetURL, faviconPath: model.targetFavicon, kind: "mod", manualKind: true) }
         }
         if window == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 720),
                              styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-            w.title = "Tasks & Mods"
-            w.subtitle = "Ask Bowser"
+            w.title = "Mods"
+            w.subtitle = "ModSmith"
             w.minSize = NSSize(width: 880, height: 520)
             w.isReleasedWhenClosed = false
             w.setFrameAutosaveName("ModSmithWorkspace")

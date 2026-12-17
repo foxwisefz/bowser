@@ -149,7 +149,9 @@ keys (atoms or strings) are:
 | `button_background`, `button_foreground` | Button face and glyph colors, `#rrggbb` |
 | `accent`, `border` | Command-button accent and bar/bevel border colors, `#rrggbb` |
 | `button_style` | `"flat"` or `"beveled"` |
-| `show_navigation` | `true` keeps navigation visible without hovering |
+| `address_background`, `address_foreground` | Address field fill and text, `#rrggbb` |
+| `controls_side` | Place the command and navigation group on the `"left"` (default) or `"right"` |
+| `show_navigation` | `true` pins controls, `false` restores auto-hide |
 | `title_size` | 9–16 points |
 | `corner_radius` | 0–12 points |
 
@@ -177,6 +179,12 @@ an active ModSmith run and is unavailable for saved apps.
 See `beam/example_mods/aol_skin.ex` for a blue and silver AOL-inspired skin.
 Copy it into the **desired profile's** `mods/` directory to apply it live;
 rename it to `.ex.off` or remove it to restore the previous appearance.
+
+## Mod notifications
+
+Mods can send a macOS alert with `BowserBrain.Chrome.notify("Build finished", "The checks passed.")`.
+The first call may wait for permission. It returns `:ok` when macOS accepts the
+request or `{:error, reason}`, including `{:error, "permission_denied"}`.
 
 ## Native edge toolbars and window borders
 
@@ -350,20 +358,27 @@ for feedback storage, preference-versioned caches, undo/reset and verification.
 This is contextual personalization, not model training.
 
 
-## One-off page tasks
+## Ask Bowser
 
-**Tasks & Mods → New request** defaults to **Run once**. The editable intent
-suggestion can recommend **Keep as a mod** for reusable behavior. Explicit choices
-win and unavailable suggestions leave Run once selected. Existing mods and the
-omnibar's explicit Create a mod command retain their mod behavior.
+Open **Ask Bowser** with ⌘J, the View menu, or ⌘K → Ask Bowser. The `:ask`
+command sends a request directly. The older `:task` alias still works. Use
+Return to send, Escape to dismiss, and the pin to reserve space beside the
+page in wide windows. Each tab owns its draft and conversation. Switching
+websites starts fresh. The assistant menu lists saved conversations for this
+tab and previous conversations for the same URL when the original tab is gone.
 
-Tasks use the selected tab only; switching focus does not redirect execution and
-closing that tab never falls back to another tab. This first version does not
-select additional tabs. Tasks have their own history tab, progress, Stop, Resume,
-and checked results. Temporary DOM edits can disappear on navigation or a site
-rerender. Website actions can persist; deleting history does not undo them.
-**Run again on current page** starts a fresh task. **Make reusable** opens an
-editable mod draft; it does not install or rerun anything until submitted.
+Bowser uses the configured provider for questions and actions. The selected
+passage appears above the input and can be removed before sending. On supported
+Macs, select **On My Mac** before asking to stream a read-only answer using the
+selection or the first 6,500 characters of page text. Local conversations stay
+in memory and never fall back to the provider.
+
+**Show me where** finds a quoted passage in the page. **Undo** removes the
+latest recognized temporary stylesheet. Website actions and exports can persist
+after a conversation is deleted. **Always do this** opens an editable mod draft
+based on recent requests and the result. Review it before creating the mod.
+**Mods** manages reusable changes. The internal task protocol still handles
+one-off actions, verification, saved exports, stopping and resuming.
 
 Task completion uses live page observations and export receipts, with the same
 independent outcome reviewer as mods. It does not require source installation,

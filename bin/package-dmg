@@ -75,8 +75,9 @@ for module in CommandToolbar SurfaceRenderer; do
     codesign "${sign_args[@]}" "$root/image/Bowser.app/Contents/Resources/$module.bundle"
   fi
 done
-python3 "$repo/bin/update-host-identity" "$root/image/Bowser.app" "$repo/bin/shell-entitlements.plist"
-codesign "${sign_args[@]}" --entitlements "$repo/bin/shell-entitlements.plist" "$root/image/Bowser.app"
+python3 "$repo/bin/browser-entitlements" "$root/image/Bowser.app" "$root/entitlements.plist"
+python3 "$repo/bin/update-host-identity" "$root/image/Bowser.app" "$root/entitlements.plist"
+codesign "${sign_args[@]}" --entitlements "$root/entitlements.plist" "$root/image/Bowser.app"
 codesign --verify --deep --strict "$root/image/Bowser.app"
 if [ "$notarize" = 1 ]; then
   ditto -c -k --keepParent "$root/image/Bowser.app" "$root/Bowser.zip"

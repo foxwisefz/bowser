@@ -4,7 +4,8 @@ import SwiftUI
 
 extension ProfileDraft {
     init(_ profile: Profile) {
-        self.init(name: profile.name, character: profile.avatar, tint: profile.tint, icon: profile.icon)
+        self.init(name: profile.name, character: profile.avatar, tint: profile.tint, icon: profile.icon,
+                  tabArchivePolicy: profile.tabArchivePolicy ?? .never)
     }
 
 }

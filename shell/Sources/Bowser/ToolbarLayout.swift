@@ -62,6 +62,11 @@ struct ToolbarFrames {
 @MainActor
 final class ToolbarContainerView: NSView {
     let pageArea = NSView()
+    var learningInset: CGFloat = 0 { didSet { if oldValue != learningInset { needsLayout = true } } }
+    var askInset: CGFloat = 0 { didSet { if oldValue != askInset { needsLayout = true } } }
+    var compactTopInset: CGFloat = 0 {
+        didSet { if oldValue != compactTopInset { needsLayout = true } }
+    }
     private var hosts: [String: NSHostingView<AnyView>] = [:]
     private var bars: [ModToolbar] = []
     private let stateNamespace = UUID().uuidString
@@ -111,7 +116,11 @@ final class ToolbarContainerView: NSView {
     override func layout() {
         super.layout()
         if subviews.last !== outline { addSubview(outline, positioned: .above, relativeTo: nil) }
-        let frames = ToolbarFrames.calculate(bounds: bounds, bars: bars, border: theme.windowBorderWidth, topInset: EngineView.pageTopInset)
+        var available = bounds
+        available.size.width = max(0, available.width - askInset - learningInset)
+        available.size.height = max(0, available.height - compactTopInset)
+        let frames = ToolbarFrames.calculate(bounds: available, bars: bars, border: theme.windowBorderWidth,
+                                             topInset: EngineView.pageTopInset)
         pageArea.frame = frames.page
         for (id, host) in hosts { host.frame = frames.bars[id] ?? .zero }
         outline.frame = bounds

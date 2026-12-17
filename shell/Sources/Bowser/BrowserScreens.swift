@@ -77,135 +77,187 @@ struct BrowserScreenRoot: View {
 struct OnboardingScreen: View {
     @ObservedObject var context: BrowserScreenContext
     private var model: any OnboardingPresentation { context.model as! any OnboardingPresentation }
-    private let mint = Color(red: 0.65, green: 0.97, blue: 0.79)
+    @Environment(\.colorScheme) private var appearance
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 24) {
-                HStack(spacing: 12) {
-                    Image(nsImage: NSImage(named: "BowserWelcome") ?? NSImage(systemSymbolName: "sparkles", accessibilityDescription: "Bowser")!)
-                        .resizable().frame(width: 46, height: 46)
-                    Text("Bowser").font(.system(size: 23, weight: .bold, design: .rounded))
+        GeometryReader { geometry in
+            let wide = geometry.size.width >= 660
+            HStack(spacing: 0) {
+                if wide {
+                    brand
+                        .padding(28)
+                        .frame(width: min(276, geometry.size.width * 0.35))
+                        .frame(maxHeight: .infinity)
+                        .background(brandBackground)
+                    Divider()
                 }
-                Spacer(minLength: 24)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Your web.").foregroundStyle(.white)
-                    Text("Your rules.").foregroundStyle(mint)
-                }.font(.system(size: 49, weight: .semibold, design: .rounded)).tracking(-2)
-                Text("The browser that builds itself.")
-                    .font(.system(size: 18, weight: .medium)).foregroundStyle(.white.opacity(0.85))
-                Text("Describe what you want.\nBowser makes it happen.")
-                    .font(.system(size: 16)).lineSpacing(5).foregroundStyle(.white.opacity(0.65))
-                Spacer(minLength: 24)
-                HStack(spacing: 8) {
-                    Image(systemName: "sparkle")
-                    Text("MADE FOR YOUR MAC. MADE TO BE YOURS.")
-                        .font(.system(size: 10, weight: .semibold)).tracking(1)
-                }.foregroundStyle(mint.opacity(0.85))
-            }.padding(.vertical, 44).padding(.leading, 38).padding(.trailing, 24)
-                .frame(width: 394, alignment: .leading)
-            VStack(alignment: .leading, spacing: 22) {
-                HStack {
-                    Text("YOUR BOWSER STARTS HERE")
-                        .font(.system(size: 11, weight: .semibold)).tracking(1.6).foregroundStyle(mint)
-                    Spacer()
-                    Text(model.step == .email ? "01" : model.step == .activation ? "02" : "03")
-                        .font(.system(size: 12, weight: .medium, design: .monospaced)).foregroundStyle(.white.opacity(0.45))
-                }
-                if model.completed {
-                    title("You’re in.", detail: "A browser that feels like you starts with your first idea.")
-                    primary("Open Bowser", enabled: true, action: model.finish)
-                } else {
-                    stepContent
-                    if let error = model.error {
-                        Label(error, systemImage: "exclamationmark.circle")
-                            .font(.system(size: 13)).foregroundStyle(Color(red: 1, green: 0.72, blue: 0.65))
-                            .fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: wide ? 20 : 14) {
+                        if !wide {
+                            HStack(spacing: 10) {
+                                artwork.frame(width: 38, height: 38)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Bowser").font(.headline)
+                                    Text("The browser that builds itself.").font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                            Divider()
+                        }
+                        if model.completed {
+                            heading("You’re ready to browse")
+                            primary("Open Bowser", enabled: true, action: model.finish)
+                        } else {
+                            stepContent
+                            if let error = model.error {
+                                Label(error, systemImage: "exclamationmark.circle")
+                                    .font(.callout).foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if model.submitting {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text(activity.wrappedValue).font(.callout).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
                     }
+                    .frame(maxWidth: 360, alignment: .leading)
+                    .padding(.horizontal, wide ? 36 : 28)
+                    .padding(.top, 36).padding(.bottom, 24)
+                    .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                 }
             }
-            .padding(28).frame(width: 394, alignment: .leading)
-            .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 26))
-            .overlay(RoundedRectangle(cornerRadius: 26).strokeBorder(.white.opacity(0.1)))
-            .padding(.trailing, 36)
+            .background(Color(nsColor: .windowBackgroundColor))
         }
-        .frame(width: 860, height: 600)
-        .foregroundStyle(.white)
-        .background {
-            ZStack {
-                Color(red: 0.035, green: 0.065, blue: 0.075)
-                RadialGradient(colors: [mint.opacity(0.16), .clear], center: .topLeading, startRadius: 10, endRadius: 580)
-                RadialGradient(colors: [Color.cyan.opacity(0.07), .clear], center: .bottomTrailing, startRadius: 0, endRadius: 460)
-            }.ignoresSafeArea()
-        }
-        .environment(\.colorScheme, .dark)
+        .ignoresSafeArea(.container, edges: .top)
         .sheet(isPresented: context.binding("showTerms", default: false)) {
             OnboardingTermsSheet(url: model.termsURL)
+        }
+    }
+
+    private var artwork: some View {
+        Group {
+            if let image = NSImage(named: "BowserWelcome") {
+                Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
+            } else {
+                Image(systemName: "globe").resizable().scaledToFit().foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var brand: some View {
+        VStack(spacing: 0) {
+            artwork.frame(width: 152, height: 152).padding(.bottom, 14)
+            Text("Bowser").font(.system(size: 36, weight: .semibold, design: .rounded)).tracking(-1)
+            Text("The browser that builds itself.")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center).padding(.top, 6)
+        }
+    }
+
+    private var brandBackground: some View {
+        let green = Color(red: 0.26, green: 0.55, blue: 0.44)
+        return ZStack {
+            Color(nsColor: .windowBackgroundColor)
+            LinearGradient(colors: [green.opacity(appearance == .dark ? 0.23 : 0.14), green.opacity(0.02)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
         }
     }
 
     @ViewBuilder private var stepContent: some View {
         switch model.step {
         case .email:
-            title("Make yourself\nat home.", detail: "Enter your email to activate Bowser or restore access.")
+            heading("Get started", detail: "Enter your email to activate Bowser or restore access.")
             WelcomeInput(label: "Email address", placeholder: "you@example.com",
                          text: Binding(get: { model.email }, set: { model.email = $0 }),
                          enabled: !model.submitting, initiallyFocused: true, submit: model.continueWithEmail)
-            primary("Let’s go", enabled: model.canContinue, action: model.continueWithEmail)
+            primary("Continue", enabled: model.canContinue, action: model.continueWithEmail)
         case .activation:
-            title("Activate Bowser.", detail: nil)
+            heading("Activate Bowser")
             emailSummary
             HStack(spacing: 4) {
                 Toggle("I agree to the", isOn: Binding(get: { model.acceptedTerms }, set: { model.acceptedTerms = $0 }))
                     .toggleStyle(.checkbox).disabled(model.submitting)
+                    .accessibilityLabel("I agree to the Terms of Service")
                 Button("Terms of Service") { context.binding("showTerms", default: false).wrappedValue = true }
-                    .buttonStyle(.link).tint(mint)
-            }.font(.system(size: 13))
+                    .buttonStyle(.link)
+            }
             if let status = model.setupMessage {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(status).font(.system(size: 12)).foregroundStyle(.white.opacity(0.7)).fixedSize(horizontal: false, vertical: true)
-                    Button("Check again") { Task { await model.refreshSetup() } }.buttonStyle(.link).tint(mint).disabled(model.submitting)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(status).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button("Check again") { Task { await model.refreshSetup() } }.buttonStyle(.link).disabled(model.submitting)
                 }
             }
-            primary("Activate Bowser", enabled: model.canSubmit) { Task { await model.submit() } }
-            Button("Restore existing access") { Task { await model.requestRecovery() } }
-                .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(.white.opacity(0.65)).disabled(model.submitting)
+            primary("Activate Bowser", enabled: model.canSubmit, action: activate)
+            Button("Restore existing access") {
+                perform("Sending a verification code…") { await model.requestRecovery() }
+            }.buttonStyle(.link).disabled(model.submitting)
         case .recovery:
-            title("Check your inbox.", detail: "Enter the 8-digit code we sent to verify your email and restore access.")
+            heading("Check your inbox", detail: "Enter the 8-digit verification code we sent to this address.")
             emailSummary
             WelcomeInput(label: "Verification code", placeholder: "8-digit code",
                          text: Binding(get: { model.recoveryCode }, set: { model.recoveryCode = $0 }),
-                         enabled: !model.submitting, initiallyFocused: true) { Task { await model.verifyRecovery() } }
-            primary("Restore my Bowser", enabled: model.canVerify) { Task { await model.verifyRecovery() } }
-            Button("Send another code") { Task { await model.requestRecovery() } }.buttonStyle(.plain).foregroundStyle(mint).disabled(model.submitting)
-            Button("Back", action: model.backToActivation).buttonStyle(.plain).foregroundStyle(.white.opacity(0.65)).disabled(model.submitting)
+                         enabled: !model.submitting, initiallyFocused: true, submit: restore)
+            primary("Restore access", enabled: model.canVerify, action: restore)
+            HStack {
+                back
+                Spacer()
+                Button("Send another code") {
+                    perform("Sending a verification code…") { await model.requestRecovery() }
+                }.buttonStyle(.link).disabled(model.submitting)
+            }
         }
+    }
+
+    private var activity: Binding<String> { context.binding("welcomeActivity", default: "Working…") }
+
+    private func perform(_ status: String, operation: @escaping @MainActor () async -> Void) {
+        guard !model.submitting else { return }
+        activity.wrappedValue = status
+        Task { await operation() }
+    }
+
+    private func activate() {
+        guard model.canSubmit else { return }
+        perform("Activating Bowser…") { await model.submit() }
+    }
+
+    private func restore() {
+        guard model.canVerify else { return }
+        perform("Restoring access…") { await model.verifyRecovery() }
+    }
+
+    private var back: some View {
+        Button(action: model.backToActivation) { Label("Back", systemImage: "chevron.left") }
+            .buttonStyle(.link).disabled(model.submitting)
     }
 
     private var emailSummary: some View {
         HStack(spacing: 8) {
-            Text(model.email).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 0)
-            Button("Edit", action: model.editEmail).buttonStyle(.plain).foregroundStyle(mint).disabled(model.submitting)
-        }.font(.system(size: 13)).foregroundStyle(.white.opacity(0.7))
-    }
-    private func title(_ heading: String, detail: String?) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(heading).font(.system(size: 32, weight: .semibold, design: .rounded)).tracking(-1).fixedSize(horizontal: false, vertical: true)
-            if let detail { Text(detail).font(.system(size: 15)).lineSpacing(4).foregroundStyle(.white.opacity(0.7)).fixedSize(horizontal: false, vertical: true) }
+            Image(systemName: "envelope").foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(model.email).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            Spacer(minLength: 4)
+            Button("Edit", action: model.editEmail).buttonStyle(.link).disabled(model.submitting)
+                .accessibilityLabel("Edit email address")
         }
     }
+
+    private func heading(_ title: String, detail: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.system(size: 26, weight: .semibold)).tracking(-0.5)
+                .accessibilityAddTraits(.isHeader)
+            if let detail { Text(detail).font(.body).foregroundStyle(.secondary).lineSpacing(2) }
+        }.fixedSize(horizontal: false, vertical: true)
+    }
+
     private func primary(_ label: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack {
-                Text(model.submitting ? "One moment…" : label)
-                Spacer()
-                if model.submitting { ProgressView().controlSize(.small) }
-                else { Image(systemName: "arrow.right") }
-            }.font(.system(size: 15, weight: .semibold)).padding(.horizontal, 18).frame(height: 48)
-                .foregroundStyle(Color(red: 0.035, green: 0.1, blue: 0.09))
-                .background(mint.opacity(enabled ? 1 : 0.35), in: RoundedRectangle(cornerRadius: 14))
-        }.buttonStyle(.plain).disabled(!enabled).keyboardShortcut(.defaultAction)
+            Text(label).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent).controlSize(.large).disabled(!enabled)
+        .keyboardShortcut(.defaultAction)
     }
 }
 
@@ -217,22 +269,23 @@ private struct WelcomeInput: View {
     var initiallyFocused = false
     let submit: () -> Void
     @State private var focused = false
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             Text(label).font(.callout.weight(.medium))
             WelcomeTextInput(text: $text, focused: $focused, enabled: enabled,
                              placeholder: placeholder, label: label,
                              initiallyFocused: initiallyFocused, submit: submit)
                 .frame(height: 20)
-                .padding(.horizontal, 14).frame(height: 46)
-                .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 10).frame(height: 36)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(focused ? Color(red: 0.65, green: 0.97, blue: 0.79) : Color.white.opacity(0.18),
+                    RoundedRectangle(cornerRadius: 7)
+                        .strokeBorder(focused ? Color.accentColor : Color(nsColor: contrast == .increased ? .secondaryLabelColor : .separatorColor),
                                       lineWidth: focused ? 2 : 1)
+                        .allowsHitTesting(false)
                 }
-                .accessibilityLabel(label)
         }
     }
 }
@@ -432,14 +485,12 @@ struct ModSmithScreen: View {
     @State private var deletingPath: String?
     private var query: Binding<String> { context.binding("modsSearch", default: "") }
     private var filter: Binding<String> { context.binding("modsFilter", default: "all") }
-    private var historyKind: Binding<String> { context.binding("requestHistoryKind", default: "task") }
-    private var deletingTask: Bool { model.snapshot.projects.first(where: { $0.id == deletingProject })?.isTask == true }
     private var runningProject: ModSmithProject? {
         model.snapshot.projects.first(where: { $0.id == model.snapshot.running_project })
             ?? model.snapshot.projects.first(where: { $0.status == "working" })
     }
     private var listedProjects: [ModSmithProject] {
-        model.snapshot.projects.filter { ($0.isTask ? "task" : "mod") == historyKind.wrappedValue && matches($0.name, scope: $0.scope, url: $0.url) }
+        model.snapshot.projects.filter { !$0.isTask && matches($0.name, scope: $0.scope, url: $0.url) }
     }
     private var guideBinding: Binding<Bool> { Binding(get: { model.instructionsOpen }, set: { model.instructionsOpen = $0 }) }
     var body: some View {
@@ -469,19 +520,18 @@ struct ModSmithScreen: View {
             Color(nsColor: .windowBackgroundColor)
             LinearGradient(colors: [Color.purple.opacity(0.045), .clear], startPoint: .topLeading, endPoint: .bottomTrailing)
         }
-        .alert(deletingTask ? "Delete this task history?" : "Delete this mod?", isPresented: Binding(
+        .alert("Delete this mod?", isPresented: Binding(
             get: { deletingProject != nil || deletingPath != nil }, set: { if !$0 { deletingProject = nil; deletingPath = nil } }
         )) {
-            Button(deletingTask ? "Delete history" : "Delete mod", role: .destructive) {
+            Button("Delete mod", role: .destructive) {
                 if let id = deletingProject { model.action("delete", project: id, path: nil) }
                 if let path = deletingPath { model.action("delete_existing", path: path) }
                 deletingProject = nil; deletingPath = nil
             }
             Button("Cancel", role: .cancel) { deletingProject = nil; deletingPath = nil }
         } message: {
-            Text(deletingTask ? "This removes the saved task conversation. Exported files and website actions stay as they are." : "This removes the mod’s files and all its ModSmith conversation and undo history. This can’t be undone. Website actions and saved mod data stay as they are.")
+            Text("This removes the mod’s files and all its ModSmith conversation and undo history. This can’t be undone. Website actions and saved mod data stay as they are.")
         }
-        .onChange(of: historyKind.wrappedValue) { _, _ in filter.wrappedValue = "all" }
         .onChange(of: model.draft) { _, text in
             if model.project == nil && !model.isSiteApp { model.scopeChoice.update(text) }
         }
@@ -507,12 +557,12 @@ struct ModSmithScreen: View {
         return true
     }
 
-    private var remainingMods: [ModSmithExisting] { historyKind.wrappedValue == "mod" ? model.snapshot.unrepresentedMods : [] }
+    private var remainingMods: [ModSmithExisting] { model.snapshot.unrepresentedMods }
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
-                Text("Tasks & Mods").font(.largeTitle.weight(.semibold))
+                Text("Mods").font(.largeTitle.weight(.semibold))
                 Spacer()
                 if !model.isSiteApp {
                     Menu {
@@ -521,22 +571,18 @@ struct ModSmithScreen: View {
                         }
                     } label: { Text(model.snapshot.workspace_profile?.name ?? "Profile") }
                 }
-                Button("New request", systemImage: "plus") {
+                Button("New mod", systemImage: "plus") {
                     model.instructionsOpen = false; model.action("new"); composerFocused = true
                 }.buttonStyle(.borderedProminent)
             }
             HStack {
-                Picker("History", selection: historyKind) {
-                    Text("Tasks").tag("task")
-                    Text("Mods").tag("mod")
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 190)
-                TextField(historyKind.wrappedValue == "task" ? "Search tasks" : "Search mods", text: query).textFieldStyle(.roundedBorder)
+                TextField("Search mods", text: query).textFieldStyle(.roundedBorder)
                 if !model.isSiteApp {
                     Picker("Show", selection: filter) {
                         Text("All").tag("all")
                         Text("This website").tag("site")
-                        if historyKind.wrappedValue == "mod" { Text("Across Bowser").tag("browser") }
-                    }.pickerStyle(.segmented).labelsHidden().frame(width: historyKind.wrappedValue == "task" ? 230 : 350)
+                        Text("Across Bowser").tag("browser")
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 350)
                 }
             }
             ScrollView {
@@ -555,7 +601,7 @@ struct ModSmithScreen: View {
                                 projectMenu(project)
                             }
                             HStack(spacing: 18) {
-                                Button(project.isTask ? "View result" : "Build history") { openHistory(project.id) }
+                                Button("Build history") { openHistory(project.id) }
                                 if !project.files.isEmpty { Button("How to use") { openHistory(project.id, guide: true) } }
                             }.buttonStyle(.link).padding(.leading, 40)
                         }.padding(.vertical, 18)
@@ -593,7 +639,7 @@ struct ModSmithScreen: View {
                         Divider()
                     }
                     if listedProjects.isEmpty && remainingMods.isEmpty {
-                        ContentUnavailableView(historyKind.wrappedValue == "task" ? "Do something with this page" : "Make Bowser yours", systemImage: "sparkles", description: Text(historyKind.wrappedValue == "task" ? "Run a task once. Its results and saved files will be here." : "Create a mod to change how a website or your browser works."))
+                        ContentUnavailableView("Make Bowser yours", systemImage: "sparkles", description: Text("Create a mod to change how a website or your browser works."))
                     } else if listedProjects.isEmpty && remainingMods.filter({ matches($0.name, scope: $0.scope == "Across Bowser" ? "browser" : "site", url: "https://" + $0.scope) }).isEmpty {
                         ContentUnavailableView("No matching results", systemImage: "magnifyingglass", description: Text("Try a different search or filter."))
                     }
@@ -619,11 +665,7 @@ struct ModSmithScreen: View {
     }
     private func projectMenu(_ project: ModSmithProject) -> some View {
         Menu {
-            if project.isTask {
-                Button("Run again on current page") { model.action("run_again", project: project.id) }
-                Button("Make reusable…") { model.action("make_reusable", project: project.id) }
-            }
-            if !project.isTask && !model.isSiteApp && profileServices.profiles.count > 1 {
+            if !model.isSiteApp && profileServices.profiles.count > 1 {
                 Menu("Copy to profile") {
                     ForEach(profileServices.profiles.filter { $0.id != model.snapshot.workspace_profile?.id }, id: \.id) { profile in
                         Button(profile.name) { model.action("copy", project: project.id, path: profile.id) }
@@ -634,7 +676,7 @@ struct ModSmithScreen: View {
                 Button("Undo last change") { model.action("undo", project: project.id) }
                     .help("Restores mod files. Website actions and saved data stay as they are.")
             }
-            Button(project.isTask ? "Delete history…" : "Delete mod…", role: .destructive) { deletingProject = project.id }
+            Button("Delete mod…", role: .destructive) { deletingProject = project.id }
         } label: { Image(systemName: "ellipsis") }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 24).disabled(model.snapshot.busy)
     }
@@ -696,14 +738,14 @@ struct ModSmithScreen: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Button("Tasks & Mods", systemImage: "chevron.left") { composerFocused = false; model.action("overview") }.buttonStyle(.plain).foregroundStyle(.secondary)
+            Button("Mods", systemImage: "chevron.left") { composerFocused = false; model.action("overview") }.buttonStyle(.plain).foregroundStyle(.secondary)
             if let project = model.project {
                 HStack(spacing: 12) {
                     modIcon(project.favicon, fallback: project.scope == "browser" ? "macwindow" : "globe")
                     VStack(alignment: .leading, spacing: 4) {
                         Text(project.name).font(.title2.weight(.semibold)).lineLimit(2)
                         Text("\(model.snapshot.workspace_profile?.name ?? "This app") · \(project.scopeLabel)").font(.caption).foregroundStyle(.secondary)
-                        Text(project.isTask ? project.statusLabel : "Latest request: \(project.statusLabel)").font(.caption).foregroundStyle(.secondary)
+                        Text("Latest request: \(project.statusLabel)").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     if !project.files.isEmpty {
@@ -713,17 +755,8 @@ struct ModSmithScreen: View {
                     projectMenu(project)
                 }
             } else {
-                Text("What would you like to do?").font(.title.weight(.semibold))
-                Picker("Keep this request", selection: Binding(get: { model.requestKind }, set: { model.action("choose_kind", path: $0) })) {
-                    Text("Run once").tag("task")
-                    Text("Keep as a mod").tag("mod")
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 320).accessibilityIdentifier("request-kind")
-                if model.requestKind == "task" {
-                    Label(URL(string: model.targetURL)?.host ?? "Open a page to start", systemImage: "doc")
-                        .font(.callout).foregroundStyle(.secondary)
-                    Text("Work on this tab now. Temporary page changes last until navigation or a site refresh.")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else if model.isSiteApp { Label("Only this app", systemImage: "app") }
+                Text("Create a mod").font(.title.weight(.semibold))
+                if model.isSiteApp { Label("Only this app", systemImage: "app") }
                 else { ModScopeCards(choice: model.scopeChoice) }
             }
         }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
@@ -808,30 +841,8 @@ struct ModSmithScreen: View {
                             Text("Describe the next change below. Your existing files will be refined in place.").foregroundStyle(.secondary)
                         }
                         ForEach(project.turns) { turn in turnView(turn).id(turn.id) }
-                        if let files = project.artifacts, !files.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("Saved files").font(.headline)
-                                ForEach(files) { file in
-                                    HStack {
-                                        Image(systemName: "doc")
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(file.name).font(.callout.weight(.medium))
-                                            Text(ByteCountFormatter.string(fromByteCount: Int64(file.bytes), countStyle: .file)).font(.caption).foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        Button("Show in Finder") { model.action("reveal_file", path: file.path) }
-                                    }.padding(12).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
-                                }
-                            }
-                        }
-                        if project.isTask && project.status == "active" {
-                            HStack {
-                                Button("Run again on current page") { model.action("run_again", project: project.id) }
-                                Button("Make reusable…") { model.action("make_reusable", project: project.id) }
-                            }.disabled(model.snapshot.busy)
-                        }
                         if project.canRetry {
-                            Text(project.isTask ? "Your progress is saved. Resume to continue the task." : "Your request is saved. Try again to build the mod; you don’t need to retype it.")
+                            Text("Your request is saved. Try again to build the mod; you don’t need to retype it.")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                         if project.status == "interrupted" || project.status == "restored" {
@@ -840,7 +851,7 @@ struct ModSmithScreen: View {
                     } else {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("START WITH AN IDEA").font(.system(size: 10, weight: .semibold)).tracking(1.5).foregroundStyle(.secondary)
-                            ForEach(model.requestKind == "task" ? ["Export the table on this page as CSV", "Make this page easier to read"] : ["Always hide distractions on this site", "Add a button to export tables as CSV"], id: \.self) { example in
+                            ForEach(["Always hide distractions on this site", "Add a button to export tables as CSV"], id: \.self) { example in
                                 Button { model.draft = example; composerFocused = true } label: {
                                     HStack(spacing: 12) {
                                         Image(systemName: "sparkles").foregroundStyle(.purple)
@@ -853,9 +864,9 @@ struct ModSmithScreen: View {
                         }.padding(.vertical, 8)
                     }
                     if !model.snapshot.progress.isEmpty && model.project?.status == "working" {
-                        DisclosureGroup(model.project?.isTask == true ? "Activity" : "Activity details", isExpanded: context.binding("showDetails", default: false)) {
+                        DisclosureGroup("Activity details", isExpanded: context.binding("showDetails", default: false)) {
                             Text(model.snapshot.progress.joined(separator: "\n"))
-                                .font(model.project?.isTask == true ? .callout : .system(size: 10, design: .monospaced)).textSelection(.enabled)
+                                .font(.system(size: 10, design: .monospaced)).textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }.font(.caption).foregroundStyle(.secondary)
                     }
@@ -876,7 +887,7 @@ struct ModSmithScreen: View {
     }
 
     private func turnView(_ turn: ModSmithTurn) -> some View {
-        ModSmithTurnCard(turn: turn, assistantName: model.project?.isTask == true ? "Bowser" : "ModSmith")
+        ModSmithTurnCard(turn: turn, assistantName: "ModSmith")
     }
 
     @ViewBuilder private var activeBuild: some View {
@@ -908,12 +919,12 @@ struct ModSmithScreen: View {
                 Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
             if let notice = model.snapshot.notice { Text(notice).foregroundStyle(.secondary) }
-            TextField(model.requestKind == "task" ? (model.project == nil ? "What would you like me to do?" : "Ask a follow-up…") : model.project == nil ? "Describe what you want to change…" : "What should we change next?", text: Binding(get: { model.draft }, set: { model.draft = $0 }), axis: .vertical)
+            TextField(model.project == nil ? "Describe what you want to change…" : "What should we change next?", text: Binding(get: { model.draft }, set: { model.draft = $0 }), axis: .vertical)
                 .textFieldStyle(.plain).lineLimit(3...6).focused($composerFocused)
                 .padding(13).background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(.quaternary))
             HStack {
-                Text(model.snapshot.busy ? (model.requestKind == "task" ? "You can draft a follow-up while this runs." : "You can draft the next change.") : "⌘ Return to send")
+                Text(model.snapshot.busy ? "You can draft the next change." : "⌘ Return to send")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if let project = model.project {
@@ -923,15 +934,15 @@ struct ModSmithScreen: View {
                     }
                 }
                 if model.snapshot.busy {
-                    Button(runningProject?.isTask == true ? "Stop task" : runningProject == nil ? "Stop request" : "Stop build", systemImage: "stop.fill", role: .destructive) {
+                    Button(runningProject == nil ? "Stop request" : "Stop build", systemImage: "stop.fill", role: .destructive) {
                         model.action("cancel", project: model.snapshot.running_project ?? runningProject?.id)
                     }
                     .buttonStyle(.borderedProminent).tint(.red).fixedSize()
                     .disabled(!model.snapshot.canStop)
-                    .help(model.snapshot.canStop ? (runningProject?.isTask == true ? "Stop the task and keep its progress and saved files" : "Stop generation, verification and repairs") : "A request is running in another app window. Stop it there.")
+                    .help(model.snapshot.canStop ? (runningProject?.isTask == true ? "Stop Ask Bowser and keep saved files" : "Stop generation, verification and repairs") : "A request is running in another app window. Stop it there.")
                     .accessibilityIdentifier("modsmith-stop-build")
                 } else {
-                    Button(model.requestKind == "task" ? (model.project == nil ? "Run task" : "Send follow-up") : model.project == nil ? "Create mod" : "Make changes", systemImage: "arrow.up") { model.submit() }
+                    Button(model.project == nil ? "Create mod" : "Make changes", systemImage: "arrow.up") { model.submit() }
                         .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command)
                         .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -988,7 +999,7 @@ struct HistoryScreen: View {
     @FocusState private var searching: Bool
     private var gallery: Bool { context.binding("historyGallery", default: true).wrappedValue }
     private var showTopics: Bool { context.binding("historySiteLabels", default: false).wrappedValue }
-    private var filterIdentity: [String] { [model.selectedProfile, String(model.allProfiles), model.query, model.dateFilter, model.siteFilter] }
+    private var filterIdentity: [String] { [model.selectedProfile, String(model.allProfiles), String(model.recalling), String(describing: model.nearby), model.query, model.dateFilter, model.siteFilter] }
     private var filtered: Bool { !model.query.isEmpty || !model.siteFilter.isEmpty || model.dateFilter != "all" }
     private let dates = [("all", "All time"), ("today", "Today"), ("yesterday", "Yesterday"), ("week", "Last 7 days")]
 
@@ -998,7 +1009,7 @@ struct HistoryScreen: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .center, spacing: 10) {
                     VStack(alignment: .leading, spacing: 5) {
-                        Text("History").font(.system(size: compact ? 29 : 34, weight: .bold)).accessibilityAddTraits(.isHeader)
+                        Text(model.recalling ? "Recall" : "History").font(.system(size: compact ? 29 : 34, weight: .bold)).accessibilityAddTraits(.isHeader)
                         statusButton
                     }
                     Spacer(minLength: 4)
@@ -1008,14 +1019,20 @@ struct HistoryScreen: View {
                     }.buttonStyle(.borderless).accessibilityLabel("History settings").help("History settings")
                 }
                 .padding(.bottom, 12)
-                if compact {
+                if let nearby = model.nearby, model.recalling {
+                    HStack {
+                        Label("Within 5 minutes of " + nearby.formatted(), systemImage: "clock")
+                        Spacer()
+                        Button("Back to results") { model.nearby = nil; searching = true }
+                    }.frame(height: 38)
+                } else if compact {
                     searchField
                     filterControls.padding(.top, 9)
                 } else {
                     HStack(spacing: 12) { searchField; filterControls }
                 }
                 Divider().padding(.top, 14).padding(.bottom, 8)
-                if !model.results.isEmpty && previewID.wrappedValue.isEmpty { resultsToolbar }
+                if !model.recalling && !model.results.isEmpty && previewID.wrappedValue.isEmpty { resultsToolbar }
                 if !model.allProfiles, let warning = model.storageWarning {
                     Label(warning, systemImage: "externaldrive.badge.exclamationmark")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.vertical, 8)
@@ -1027,7 +1044,7 @@ struct HistoryScreen: View {
                         Button("Refresh") { model.search() }
                     }.padding(.vertical, 8)
                 }
-                if model.results.isEmpty { emptyState } else { timeline }
+                if model.results.isEmpty { emptyState } else if model.recalling { recallResults } else { timeline }
             }
             .padding(.horizontal, compact ? 18 : 36).padding(.top, 18)
             .frame(maxWidth: 1080, maxHeight: .infinity, alignment: .topLeading)
@@ -1037,6 +1054,7 @@ struct HistoryScreen: View {
         .onAppear { model.search(); searching = true }
         .onReceive(context.focusSearchRequests) {
             previewID.wrappedValue = ""
+            model.nearby = nil
             searching = true
             let query = model.query
             querySelection = TextSelection(range: query.startIndex..<query.endIndex)
@@ -1103,9 +1121,9 @@ struct HistoryScreen: View {
     private var searchField: some View {
         HStack(spacing: 9) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search titles, sites and page text", text: Binding(get: { model.query }, set: { model.query = $0 }), selection: $querySelection)
+            TextField(model.recalling ? "Describe a post or avatar…" : "Search titles, sites and page text", text: Binding(get: { model.query }, set: { model.query = $0 }), selection: $querySelection)
                 .textFieldStyle(.plain).font(.system(size: 15)).focused($searching)
-                .onSubmit { if let first = model.results.first { inspect(first) } }
+                .onSubmit { if let first = model.results.first { if model.recalling { model.open(first) } else { inspect(first) } } }
                 .accessibilityIdentifier("history-search").help("Search titles, websites and saved page content")
             if !model.query.isEmpty {
                 Button { model.query = ""; searching = true } label: { Image(systemName: "xmark.circle.fill") }
@@ -1120,6 +1138,8 @@ struct HistoryScreen: View {
 
     private var filterControls: some View {
         HStack(spacing: 9) {
+            Toggle("Recall", isOn: Binding(get: { model.recalling }, set: { model.recalling = $0; searching = true }))
+                .toggleStyle(.button).help("Find posts you saw, even if you never opened them")
             Menu {
                 Picker("Date range", selection: Binding(get: { model.dateFilter }, set: { model.dateFilter = $0 })) {
                     ForEach(dates, id: \.0) { id, title in Text(title).tag(id) }
@@ -1190,6 +1210,70 @@ struct HistoryScreen: View {
         }.frame(minHeight: 28)
     }
 
+    private var recallResults: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(model.nearby != nil ? "Seen nearby" : (model.query.isEmpty ? "Recently seen" : "Matching items")).font(.headline)
+                    Spacer()
+                    if model.nearby == nil {
+                        Text("Add an avatar clue with “avatar: red bicycle”").font(.callout).foregroundStyle(.secondary)
+                    }
+                }.padding(.vertical, 6)
+                ForEach(model.results) { item in
+                    HStack(alignment: .top, spacing: 14) {
+                        if let image = HistoryPreviewImages.load(item.image) {
+                            Image(nsImage: image).resizable().scaledToFill()
+                                .frame(width: 48, height: 48).clipShape(Circle())
+                        } else {
+                            HistorySiteMark(site: item.historySite, size: 36).frame(width: 48, height: 48)
+                        }
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack {
+                                Text(item.historyTitle).font(.headline).lineLimit(1)
+                                Spacer()
+                                Text("Seen " + item.seen.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                            Text(item.matchText(model.query)).lineSpacing(3).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                Text(item.historySite).foregroundStyle(.secondary)
+                                if item.encounters.count > 1 {
+                                    Menu("Seen \(item.encounters.count) times") {
+                                        ForEach(item.encounters, id: \.self) { date in
+                                            Button(date.formatted(date: .abbreviated, time: .standard)) { model.nearby = date }
+                                        }
+                                    }.fixedSize().help("Up to 12 recent sightings")
+                                }
+                                if model.allProfiles { Text(item.profile).foregroundStyle(.secondary) }
+                                Spacer()
+                                if model.nearby == nil {
+                                    Button("Seen nearby") { model.nearby = item.seen }.buttonStyle(.link)
+                                        .help("Other items seen within five minutes")
+                                }
+                                Button("Open original ↗") { model.open(item) }.buttonStyle(.link).help(item.url)
+                                Menu {
+                                    Button("Copy link") {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(item.url, forType: .string)
+                                    }
+                                    Button("Delete from History…", role: .destructive) { pendingDeletion = [item] }
+                                } label: { Image(systemName: "ellipsis.circle") }
+                                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                                .accessibilityLabel("Post actions")
+                            }.font(.callout).padding(.top, 2)
+                        }
+                    }.padding(16).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 13))
+                        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Color.primary.opacity(0.10)))
+                }
+                if model.hasMore {
+                    Button("Show more items") { model.loadMore() }.frame(maxWidth: .infinity)
+                }
+            }.padding(.bottom, 20)
+        }.id(filterIdentity)
+    }
+
     private func clearFilters() {
         model.query = ""; model.dateFilter = "all"; model.siteFilter = ""
         searching = true
@@ -1203,6 +1287,10 @@ struct HistoryScreen: View {
             } else if model.isSearching {
                 ProgressView().controlSize(.small)
                 Text("Searching history…").font(.callout).foregroundStyle(.secondary)
+            } else if model.recalling && !filtered {
+                emptyMessage("No items saved yet", icon: "text.bubble",
+                    detail: "Recall saves posts you pause on in supported feeds while history recording is on.")
+                Button("History settings") { model.showSettings() }
             } else if filtered {
                 emptyMessage("No matching history", icon: "magnifyingglass", detail: "Try a different search, website or date range.")
                 Button("Clear filters", action: clearFilters)
@@ -1500,6 +1588,7 @@ private extension HistorySearchItem {
     }
 
     var historySite: String {
+        if let file = localFileLabel { return file }
         let host = URL(string: url)?.host ?? url
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
@@ -1728,13 +1817,18 @@ private struct HistorySettingsScreen: View {
             Toggle(isOn: Binding(get: { model.enabled }, set: { model.enabled = $0 })) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Record browsing history").fontWeight(.medium)
-                    hint("Save visits, visible page text, and colors on this Mac. Private windows and editable fields are excluded.")
+                    hint("Save visits, visible text, and colors on this Mac, including local HTML files you open. Private windows and editable fields are excluded.")
                     if !model.modelReady && !model.isDownloading {
                         hint("Turning on recording downloads a 388 MB search model shared by all profiles.")
                     }
                     hint("Older items are permanently deleted after \(model.retentionDays) days or when this profile exceeds 128 MB or 10,000 items, whichever comes first.")
                 }.padding(.vertical, 2)
             }
+            Toggle("Recall posts I see in feeds", isOn: Binding(get: { model.recallEnabled }, set: { model.recallEnabled = $0 }))
+            hint("Save visible posts and their permalinks locally in this profile. With pictures enabled, Recall can also save visible avatars. Website exclusions and retention apply.")
+            Toggle("Include Gmail senders and subjects in Recall", isOn: Binding(get: { model.gmailEnabled }, set: { model.gmailEnabled = $0 }))
+                .disabled(!model.recallEnabled)
+            hint("Off by default. Saves visible inbox rows on this Mac. Recall skips message bodies, drafts and inbox screenshots.")
             Toggle("Include page previews and pictures", isOn: Binding(get: { model.includeImages }, set: { model.includeImages = $0 }))
             HStack(spacing: 12) {
                 if model.isDownloading { ProgressView().controlSize(.small) }
@@ -1906,9 +2000,6 @@ struct ProfilesScreen: View {
             Divider()
             ProfileSettingsFields(draft: Binding(get: { model.draft }, set: { model.draft = $0 }))
                 .disabled(model.isBusy)
-            Text("The character and color identify this profile’s windows. You can change them anytime.")
-                .font(.system(size: 11)).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if let error = model.error {
                 Text(error).font(.system(size: 12)).foregroundStyle(.red)
@@ -2001,6 +2092,20 @@ struct ProfileSettingsFields: View {
                     .labelsHidden().fixedSize().help("Custom color")
                 }
             }
+            VStack(alignment: .leading, spacing: 5) {
+                Picker("Archive inactive tabs", selection: $draft.tabArchivePolicy) {
+                    ForEach(TabArchivePolicy.allCases, id: \.self) { policy in
+                        Text(policy.title).tag(policy)
+                    }
+                }
+                .pickerStyle(.menu)
+                .fixedSize()
+                Text("Reopen tabs from this profile in Go → Archived Tabs.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .gridCellUnsizedAxes(.horizontal)
         }
         .font(.system(size: 13))
     }

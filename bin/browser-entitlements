@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Prepare entitlements for the signed browser, never the saved-app wrappers."""
+import datetime
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+
+PASSKEY = "com.apple.developer.web-browser.public-key-credential"
+APP_ID = "com.apple.application-identifier"
+TEAM = "com.apple.developer.team-identifier"
+
+
+def validate(profile, bundle, certificate, now):
+    ent = profile.get("Entitlements", {})
+    teams = profile.get("TeamIdentifier", [])
+    if len(teams) != 1 or ent.get(TEAM) != teams[0] or ent.get(APP_ID) != teams[0] + "." + bundle:
+        raise ValueError("Profile must match Bowser’s team and explicit bundle ID")
+    if ent.get(PASSKEY) is not True:
+        raise ValueError("Profile lacks Web Browser Public Key Credential")
+    if not profile.get("ProvisionsAllDevices") or profile.get("ExpirationDate", datetime.datetime.min) <= now:
+        raise ValueError("A current Developer ID provisioning profile is required")
+    if certificate not in profile.get("DeveloperCertificates", []):
+        raise ValueError("The Developer ID signing certificate does not match the profile")
+    return {key: ent[key] for key in (PASSKEY, APP_ID, TEAM)}
+
+
+def prepare(app, output):
+    contents = app / "Contents"
+    base = Path(__file__).with_name("shell-entitlements.plist").read_bytes()
+    embedded = contents / "embedded.provisionprofile"
+    configured = os.environ.get("BOWSER_PASSKEY_PROFILE")
+    source = Path(configured).expanduser() if configured else embedded
+    if not configured and not embedded.exists():
+        output.write_bytes(base)
+        return
+    data = source.read_bytes()
+    if embedded.exists() and embedded.read_bytes() != data:
+        raise ValueError("Changed passkey profile, rebuild the staging bundle first")
+    with tempfile.TemporaryDirectory() as folder:
+        cms = Path(folder) / "profile"
+        cms.write_bytes(data)
+        payload = subprocess.check_output(["/usr/bin/security", "cms", "-D", "-i", str(cms)])
+        prefix = str(Path(folder) / "cert")
+        subprocess.run(["/usr/bin/codesign", "-d", "--extract-certificates=" + prefix,
+                        str(contents / "Frameworks/libBowserSurfaceKit.dylib")], check=True)
+        cert = Path(prefix + "0").read_bytes()
+    bundle = plistlib.loads((contents / "Info.plist").read_bytes())["CFBundleIdentifier"]
+    extra = validate(plistlib.loads(payload), bundle, cert, datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None))
+    output.write_bytes(plistlib.dumps({**plistlib.loads(base), **extra}))
+    if not embedded.exists():
+        embedded.write_bytes(data)
+
+
+if __name__ == "__main__":
+    prepare(Path(sys.argv[1]), Path(sys.argv[2]))

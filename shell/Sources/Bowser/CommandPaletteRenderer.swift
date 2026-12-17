@@ -9,9 +9,9 @@ struct PaletteRequest {
 
     init?(command: String) {
         let parts = command.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-        guard let name = parts.first, ["task", "new-task", "do", "do+", "new-mod"].contains(name) else { return nil }
+        guard let name = parts.first, ["ask", "task", "new-task", "do", "do+", "new-mod"].contains(name) else { return nil }
         draft = parts.count == 2 ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
-        kind = ["task", "new-task"].contains(name) ? "task" : "mod"
+        kind = ["ask", "task", "new-task"].contains(name) ? "task" : "mod"
         start = !name.hasPrefix("new-") && !draft.isEmpty
     }
 }
@@ -52,28 +52,55 @@ struct PaletteRequest {
         // Scores have only three values. Preserve tab order within each score
         // and retain only the visible result limit instead of sorting all tabs.
         let limit = tabsOnly ? tabs.count : (query.isEmpty ? 6 : 5)
+        let locked = SurfaceServices.shared.keptTabs
         var buckets = [[TabCandidate]](repeating: [], count: 3)
-        for entry in index where entry.tab.profile == profile && (!query.isEmpty || entry.tab.id != active) {
+        var manual: [Result] = []
+        for entry in index where entry.tab.profile == profile && (!query.isEmpty || entry.tab.id != active || locked.contains(entry.tab.id)) {
             guard tokens.allSatisfy({ entry.text.contains($0) }) else { continue }
+            // Keep recent order on an empty palette. During a search, a lock
+            // must never displace a switchable match or the typed destination.
+            if !query.isEmpty && locked.contains(entry.tab.id) {
+                if manual.count < limit { manual.append(Result(tab: entry.tab, query: query)) }
+                continue
+            }
             let score = query.isEmpty ? 0 : entry.title == needle || entry.url == needle ? 0
                 : (entry.title.hasPrefix(needle) || entry.host.hasPrefix(needle) ? 1 : 2)
             if buckets[score].count < limit { buckets[score].append(entry.tab) }
         }
         var results = buckets.joined().prefix(limit).map { Result(tab: $0, query: query) }
         if !tabsOnly && !query.isEmpty { results.append(Result(tab: nil, query: query)) }
+        results.append(contentsOf: manual)
         return results
     }
     static func results(query: String, tabs: [TabCandidate], profile: String, active: UInt64?, commands: [String: String]) -> [Result] {
         let navigation = suggestions(query: query, tabs: tabs, profile: profile, active: active)
         let actions = actions(query: query, commands: commands)
-        let exact = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let exact = keepAction(text, commands: commands) ?? text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ":"))
         // Full action names are intentional; partial words still prefer tabs/search.
         let preferred = actions.filter { $0.query.lowercased() == ":" + exact }
         return preferred + navigation + actions.filter { $0.query.lowercased() != ":" + exact }
     }
 
+    private static func keepAction(_ text: String, commands: [String: String]) -> String? {
+        let explicit = text.hasPrefix(":")
+        let name = (explicit ? String(text.dropFirst()) : text).lowercased()
+        switch name {
+        case "keep", "keep tab", "pin", "pin tab":
+            if commands["keep"] != nil { return "keep" }
+            if !explicit && commands["unkeep"] != nil { return "unkeep" }
+        case "unkeep", "unkeep tab", "unpin", "unpin tab", "allow tab to close":
+            if commands["unkeep"] != nil { return "unkeep" }
+        default: break
+        }
+        return nil
+    }
+
     static func actions(query: String, commands: [String: String], showAll: Bool = false) -> [Result] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let action = keepAction(text, commands: commands) {
+            return [Result(tab: nil, query: ":" + action)]
+        }
         if text.hasPrefix(":"), text.contains(where: \.isWhitespace) { return [] }
         let needle = (text.hasPrefix(":") ? String(text.dropFirst()) : text).lowercased()
         var commands = commandLabels(commands)
@@ -93,7 +120,7 @@ struct PaletteRequest {
     }
 
     static func commandLabels(_ commands: [String: String]) -> [String: String] {
-        commands.merging(["task": "Run a task…", "do": "Create a mod…", "do+": "Create a mod…"]) { _, builtIn in builtIn }
+        commands.merging(["ask": "Ask Bowser…", "do": "Create a mod…", "do+": "Create a mod…"]) { _, builtIn in builtIn }
     }
 }
 
@@ -105,7 +132,7 @@ struct PaletteRequest {
     private let dismissButton = NSButton()
     private let table = NSTableView()
     private let createMod = NSButton(title: "Create a mod…", target: nil, action: nil)
-    private let runTask = NSButton(title: "Run a task…", target: nil, action: nil)
+    private let runTask = NSButton(title: "Ask Bowser…", target: nil, action: nil)
     private let filters = NSSegmentedControl(labels: CommandPaletteState.Scope.allCases.map(\.rawValue),
         trackingMode: .selectOne, target: nil, action: nil)
     private let filterHint = NSTextField(labelWithString: "⇥  Change filter")
@@ -117,6 +144,8 @@ struct PaletteRequest {
     private let rule = NSBox()
     private var scopeCards: NSHostingView<ModScopeCards>!
     private var results: [Result] = []
+    private var userSelected = false
+    private var refreshing = false
     private var inputHeight: NSLayoutConstraint!
     private var footerTrailing: NSLayoutConstraint!
     private static let rowHeight: CGFloat = 56
@@ -200,7 +229,7 @@ struct PaletteRequest {
         footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         for (button, symbol, action, identifier) in [
             (createMod, "sparkles", #selector(createModClicked), "palette-create-mod"),
-            (runTask, "play.circle", #selector(runTaskClicked), "palette-run-task")
+            (runTask, "bubble.left", #selector(runTaskClicked), "palette-run-task")
         ] {
             button.bezelStyle = .push
             button.controlSize = .regular
@@ -213,7 +242,7 @@ struct PaletteRequest {
             button.setAccessibilityLabel(button.title)
         }
         createMod.toolTip = "Build a reusable mod from this request"
-        runTask.toolTip = "Run this request once on the current page"
+        runTask.toolTip = "Ask about this page (⌘J)"
         rule.boxType = .separator
         let headerRule = NSBox()
         headerRule.boxType = .separator
@@ -287,6 +316,7 @@ struct PaletteRequest {
     private func hide() { model.dismiss() }
     @objc private func dismissClicked() { hide() }
     private func choose(_ result: Result) {
+        if result.live != nil { model.choose(result); return }
         if result.tab == nil, result.query.hasPrefix(":") {
             hide(); model.command(String(result.query.dropFirst()))
         } else { model.choose(result) }
@@ -335,8 +365,10 @@ struct PaletteRequest {
     {
       guard request == nil else { return false }
       guard !results.isEmpty else { return true }
+      userSelected = true
       let delta = selector == #selector(NSResponder.moveDown(_:)) ? 1 : -1
-      let index = (table.selectedRow + delta + results.count) % results.count
+      let start = table.selectedRow < 0 && delta < 0 ? 0 : table.selectedRow
+      let index = (start + delta + results.count) % results.count
       table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
       table.scrollRowToVisible(index)
       model.selected = index
@@ -349,7 +381,7 @@ struct PaletteRequest {
     model.query = field.stringValue
     field.setAccessibilityLabel(model.placeholder)
     let symbol: String
-    if request?.kind == "task" { symbol = "play.circle" }
+    if request?.kind == "task" { symbol = "bubble.left" }
     else if modPrompt != nil { symbol = "sparkles" }
     else { symbol = model.opensInCurrentTab ? "globe" : "magnifyingglass" }
     searchIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
@@ -358,6 +390,12 @@ struct PaletteRequest {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if modifiers == .command, [36, 76].contains(event.keyCode), model.liveResults != nil {
+            if let repo = results.first(where: { switch $0.live?.action { case .repository, .source: return true; default: return false } }) {
+                model.choose(repo)
+            }
+            return true
+        }
         if modifiers == .command, [36, 76].contains(event.keyCode), showsFilters, model.scope == .all,
            let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText(),
            let direct = results.first(where: { $0.tab == nil && $0.history == nil && !$0.query.hasPrefix(":") }) {
@@ -399,6 +437,7 @@ struct PaletteRequest {
     private func refreshResults() {
         let query = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let explicitCommand = query.hasPrefix(":")
+        if model.results.isEmpty { userSelected = false }
         let previous = model.results.indices.contains(model.selected) ? model.results[model.selected] : nil
         if !showsFilters { model.scope = .all }
         filters.isHidden = !showsFilters
@@ -418,15 +457,48 @@ struct PaletteRequest {
         commandLabels = PaletteSuggestions.commandLabels(commands)
         switch model.scope {
         case .all:
-            results = request == nil ? PaletteSuggestions.results(query: query, tabs: explicitCommand ? [] : model.tabs(),
+            let tabs = explicitCommand || request != nil ? [] : model.tabs()
+            results = request == nil ? PaletteSuggestions.results(query: query, tabs: tabs,
                 profile: model.profile, active: model.active, commands: commands) : []
             if !explicitCommand {
+                let sites = model.siteResults
+                let siteHosts = Set(sites.compactMap { URL(string: $0.url)?.host })
                 let openURLs = Set(results.compactMap { $0.tab?.url })
-                let history = model.historyResults.filter { !openURLs.contains($0.url) }.prefix(3).map { Result(history: $0, query: query) }
-                let insertion = results.firstIndex { $0.tab == nil && !$0.query.hasPrefix(":") } ?? results.endIndex
-                results.insert(contentsOf: history, at: insertion)
-                if model.opensInCurrentTab, let direct = results.firstIndex(where: { $0.tab == nil && $0.history == nil && $0.query == query }) {
-                    results.insert(results.remove(at: direct), at: 0)
+                let history = model.historyResults.filter {
+                    !openURLs.contains($0.url) && !siteHosts.contains(URL(string: $0.url)?.host ?? "")
+                }.prefix(3).map { Result(history: $0, query: query) }
+
+                // Resolve site aliases against live tabs first, including tabs
+                // whose title doesn't contain the service name (e.g. an inbox).
+                var switches: [Result] = []
+                var shortcuts: [Result] = []
+                let locked = SurfaceServices.shared.keptTabs
+                for site in sites {
+                    let matches = tabs.filter {
+                        $0.profile == model.profile && $0.id != model.active &&
+                            ($0.url.hasPrefix(site.url) || $0.url + "/" == site.url)
+                    }
+                    // An alias may match a host absent from the title/query.
+                    for tab in matches where locked.contains(tab.id) && !results.contains(where: { $0.tab?.id == tab.id }) {
+                        results.append(Result(tab: tab, query: query))
+                    }
+                    if let tab = matches.first(where: { !locked.contains($0.id) }) {
+                        results.removeAll { $0.tab?.id == tab.id }
+                        switches.append(Result(tab: tab, query: query))
+                    } else {
+                        shortcuts.append(Result(history: site, query: query))
+                    }
+                }
+                let direct = results.firstIndex { $0.tab == nil && !$0.query.hasPrefix(":") } ?? results.endIndex
+                results.insert(contentsOf: shortcuts + history, at: direct)
+                let commandFirst = !model.opensInCurrentTab && results.first?.query.hasPrefix(":") == true
+                results.insert(contentsOf: switches, at: commandFirst ? 1 : 0)
+                // Keep literal navigation available below matching tabs, above
+                // weaker history matches in the location field.
+                if (model.opensInCurrentTab && sites.isEmpty) || query.contains("."),
+                   let index = results.firstIndex(where: { $0.tab == nil && $0.history == nil && $0.query == query }) {
+                    let literal = results.remove(at: index)
+                    results.insert(literal, at: results.prefix { $0.tab != nil }.count)
                 }
             }
         case .tabs:
@@ -438,14 +510,52 @@ struct PaletteRequest {
             results = PaletteSuggestions.actions(query: query, commands: commands, showAll: true)
         }
 
-        // Never let a late history match steal Return from an existing result.
-        let selection = previous.flatMap { prior in results.firstIndex { $0.destination == prior.destination } } ?? model.selected
+        if model.scope == .all, !model.opensInCurrentTab, query.lowercased() == "recall",
+           commands["recall"] != nil, !results.contains(where: { $0.tab != nil }) {
+            results.removeAll { $0.query == ":recall" }
+            results.insert(Result(tab: nil, query: ":recall"), at: 0)
+        }
+        if model.scope == .all && query.lowercased().hasPrefix("recall:") {
+            results = model.historyResults.map { Result(history: $0, query: query) }
+            results.append(Result(tab: nil, query: query))
+        }
+
+        if !query.isEmpty, model.scope == .all, !model.opensInCurrentTab,
+           let suggestion = commands.first(where: { key, value in
+               key.hasPrefix("suggest-") && value.components(separatedBy: " — ").first?.lowercased() == query.lowercased()
+           }) {
+            results.removeAll { $0.query == ":" + suggestion.key }
+            results.insert(Result(tab: nil, query: ":" + suggestion.key), at: 0)
+        }
+        if query.isEmpty, model.scope == .all, let name = model.suggestedCommand, commands[name] != nil {
+            results.insert(Result(tab: nil, query: ":" + name), at: min(1, results.count))
+        }
+        if let live = model.liveResults {
+            results = live.map { Result(live: $0, query: query) }
+        }
+
+        // Only a fast site completion may replace the implicit search default.
+        // Preserve deliberate keyboard/mouse selection as slower results arrive.
+        let preferSite = !userSelected && model.scope == .all && !model.siteResults.isEmpty
+        let preserved = previous.flatMap { prior in results.firstIndex { $0.destination == prior.destination } }
+        let selection = preferSite ? 0 : preserved ?? model.selected
+        let explicit = userSelected && preserved != nil
+        refreshing = true
+        defer { refreshing = false }
         model.results = results
         table.reloadData()
         if !results.isEmpty {
             let row = min(max(0, selection), results.count - 1)
-            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-            model.selected = row
+            if !explicit && results[row].isLockedTab {
+                model.selected = results.firstIndex { !$0.isLockedTab && (!query.isEmpty || $0.tab != nil) } ?? -1
+            } else {
+                model.selected = row
+            }
+            if model.selected >= 0 {
+                table.selectRowIndexes(IndexSet(integer: model.selected), byExtendingSelection: false)
+            } else {
+                table.deselectAll(nil)
+            }
         }
         let showEmpty = results.isEmpty && request == nil && (model.scope != .all || query == ":")
         empty.isHidden = !showEmpty
@@ -458,7 +568,7 @@ struct PaletteRequest {
         }
         scroll.isHidden = results.isEmpty
         scopeCards.isHidden = modPrompt == nil
-        let showDrafts = request == nil && model.scope == .all && !explicitCommand
+        let showDrafts = request == nil && model.scope == .all && !explicitCommand && model.liveResults == nil
         createMod.isHidden = !showDrafts
         runTask.isHidden = !showDrafts
         footerTrailing.isActive = showDrafts
@@ -470,12 +580,15 @@ struct PaletteRequest {
         inputHeight.constant = height
         let contentHeight = modPrompt != nil ? 116 : showEmpty ? 66 : CGFloat(min(results.count, 8)) * Self.rowHeight
         model.resize(94 + height + contentHeight + (showsFilters ? 37 : 0))
-        if !results.isEmpty { table.scrollRowToVisible(model.selected) }
+        if results.indices.contains(model.selected) { table.scrollRowToVisible(model.selected) }
         updateFooter()
         needsLayout = true
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
-        if results.indices.contains(table.selectedRow) { model.selected = table.selectedRow }
+        if results.indices.contains(table.selectedRow) {
+            if !refreshing { userSelected = true }
+            model.selected = table.selectedRow
+        }
         updateFooter()
     }
     private func updateFooter() {
@@ -484,13 +597,26 @@ struct PaletteRequest {
     }
     private func footerText() -> String {
         let selected = results.indices.contains(table.selectedRow) ? results[table.selectedRow] : nil
+        if let live = selected?.live {
+            switch live.action {
+            case .learning: return "↩  Open Learning Activity"
+            case .watch: return "↩  Open Watch"
+            case .item: return live.badge == "Watch" ? "↑↓  Select     ↩  Open item" : "↑↓  Select     ↩  Open item     ⌘↩  Source"
+            case .source: return "↩  Open source"
+            case .open: return "↑↓  Select     ↩  Open PR     ⌘↩  Dashboard"
+            case .repository: return "↩  Open Bitbucket"
+            case .variant: return "↑↓  Choose a list    ↩  Check filters"
+            case .waiting: return "Esc  Cancel"
+            }
+        }
         let action: String
+        if selected == nil && results.contains(where: { $0.isLockedTab }) { return "↑↓  Select a tab" }
         if selected?.tab != nil { action = "Switch tab" }
         else if selected?.history != nil { action = "Open page" }
         else if (selected?.query ?? field.stringValue).hasPrefix(":") { action = "Run command" }
         else { action = model.opensInCurrentTab ? "Open here" : "Open in new tab" }
         if request?.kind == "task" {
-            return model.modScope.host != nil ? "This page only · ↵ Run once" : "Open a website to run a task"
+            return model.modScope.host != nil ? "This page · ↵ Ask Bowser" : "Open a website to ask Bowser"
         }
         if modPrompt != nil {
             return model.modScope.valid ? "Choose where it applies · ↵ Create mod" : "Choose Across Bowser, or open a website"
@@ -530,29 +656,62 @@ struct PaletteRequest {
         let badge: String
         let symbol: String
         let color: NSColor
-        if let tab = result.tab {
+        if let live = result.live {
+            title = live.title
+            detail = live.detail
+            badge = live.badge
+            switch live.action {
+            case .item: symbol = "link"; color = .systemTeal
+            case .source: symbol = "list.bullet.rectangle"; color = .systemBlue
+            case .open: symbol = "arrow.triangle.branch"; color = .systemGreen
+            case .repository: symbol = "folder"; color = .systemBlue
+            case .variant: symbol = "line.3.horizontal.decrease.circle"; color = .systemBlue
+            case .learning: symbol = "waveform.path.ecg"; color = .systemBlue
+            case .watch: symbol = "bell"; color = .systemBlue
+            case .waiting: symbol = "clock"; color = .secondaryLabelColor
+            }
+        } else if let tab = result.tab {
             title = result.title
             detail = Self.displayAddress(tab.url)
-            badge = tab.id == model.active ? "Current tab" : "Tab"
-            symbol = "macwindow"
+            if result.isLockedTab {
+                badge = tab.id == model.active ? "Current · Locked" : "Locked"
+                symbol = "lock.fill"
+            } else {
+                badge = tab.id == model.active ? "Current tab" : "Tab"
+                symbol = "macwindow"
+            }
             color = .systemBlue
+        } else if let site = result.history, model.siteResults.contains(where: { $0.id == site.id }) {
+            title = site.title
+            detail = model.opensInCurrentTab ? "Open website here" : "Open website in a new tab"
+            badge = "Website"
+            symbol = "globe"
+            color = .controlAccentColor
         } else if let history = result.history {
             title = result.title
-            let site = URL(string: history.url)?.host ?? Self.displayAddress(history.url)
+            let site = history.localFileLabel ?? URL(string: history.url)?.host ?? Self.displayAddress(history.url)
             detail = [site, history.snippet].filter { !$0.isEmpty }.joined(separator: "  ·  ")
-            badge = "History"
-            symbol = "clock.arrow.circlepath"
+            let recalled = history.key.hasPrefix("post:") || result.query.lowercased().hasPrefix("recall:")
+            badge = recalled ? "Recall" : "History"
+            symbol = recalled ? "text.bubble" : "clock.arrow.circlepath"
             color = .systemOrange
+        } else if result.query.lowercased().hasPrefix("recall:") {
+            title = "Search all recalled posts"
+            detail = String(result.query.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+            symbol = "text.bubble"
+            badge = "Recall"
+            color = .controlAccentColor
         } else if result.query.hasPrefix(":") {
             let command = String(result.query.dropFirst())
             let label = commandLabels[command] ?? command
             let parts = label.components(separatedBy: " — ")
             title = parts[0].isEmpty ? command : parts[0]
             detail = parts.dropFirst().joined(separator: " — ")
-            badge = result.query
+            badge = command.hasPrefix("suggest-") ? "Suggested" : (command.hasPrefix("list-") ? "Learned" : result.query)
             symbol = ["settings": "gearshape", "profiles": "person.2", "profile": "person.crop.circle",
-                      "task": "play.circle", "do": "sparkles", "do+": "sparkles",
-                      "mods": "puzzlepiece.extension", "panels": "sidebar.right"][command] ?? "command"
+                      "ask": "bubble.left", "do": "sparkles", "do+": "sparkles",
+                      "keep": "pin", "unkeep": "pin.slash",
+                      "mods": "puzzlepiece.extension", "panels": "sidebar.right"][command] ?? (command.hasPrefix("suggest-") ? "sparkles" : "command")
             color = .systemPurple
         } else {
             title = result.query
@@ -602,7 +761,13 @@ private final class CommandResultRow: NSTableRowView {
 }
 
 private extension CommandPaletteState.Result {
+    @MainActor var isLockedTab: Bool {
+        guard let tab else { return false }
+        return SurfaceServices.shared.keptTabs.contains(tab.id)
+    }
+
     var destination: String {
+        if let live { return "live-" + live.title }
         if let tab { return "tab-\(tab.id)" }
         if let history { return "history-\(history.url)" }
         return query

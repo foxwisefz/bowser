@@ -54,10 +54,12 @@ defmodule BowserBrain.IconJobsTest do
   end
 
   test "worker crash is contained and later requests still succeed", %{root: root, tasks: tasks} do
-    executable = worker(root, "kill -KILL \"$$\"\n")
+    executable = worker(root, "printf x >> \"$0.attempts\"\nkill -KILL \"$$\"\n")
     jobs = start_jobs(root, tasks, executable)
     send(jobs, {:browser_event, event("bad", [candidate("bad")])})
-    wait_idle(jobs)
+    # Allow two process launches on a busy Mac and verify both reached the crash.
+    wait_idle(jobs, 600)
+    assert File.read!(executable <> ".attempts") == "xx"
     assert Process.alive?(jobs)
     assert Process.alive?(tasks)
     refute_receive %{op: "icon_ready"}, 30
@@ -110,6 +112,8 @@ defmodule BowserBrain.IconJobsTest do
     jobs = start_jobs(root, tasks, executable)
     send(jobs, {:browser_event, event("first", [candidate("cached")])})
     assert_receive %{op: "icon_ready", attempts: 1}, 3000
+    key = IconJobs.icon_key("https://example.com", "work")
+    assert_receive %{op: "refresh_app_icons", icon_key: ^key}
     worker(root, "kill -KILL \"$$\"\n")
     send(jobs, {:browser_event, event("cached", [candidate("cached")])})
     assert_receive %{op: "icon_ready", attempts: 0}, 3000
@@ -121,14 +125,28 @@ defmodule BowserBrain.IconJobsTest do
              IconJobs.icon_key("https://example.com", "personal")
   end
 
-  test "profile portrait participates in rendering and cache identity", %{root: root, tasks: tasks} do
-    executable = worker(root, "printf '\\211PNG\\r\\n\\032\\nfixture' > \"$2\"\nprintf 'icns' > \"$3\"\ncat \"$4\" >> \"$3\"\n")
+  test "profile portrait participates in rendering and cache identity", %{
+    root: root,
+    tasks: tasks
+  } do
+    executable =
+      worker(
+        root,
+        "printf '\\211PNG\\r\\n\\032\\nfixture' > \"$2\"\nprintf 'icns' > \"$3\"\ncat \"$4\" >> \"$3\"\n"
+      )
+
     jobs = start_jobs(root, tasks, executable)
-    first = Map.put(event("bowser", [candidate("site")]), "profile_badge", Base.encode64("bowser"))
+
+    first =
+      Map.put(event("bowser", [candidate("site")]), "profile_badge", Base.encode64("bowser"))
+
     send(jobs, {:browser_event, first})
     assert_receive %{op: "icon_ready", icns: a}, 3000
     assert File.read!(a) == "icnsbowser"
-    second = Map.put(event("shy-guy", [candidate("site")]), "profile_badge", Base.encode64("shy-guy"))
+
+    second =
+      Map.put(event("shy-guy", [candidate("site")]), "profile_badge", Base.encode64("shy-guy"))
+
     send(jobs, {:browser_event, second})
     assert_receive %{op: "icon_ready", icns: b, attempts: 1}, 3000
     assert File.read!(b) == "icnsshy-guy"

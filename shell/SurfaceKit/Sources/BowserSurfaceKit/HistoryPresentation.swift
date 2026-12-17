@@ -10,9 +10,14 @@ public struct HistorySearchItem: Equatable, Identifiable, Sendable {
     public let profile: String
     public let key: String
     public let isVisit: Bool
-    public init(id: String, url: String, title: String, snippet: String, seen: Date, image: Data?, profile: String = "", key: String? = nil, isVisit: Bool = false) {
+    public let encounters: [Date]
+    public var localFileLabel: String? {
+        guard let file = URL(string: url), file.isFileURL else { return nil }
+        return file.lastPathComponent + (file.fragment.map { "#" + $0 } ?? "")
+    }
+    public init(id: String, url: String, title: String, snippet: String, seen: Date, image: Data?, profile: String = "", key: String? = nil, isVisit: Bool = false, encounters: [Date] = []) {
         self.id = id; self.url = url; self.title = title; self.snippet = snippet; self.seen = seen; self.image = image
-        self.profile = profile; self.key = key ?? id; self.isVisit = isVisit
+        self.profile = profile; self.key = key ?? id; self.isVisit = isVisit; self.encounters = encounters
     }
 }
 @MainActor public protocol HistoryDisplay: AnyObject {
@@ -29,6 +34,8 @@ public struct HistorySearchItem: Equatable, Identifiable, Sendable {
 
 public protocol HistorySettingsPresentation: HistoryDisplay {
     var enabled: Bool { get set }
+    var gmailEnabled: Bool { get set }
+    var recallEnabled: Bool { get set }
     var includeImages: Bool { get set }
     var retentionDays: Int { get set }
     var excludedSites: String { get set }
@@ -42,6 +49,8 @@ public protocol HistorySettingsPresentation: HistoryDisplay {
 
 public protocol HistoryPresentation: HistoryDisplay {
     var query: String { get set }
+    var nearby: Date? { get set }
+    var recalling: Bool { get set }
     var allProfiles: Bool { get set }
     var dateFilter: String { get set }
     var siteFilter: String { get set }
@@ -63,7 +72,10 @@ public struct HistorySession: Identifiable, Sendable {
     public var isVisit: Bool { items[0].isVisit }
     public var topic: String {
         var seen = Set<String>()
-        return items.compactMap { URL(string: $0.url)?.host?.replacingOccurrences(of: "www.", with: "") }
+        return items.compactMap { item -> String? in
+            guard let url = URL(string: item.url) else { return nil }
+            return url.isFileURL ? "Local files" : url.host?.replacingOccurrences(of: "www.", with: "")
+        }
             .filter { seen.insert($0).inserted }.prefix(3).joined(separator: " · ")
     }
     /// Stable time blocks; domain labels never move visits into invented sessions.

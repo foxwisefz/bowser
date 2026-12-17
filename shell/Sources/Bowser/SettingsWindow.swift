@@ -59,7 +59,6 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
             self.refreshToolbar()
         }
         DefaultBrowserSettingsModel.shared.refresh()
-        PermissionSettingsModel.shared.start()
         if id == "history" { HistoryController.shared.search() }
         if window == nil {
             let w = NSWindow(
@@ -90,6 +89,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
         if let id, id != model.selected, ProfileSettingsModel.shared.confirmDiscardChanges() { model.selected = id }
         refreshToolbar()
         window?.makeKeyAndOrderFront(nil)
+        updatePermissionMonitoring()
         NSApp.activate()
         BrainBridge.shared.send(["op": "event", "event": "settings_opened"])
     }
@@ -100,6 +100,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
 
     private func refreshToolbar() {
         guard let toolbar = preferencesToolbar else { return }
+        updatePermissionMonitoring()
         let identifiers = toolbarIdentifiers
         if toolbar.items.map(\.itemIdentifier) != identifiers {
             while !toolbar.items.isEmpty { toolbar.removeItem(at: 0) }
@@ -130,7 +131,15 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
         ProfileSettingsModel.shared.confirmDiscardChanges()
     }
 
-
+    private func updatePermissionMonitoring() {
+        if let window {
+            PermissionSettingsModel.shared.monitor(window, showingPermissions: window.isVisible && model.selected == "websites")
+        }
+    }
+    func windowDidChangeOcclusionState(_ notification: Notification) { updatePermissionMonitoring() }
+    func windowWillClose(_ notification: Notification) {
+        if let window { PermissionSettingsModel.shared.monitor(window, showingPermissions: false) }
+    }
 }
 
 @MainActor

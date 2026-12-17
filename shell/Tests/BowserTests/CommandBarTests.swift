@@ -133,7 +133,53 @@ final class CommandBarTests: XCTestCase {
     XCTAssertEqual(otherWindow.tabs.count, 1)
   }
 
-  @MainActor func testHistoryArrivalPreservesReturnTargetAndLocationPrioritizesTypedAddress() async throws {
+  @MainActor func testOpenTabOutranksEarlierSiteAndSearchAcrossInvocations() throws {
+    for location in [true, false] {
+      let state = CommandPaletteState()
+      state.query = "gmail"
+      state.opensInCurrentTab = location
+      state.active = 1
+      state.tabs = { [
+        .init(id: 1, title: "Other", url: "https://unrelated.example/", profile: "default"),
+        .init(id: 2, title: "Inbox", url: "https://mail.google.com/mail/u/0/", profile: "work"),
+        .init(id: 3, title: "Inbox", url: "https://mail.google.com/mail/u/1/", profile: "default")
+      ] }
+      var chosen: CommandPaletteState.Result?
+      state.choose = { chosen = $0 }
+      let renderer = CommandPaletteRenderer(state: state)
+      renderer.activateScreen()
+      state.siteResults = ["gmail.example", "mail.google.com"].map {
+        .init(id: $0, url: "https://" + $0 + "/", title: $0, snippet: "", seen: Date(), image: nil)
+      }
+      state.refresh()
+      XCTAssertEqual(state.results.first?.tab?.id, 3)
+      XCTAssertEqual(state.results.filter { $0.tab?.id == 3 }.count, 1)
+      let field = try XCTUnwrap(renderer.subviews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
+      XCTAssertTrue(field.sendAction(field.action, to: field.target))
+      XCTAssertEqual(chosen?.tab?.id, 3)
+    }
+  }
+
+  @MainActor func testWebsiteBeatsImplicitSearchButHonorsExplicitReturnTarget() throws {
+    for location in [true, false] {
+      let state = CommandPaletteState()
+      state.query = "gmail"
+      state.opensInCurrentTab = location
+      let renderer = CommandPaletteRenderer(state: state)
+      renderer.activateScreen()
+      state.siteResults = [.init(id: "site", url: "https://mail.google.com/", title: "mail.google.com", snippet: "", seen: Date(), image: nil)]
+      state.refresh()
+      XCTAssertEqual(state.results[state.selected].history?.url, "https://mail.google.com/")
+      let field = try XCTUnwrap(renderer.subviews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
+      XCTAssertTrue(renderer.control(field, textView: NSTextView(), doCommandBy: #selector(NSResponder.moveDown(_:))))
+      state.historyResults = [.init(id: "search", url: "https://www.google.com/search?q=gmail", title: "www.google.com", snippet: "", seen: Date(), image: nil)]
+      state.refresh()
+      XCTAssertNil(state.results[state.selected].history)
+      XCTAssertEqual(state.results[state.selected].query, "gmail")
+    }
+  }
+
+  @MainActor func testHistoryArrivalPreservesReturnTargetAndLocationPrioritizesOpenTab() async throws {
     let state = CommandPaletteState()
     state.query = "studio"
     state.tabs = { [.init(id: 42, title: "Studio notes", url: "https://notes.example/studio", profile: "default")] }
@@ -155,7 +201,7 @@ final class CommandBarTests: XCTestCase {
     state.selected = 0
     state.results = []
     state.refresh()
-    XCTAssertEqual(state.results.first, original)
+    XCTAssertEqual(state.results.first?.tab?.id, 42)
     XCTAssertEqual(state.selected, 0)
 
     for width: CGFloat in [360, 640] {
@@ -417,7 +463,7 @@ final class CommandBarTests: XCTestCase {
   }
 
   @MainActor func testTaskActionIsDiscoverableAndTaskPromptSubmitsWithoutSearch() throws {
-    for query in ["task", ":task", ":task Export this table as CSV"] {
+    for query in ["ask", ":ask", ":ask Export this table as CSV", ":task Export this table as CSV"] {
       let state = CommandPaletteState()
       state.modScope.reset(url: "https://example.com/report")
       state.query = query
@@ -426,10 +472,10 @@ final class CommandBarTests: XCTestCase {
       state.choose = { _ in XCTFail("A task must not navigate or search") }
       let renderer = CommandPaletteRenderer(state: state)
       renderer.activateScreen()
-      if query == "task" {
-        XCTAssertEqual(state.results.first?.query, ":task")
+      if query == "ask" {
+        XCTAssertEqual(state.results.first?.query, ":ask")
         let cell = try XCTUnwrap(renderer.tableView(NSTableView(), viewFor: nil, row: 0) as? NSTableCellView)
-        XCTAssertEqual(cell.textField?.stringValue, "Run a task…")
+        XCTAssertEqual(cell.textField?.stringValue, "Ask Bowser…")
       } else {
         XCTAssertTrue(state.results.isEmpty)
       }
@@ -463,6 +509,123 @@ final class CommandBarTests: XCTestCase {
     XCTAssertEqual(command, "new-task Export this table as CSV")
   }
 
+  @MainActor func testEmptyPaletteLabelsCurrentLockAndSelectsUnlockedRecentTab() throws {
+    _ = NSApplication.shared
+    let state = CommandPaletteState()
+    let locked = CommandBar.TabCandidate(id: 91004, title: "Saved", url: "https://saved.test/", profile: "default")
+    let recent = CommandBar.TabCandidate(id: 91005, title: "Other", url: "https://other.test/", profile: "default")
+    SurfaceServices.shared.keptTabs.insert(locked.id)
+    defer { SurfaceServices.shared.keptTabs.remove(locked.id) }
+    state.active = locked.id
+    state.tabs = { [locked, recent] }
+    let renderer = CommandPaletteRenderer(state: state)
+    renderer.activateScreen()
+    XCTAssertEqual(state.results[state.selected].tab?.id, recent.id)
+    let row = try XCTUnwrap(state.results.firstIndex { $0.tab?.id == locked.id })
+    let cell = try XCTUnwrap(renderer.tableView(NSTableView(), viewFor: nil, row: row))
+    XCTAssertTrue(cell.accessibilityLabel()?.contains("Locked") == true)
+    state.tabs = { [locked] }
+    state.results = []
+    state.selected = 0
+    state.refresh()
+    XCTAssertEqual(state.selected, -1)
+    SurfaceServices.shared.keptTabs.remove(locked.id)
+    state.refresh()
+    XCTAssertFalse(state.results.contains { $0.tab?.id == locked.id })
+  }
+
+  @MainActor func testLockedTabsAreVisibleButRequireDeliberateSelection() throws {
+    _ = NSApplication.shared
+    let state = CommandPaletteState()
+    let locked = CommandBar.TabCandidate(id: 91001, title: "Studio", url: "https://studio.test/post", profile: "default")
+    SurfaceServices.shared.keptTabs.insert(locked.id)
+    defer { SurfaceServices.shared.keptTabs.remove(locked.id) }
+    state.tabs = { [locked] }
+    state.query = "studio"
+    var chosen: CommandPaletteState.Result?
+    state.choose = { chosen = $0 }
+    let renderer = CommandPaletteRenderer(state: state)
+    renderer.activateScreen()
+    let field = try XCTUnwrap(renderer.subviews.compactMap { $0 as? NSTextField }.first { $0.isEditable })
+    XCTAssertEqual(state.results.compactMap { $0.tab?.id }, [locked.id])
+    XCTAssertNil(state.results[state.selected].tab)
+    XCTAssertTrue(field.sendAction(field.action, to: field.target))
+    XCTAssertEqual(chosen?.query, "studio")
+    XCTAssertNil(chosen?.tab)
+    XCTAssertTrue(renderer.control(field, textView: NSTextView(), doCommandBy: #selector(NSResponder.moveDown(_:))))
+    state.siteResults = [.init(id: "site", url: "https://studio.test/", title: "Studio", snippet: "", seen: Date(), image: nil)]
+    state.refresh()
+    XCTAssertEqual(state.results[state.selected].tab?.id, locked.id)
+    XCTAssertTrue(field.sendAction(field.action, to: field.target))
+    XCTAssertEqual(chosen?.tab?.id, locked.id)
+
+    chosen = nil
+    state.scope = .tabs
+    state.results = []
+    state.selected = 0
+    state.refresh()
+    XCTAssertEqual(state.selected, -1)
+    XCTAssertTrue(field.sendAction(field.action, to: field.target))
+    XCTAssertNil(chosen)
+    XCTAssertTrue(renderer.control(field, textView: NSTextView(), doCommandBy: #selector(NSResponder.moveDown(_:))))
+    XCTAssertTrue(field.sendAction(field.action, to: field.target))
+    XCTAssertEqual(chosen?.tab?.id, locked.id)
+  }
+
+  @MainActor func testAliasBypassesLockedTabAndPrefersUnlockedDuplicate() {
+    let locked = CommandBar.TabCandidate(id: 91002, title: "Inbox", url: "https://mail.test/a", profile: "default")
+    let other = CommandBar.TabCandidate(id: 91003, title: "Inbox", url: "https://mail.test/b", profile: "default")
+    SurfaceServices.shared.keptTabs.insert(locked.id)
+    defer { SurfaceServices.shared.keptTabs.remove(locked.id) }
+    for current in [false, true] {
+      let state = CommandPaletteState()
+      state.opensInCurrentTab = current
+      state.query = "webmail"
+      state.tabs = { [locked] }
+      let renderer = CommandPaletteRenderer(state: state)
+      renderer.activateScreen()
+      state.siteResults = [.init(id: "mail", url: "https://mail.test/", title: "Mail", snippet: "", seen: Date(), image: nil)]
+      state.refresh()
+      XCTAssertEqual(state.results[state.selected].history?.id, "mail")
+      XCTAssertEqual(state.results.compactMap { $0.tab?.id }, [locked.id])
+      state.tabs = { [locked, other] }
+      state.refresh()
+      XCTAssertEqual(state.results[state.selected].tab?.id, other.id)
+      XCTAssertEqual(state.results.compactMap { $0.tab?.id }, [other.id, locked.id])
+    }
+  }
+
+  @MainActor func testKeepCommandUsesCapturedTabAndOffersInverse() throws {
+    _ = NSApplication.shared
+    let owner = BrowserWindowController(profile: .defaultProfile)
+    let bar = CommandBar.shared
+    defer { bar.hide(); owner.window?.close() }
+    let page = try XCTUnwrap(owner.activeTab)
+    func editor(_ view: NSView) -> NSTextField? {
+      if let field = view as? NSTextField, field.isEditable { return field }
+      return view.subviews.lazy.compactMap(editor).first
+    }
+    func run(_ queries: [String], expecting command: String, beforeSubmit: () -> Void = {}) throws {
+      bar.show(for: owner)
+      let panel = try XCTUnwrap(NSApp.windows.first { $0 is NSPanel && ($0 as? BrowserOwnedPanel)?.browserOwner === owner })
+      let field = try XCTUnwrap(editor(try XCTUnwrap(panel.contentView)))
+      for query in queries {
+        field.stringValue = query
+        field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+        XCTAssertEqual(bar.results.first?.query, command, query)
+      }
+      beforeSubmit()
+      XCTAssertTrue(field.sendAction(field.action, to: field.target))
+    }
+    try run(["pin", "keep tab", ":keep", "keep"], expecting: ":keep") { _ = owner.openTab() }
+    XCTAssertTrue(page.isKept)
+    XCTAssertFalse(try XCTUnwrap(owner.activeTab).isKept)
+    _ = owner.activateTab(id: page.webviewId)
+    try run(["keep", "unpin", "allow tab to close", "unkeep"], expecting: ":unkeep")
+    XCTAssertFalse(page.isKept)
+    XCTAssertEqual(owner.tabs.count, 2)
+  }
+
   @MainActor func testCommandBarTaskUsesPageCapturedWhenPaletteOpened() throws {
     let controller = BrowserWindowController(profile: .defaultProfile)
     let workspace = ModSmithWindow.shared.model
@@ -471,7 +634,6 @@ final class CommandBarTests: XCTestCase {
     defer {
       CommandBar.shared.hide()
       controller.window?.close()
-      NSApp.windows.first { $0.title == "Tasks & Mods" }?.close()
       workspace.send = originalSend
       workspace.connected = originalConnected
     }
@@ -488,10 +650,10 @@ final class CommandBarTests: XCTestCase {
       return view.subviews.lazy.compactMap(findButton).first
     }
     try XCTUnwrap(findButton(try XCTUnwrap(panel.contentView))).performClick(nil)
-    XCTAssertEqual(workspace.requestKind, "task")
-    XCTAssertEqual(workspace.targetWebview, target.webviewId)
-    XCTAssertEqual(workspace.targetURL, "https://example.com/report")
-    XCTAssertNil(workspace.snapshot.selected)
+    XCTAssertTrue(target.ask?.visible == true)
+    XCTAssertEqual(target.ask?.host, "example.com")
+    XCTAssertTrue(controller.activeTab === target)
+    XCTAssertNotNil(controller.askHost)
   }
 
   @MainActor func testChoosingTabPreservesWebviewAndDoesNotOpenDuplicate() async throws {

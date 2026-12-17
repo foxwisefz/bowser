@@ -3,6 +3,29 @@ import XCTest
 
 final class ProfileSettingsTests: XCTestCase {
     @MainActor
+    func testArchiveSettingEditsOnlyTheSelectedProfile() throws {
+        let work = Profile(id: "work", name: "Work", tabArchivePolicy: .after24Hours)
+        var sent: [String: Any] = [:]
+        let model = ProfileSettingsModel(profiles: [.defaultProfile, work], send: { sent = $0 })
+        XCTAssertEqual(model.draft.tabArchivePolicy, .never)
+        model.select("work")
+        XCTAssertEqual(model.draft.tabArchivePolicy, .after24Hours)
+        model.draft.tabArchivePolicy = .after12Hours
+        XCTAssertTrue(model.canSave)
+        model.save()
+        let values = try XCTUnwrap(sent["values"] as? [String: Any])
+        XCTAssertEqual(values["id"] as? String, "work")
+        XCTAssertEqual(values["tab_archive_hours"] as? Int, 12)
+        var saved = work
+        saved.tabArchivePolicy = .after12Hours
+        model.replaceProfiles([.defaultProfile, saved])
+        model.receive(["request_id": try XCTUnwrap(sent["request_id"]), "ok": true, "profile_id": "work"])
+        XCTAssertFalse(model.hasChanges)
+        model.select("default")
+        XCTAssertEqual(model.draft.tabArchivePolicy, .never)
+    }
+
+    @MainActor
     func testFailedSaveKeepsDraftAndIgnoresUnrelatedResponses() {
         var sent: [String: Any] = [:]
         let model = ProfileSettingsModel(profiles: [.defaultProfile], send: { sent = $0 })

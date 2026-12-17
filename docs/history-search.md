@@ -30,6 +30,14 @@ also appears among command-bar results. Before the model is ready, keyword and
 color-description search work locally. The saved-status indicator reports the
 last visit actually persisted to disk, with an explicit error if saving fails.
 
+The address field and ⌘K suggest HTTPS sites using visits in the active profile.
+Typing a bare HTTPS site saves the original hostname with the committed visit
+even when the site redirects. Clearing either site removes the association.
+The address field and ⌘K prioritize matching open tabs over site shortcuts
+and web searches. Select the address row to navigate directly. Site matches can also use a frequent
+service's parent initial and subdomain, such as “gmail” for mail.google.com.
+Use the History filter to find specific messages or pages.
+
 Lightweight visits (URL, title and time) save independently of the model and
 content capture. Repeated navigations retain separate timestamps. Visits and
 ordinary search continue during calls and resource pressure. Private browsing,
@@ -37,7 +45,11 @@ disabled profiles and excluded sites are not recorded. Deleting an open page's
 current visit suppresses recapture until the next navigation; clearing a profile
 does the same for its open pages.
 
-Only an enabled profile's foreground, persistent HTTP(S) page is captured.
+History captures visible content from foreground HTTP(S) pages and local
+`.html` and `.htm` documents opened in an enabled, persistent profile.
+Local visits retain the file URL including its fragment, title and visible text.
+Bowser skips image crops and previews for local files and never scans folders.
+Links inside a local document do not become separate entries until visited.
 The collector runs in a separate WebKit content world. It observes visible
 articles, paragraphs, headings, lists and images; copies bounded text before
 virtualized elements are recycled; and derives color descriptions from applied

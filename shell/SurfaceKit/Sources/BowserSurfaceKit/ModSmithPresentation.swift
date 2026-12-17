@@ -72,6 +72,8 @@ public struct ModSmithProject: Decodable, Identifiable {
     public let id: String
     public let name: String
     public let kind: String?
+    public let ask_request: String?
+    public let target_webview: UInt64?
     public let artifacts: [TaskArtifact]?
     public var isTask: Bool { kind == "task" }
     public let scope: String
@@ -88,7 +90,7 @@ public struct ModSmithProject: Decodable, Identifiable {
     public let repairNotice: String?
     public let usage: ModSmithUsage?
     enum CodingKeys: String, CodingKey {
-        case id, name, kind, artifacts, scope, url, status, summary, turns, files, enabled, favicon, usage
+        case id, name, kind, ask_request, target_webview, artifacts, scope, url, status, summary, turns, files, enabled, favicon, usage
         case canUndo = "can_undo", undoLabel = "undo_label"
         case nextStep = "next_step", repairNotice = "repair_notice"
     }

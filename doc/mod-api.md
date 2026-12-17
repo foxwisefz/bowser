@@ -11,6 +11,7 @@
 | One-off JS | `Page.eval(code)` | `evaluate_javascript`, result round-trips |
 | Persistent styles | `Page.set_styles([css])` | **engine-injected** user stylesheets — apply to every page load, survive navigation |
 | Persistent scripts | `Page.set_scripts([js])` | engine-injected user scripts (content-script equivalent) |
+| macOS notification | `Chrome.notify("Build finished", "The checks passed.")` | Returns `:ok` when macOS accepts the request, or `{:error, reason}`. First use can prompt for permission. |
 | Toolbar buttons | `Chrome.add_button(id, title, symbol: "book")` | shell inserts real NSToolbar items in every window |
 | Omnibar commands | type `:anything` in the omnibar | routed to mods, never to the web |
 | Open a tab | `Chrome.open_tab(url, activate: false)` | shell creates a detached webview in the current window |
@@ -24,10 +25,10 @@
 - `console` — `{"level", "message", "webview"}` — every page console.log, live
 - `chrome_click` — `{"id"}` — a mod toolbar button was clicked
 - `omnibar_command` — `{"text"}` — omnibar input after the `:`
-- `tab_opened` — `{"webview", "opener"}` — a new webview exists (maybe unmounted)
-- `tab_activated` — `{"webview"}` — that webview is now what the user sees
-- `webview_closed` — `{"webview"}` — it's gone
-- `hello` — engine (re)connected; `{"v", "webviews"}`; re-assert chrome/styles here
+- `tab_opened` — a new webview exists. The native shell sends `webview`, `profile`, the tab IDs in display `order`, and `opener` when available.
+- `tab_activated` — `webview` is now selected. Both tab events can include `last_active_at`, the tab’s last visible time in Unix seconds.
+- `webview_closed` — `webview` is gone. The optional `archived` flag is true when the profile’s inactivity policy archived the tab.
+- `hello` — the engine connected with protocol version `v` and live `webviews`. Re-assert chrome and styles here. Entries in the native `tabs` snapshot can include `last_active_at`.
 
 ## Semantics worth knowing
 

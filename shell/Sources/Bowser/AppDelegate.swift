@@ -2,13 +2,15 @@ import AppKit
 import WebKit
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var siteTerminationObserver: NSObjectProtocol?
     private var didFinishLaunching = false
     private(set) var admissionRequired = false
     private var browserStarted = false
+    private var browserStarting = false
     private(set) var isTerminating = false
     private var pendingExternalURLs: [URL] = []
+    private let archivedTabsWindow = ArchivedTabsWindow()
     private lazy var externalProfilePicker = ExternalProfilePicker { [weak self] urls, profile in
         guard let self else { return }
         for url in urls {
@@ -52,7 +54,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startBrowser() {
-        guard !admissionRequired, !browserStarted else { return }
+        guard !admissionRequired, !browserStarted, !browserStarting else { return }
+        browserStarting = true
+        if SiteAppConfiguration.current != nil || !FileManager.default.fileExists(atPath: SessionCookies.file.path) {
+            finishStartingBrowser()
+            return
+        }
+        Task {
+            if SiteAppConfiguration.current == nil {
+                do { try await SessionCookies.restore() }
+                catch { NSLog("Session cookie restoration failed (%@)", String(describing: type(of: error))) }
+            }
+            if isTerminating {
+                try? await SessionCookies.save()
+                NSApp.reply(toApplicationShouldTerminate: true)
+                return
+            }
+            finishStartingBrowser()
+        }
+    }
+
+    private func finishStartingBrowser() {
+        browserStarting = false
         browserStarted = true
         if SiteAppConfiguration.current != nil { SiteAppNotifications.shared.start() }
         buildMenu()
@@ -60,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Before any webview exists: embedded players need real third-party
         // cookies (bowser-browser-yll).
         EngineView.disableTrackingPrevention()
+        WatchCenter.shared.start()
         BrainBridge.shared.start()
         BackendLifecycle.shared.start()
         if let configuration = SiteAppConfiguration.current {
@@ -82,11 +106,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
             ) { notification in
                 guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                      app.bundleIdentifier?.hasPrefix("com.foxwiseai.bowser.site.") == true else { return }
-                MainActor.assumeIsolated { TabAppBundle.upgradeSavedApps() }
+                      app.bundleIdentifier?.hasPrefix("com.foxwiseai.bowser.site.") == true,
+                      let url = app.bundleURL else { return }
+                MainActor.assumeIsolated { TabAppBundle.upgradeSavedApps(.bundle(url)) }
             }
         }
         NSApp.activate()
+        if SiteAppConfiguration.current == nil {
+            NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { event in
+                MainActor.assumeIsolated { ListSuggestions.shared.gesture(event) }
+                return event
+            }
+        }
 
         // WKWebView (as first responder) claims ⌘-key equivalents before the
         // menu ever sees them — intercept ours ahead of window dispatch.
@@ -100,8 +131,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = Self.browserController(eventWindow: event.window, keyWindow: NSApp.keyWindow,
                                                 mainWindow: NSApp.mainWindow)
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.keyCode == 53, flags.isEmpty, let controller, event.window === controller.window, controller.askHost != nil {
+            controller.dismissAsk()
+            return nil
+        }
         if event.keyCode == 53, flags.isEmpty, controller?.pageFindBar?.isHidden == false {
             controller?.pageFindBar?.dismiss()
+            return nil
+        }
+        if flags == .control, event.keyCode == 48, let controller {
+            controller.activateLastFocusedTab()
             return nil
         }
         // ⌘` / ⌘⇧` by PHYSICAL key (kVK_ANSI_Grave): the typed character
@@ -109,6 +148,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if event.keyCode == 50 || event.keyCode == 10, flags == .command || flags == [.command, .shift] {
             self.cycleWindows(forward: flags == .command)
             return nil
+        }
+        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "z",
+           SiteAppConfiguration.current == nil, !CommandBar.shared.isVisible {
+            let window = event.window ?? NSApp.keyWindow
+            guard window === controller?.window, window?.attachedSheet == nil,
+                  !(window?.firstResponder is NSText), controller?.activeTab?.editorFocused != true,
+                  controller?.askHost == nil, controller?.pageFindBar?.isHidden != false,
+                  window?.firstResponder?.undoManager?.canUndo != true else { return event }
+            if event.isARepeat { return nil }
+            if ClosedTabs.shared.undo(in: controller) { return nil }
         }
         if controller == nil, flags.contains(.command),
            event.charactersIgnoringModifiers?.lowercased() != "," { return event }
@@ -149,6 +198,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 CommandBar.shared.show(for: controller, invocation: key == "l" ? .location : .commands)
             }
             return nil
+        case "j":
+            if !event.isARepeat { controller?.showAsk() }
+            return nil
         case "f":
             controller?.showFindInPage()
             return nil
@@ -157,6 +209,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return nil
         case "r":
             controller?.activeTab?.reloadPage()
+            return nil
+        case "p":
+            guard let controller, event.window === controller.window, controller.window?.attachedSheet == nil else { return event }
+            if !event.isARepeat { controller.activeTab?.printPage() }
+            return nil
+        case "s":
+            guard controller?.activeTab?.downloadableResource != nil else { return event }
+            controller?.activeTab?.saveResource(destination: .saveAs)
             return nil
         case ",":
             self.openSettings(nil)
@@ -184,6 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         isTerminating = true
+        if browserStarting { return .terminateLater }
         return browserStarted ? BackendLifecycle.shared.quit() : .terminateNow
     }
 
@@ -200,6 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if admissionRequired { showAdmission(); return false }
+        if browserStarting { return false }
         guard SiteAppConfiguration.current != nil else {
             if BrowserWindowController.all.isEmpty && externalProfilePicker.model.linkCount == 0 { openWindow() }
             return true
@@ -231,6 +293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func openExternalURLs(_ urls: [URL]) {
         if admissionRequired { pendingExternalURLs.append(contentsOf: urls); showAdmission(); return }
+        if browserStarting { pendingExternalURLs.append(contentsOf: urls); return }
         if SiteAppConfiguration.current == nil {
             externalProfilePicker.receive(urls)
             return
@@ -389,9 +452,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var profileMenu: NSMenu?
 
+    @objc func openWatch(_ sender: Any?) {
+        WatchCenter.shared.show(profile: currentController?.profile ?? Profile.main,
+                                suggested: currentController?.activeTab?.currentURLString)
+    }
+
     /// File → New Window In ▸ one item per profile; rebuilt when the brain
     /// pushes a changed list.
     func rebuildProfileMenu() {
+        WatchCenter.shared.start()
+        archivedTabsWindow.profilesDidChange()
         guard let profileMenu else { return }
         let entries: [[String: Any]] = Profile.all.map { profile in
             ["id": profile.id, "label": profile.label,
@@ -412,6 +482,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// ⌘W closes the TAB now; the window goes with the last one. When the
     /// key window is not a browser window (Settings, a panel), ⌘W closes
     /// THAT — not a tab in some browser window behind it.
+    @objc func toggleKeepTab(_ sender: Any?) {
+        guard let tab = currentController?.activeTab else { return }
+        tab.setKept(!tab.isKept)
+        SurfaceManager.shared.pulseDock()
+    }
+
     @objc func closeTab(_ sender: Any?) {
         if let key = NSApp.keyWindow, !(key.windowController is BrowserWindowController),
            !(key is NSPanel) || key.styleMask.contains(.closable) {
@@ -419,15 +495,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         guard let controller = currentController, let view = controller.activeTab else { return }
+        guard !view.isKept else { SurfaceManager.shared.pulseDock(); return }
         controller.closeTab(view)
     }
 
     @objc func closeWindow(_ sender: Any?) {
+        guard currentController?.tabs.contains(where: { $0.isKept }) != true else { SurfaceManager.shared.pulseDock(); return }
         currentController?.window?.close()
     }
 
     @objc func reloadPage(_ sender: Any?) {
         currentController?.activeTab?.reloadPage()
+    }
+
+    @objc func browserPasswords(_ sender: Any?) {
+        if let controller = currentController { BrowserSignIn.show(controller) }
+    }
+
+    @objc func printPage(_ sender: Any?) { currentController?.activeTab?.printPage() }
+
+    @objc func saveResource(_ sender: Any?) {
+        currentController?.activeTab?.saveResource(destination: .saveAs)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleKeepTab(_:)) {
+            let tab = currentController?.activeTab
+            menuItem.title = tab?.isKept == true ? "Unkeep Tab" : "Keep Tab"
+            return tab != nil
+        }
+        if menuItem.action == #selector(closeWindow(_:)) {
+            return currentController?.tabs.contains(where: { $0.isKept }) != true
+        }
+        if menuItem.action == #selector(saveResource(_:)) { return currentController?.activeTab?.downloadableResource != nil }
+        return true
     }
 
     @objc func copyCurrentURL(_ sender: Any?) {
@@ -441,9 +542,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pb.setString(url, forType: .string)
     }
 
+    @objc func askBowser(_ sender: Any?) { currentController?.showAsk() }
     @objc func findInPage(_ sender: Any?) { currentController?.showFindInPage() }
     @objc func findNextMatch(_ sender: Any?) { currentController?.findNext() }
     @objc func findPreviousMatch(_ sender: Any?) { currentController?.findNext(backwards: true) }
+    @objc func lastFocusedTab(_ sender: Any?) { currentController?.activateLastFocusedTab() }
     @objc func previousTab(_ sender: Any?) { currentController?.activateAdjacentTab(offset: -1) }
     @objc func nextTabInOrder(_ sender: Any?) { currentController?.activateAdjacentTab(offset: 1) }
 
@@ -502,13 +605,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showHistory(in: currentController)
     }
 
+    @objc func openArchivedTabs(_ sender: Any?) {
+        guard !admissionRequired, SiteAppConfiguration.current == nil else { return }
+        let profile = currentController?.profile ?? archivedTabsWindow.profile ?? Profile.main
+        archivedTabsWindow.show(profile: profile) { [weak self] url, profile in
+            guard let self else { throw CocoaError(.userCancelled) }
+            try self.reopenArchivedTab(url, in: profile)
+        }
+    }
+
+    func reopenArchivedTab(_ url: URL, in profile: Profile) throws {
+        let key = TabArchiveStore.profileKey(profile)
+        guard let current = Profile.all.first(where: { $0.id == profile.id && TabArchiveStore.profileKey($0) == key })
+        else { throw CocoaError(.userCancelled) }
+        let tab: EngineView
+        if let host = BrowserWindowController.all.last(where: { $0.profile.id == profile.id && TabArchiveStore.profileKey($0.profile) == key }) {
+            tab = host.openTab()
+        } else {
+            tab = openWindow(profile: current).activeTab
+        }
+        tab.load(urlString: url.absoluteString)
+        revealTab(tab)
+    }
+
     func openHistory(forProfile profile: String) {
         let candidates = BrowserWindowController.all.filter { $0.profile.id == profile }
         let owner = candidates.last { $0.tabs.contains { $0.currentURLString == EngineView.historyURL } } ?? candidates.last
         showHistory(in: owner, profile: profile)
     }
 
-    private func showHistory(in owner: BrowserWindowController?, profile: String? = nil) {
+    func showRecall(in owner: BrowserWindowController, query: String = "") {
+        showHistory(in: owner, profile: owner.profile.id, recalling: true, query: query)
+    }
+
+    private func showHistory(in owner: BrowserWindowController?, profile: String? = nil, recalling: Bool = false, query: String = "") {
         let tab: EngineView
         if let owner, let existing = owner.tabs.first(where: { $0.currentURLString == EngineView.historyURL }) {
             if let profile {
@@ -522,6 +652,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             tab.load(urlString: EngineView.historyURL)
         } else {
             tab = openTab(url: EngineView.historyURL, profile: profile)
+        }
+        if let model = tab.historyTab, recalling || model.recalling != recalling {
+            model.nearby = nil
+            model.query = query
+            model.siteFilter = ""
+            model.dateFilter = "all"
+            model.recalling = recalling
         }
         revealTab(tab)
         tab.focusHistorySearch()
@@ -567,6 +704,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             app.addItem(withTitle: "Quit Bowser", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
             for (title, action, key) in [("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
                 edit.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
+                if action == "paste:" {
+                    let pasteMatchingStyle = edit.addItem(withTitle: "Paste and Match Style", action: NSSelectorFromString("pasteAsPlainText:"), keyEquivalent: "v")
+                    pasteMatchingStyle.keyEquivalentModifierMask = [.command, .option, .shift]
+                }
             }
             let editItem = NSMenuItem(); editItem.submenu = edit; main.addItem(editItem)
             NSApp.mainMenu = main

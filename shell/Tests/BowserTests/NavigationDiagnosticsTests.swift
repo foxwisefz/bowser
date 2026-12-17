@@ -3,6 +3,62 @@ import AppKit
 @testable import Bowser
 
 final class NavigationDiagnosticsTests: XCTestCase {
+    @MainActor func testStallEligibility() throws {
+        for address in ["https://example.com/", "https://www.google.com/search?q=sabaku%20instagram"] {
+            var request = URLRequest(url: try XCTUnwrap(URL(string: address)))
+            XCTAssertTrue(EngineView.canRetryStall(request))
+            request.httpMethod = "POST"
+            XCTAssertFalse(EngineView.canRetryStall(request))
+            request.httpMethod = "GET"
+            request.httpBody = Data([1])
+            XCTAssertFalse(EngineView.canRetryStall(request))
+        }
+        for address in ["file:///","https://user@example.com/", "https://example.com/logout",
+                        "https://example.com/?token=x", "https://www.google.com/search?q=x&token=y"] {
+            XCTAssertFalse(EngineView.canRetryStall(URLRequest(url: try XCTUnwrap(URL(string: address)))))
+        }
+    }
+
+    @MainActor func testStalledNavigationRetriesOnlyOnceBeforeResponse() async throws {
+        guard ProcessInfo.processInfo.environment["BOWSER_HOME"]?.hasPrefix("/tmp/bowser-nav-") == true else {
+            throw XCTSkip("Requires isolated diagnostics home")
+        }
+        _ = NSApplication.shared
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let file = BowserPaths.home.appendingPathComponent("diagnostics/navigation-failures.jsonl")
+        let cases: [(BrowserFixtureServer.RootMode, Bool)] = [
+            (.delayed, true), (.delayed, false), (.slowImage, true), (.redirect, true)
+        ]
+        for (mode, fromAddressField) in cases {
+            let shouldRetry = mode == .delayed && fromAddressField
+            let server = try BrowserFixtureServer(rootMode: mode)
+            defer { server.stop() }
+            for _ in 0..<100 where server.origin == nil { try await Task.sleep(for: .milliseconds(20)) }
+            let engine = EngineView(frame: .zero)
+            engine.navigationStallDelay = .milliseconds(300)
+            engine.load(urlString: try XCTUnwrap(server.origin), fromAddressField: fromAddressField)
+            var records: [NavigationDiagnosticRecord] = []
+            for _ in 0..<120 {
+                try await Task.sleep(for: .milliseconds(50))
+                let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+                records = text.split(separator: "\n").compactMap {
+                    try? decoder.decode(NavigationDiagnosticRecord.self, from: Data($0.utf8))
+                }.filter { $0.webviewID == engine.webviewId }
+                if records.contains(where: { $0.stage == "finished" }) { break }
+            }
+            let finish = try XCTUnwrap(records.first { $0.stage == "finished" })
+            let retries = records.filter { $0.stage == "retry_stalled" }
+            XCTAssertEqual(server.requests("/"), shouldRetry ? 2 : 1)
+            XCTAssertEqual(retries.count, shouldRetry ? 1 : 0)
+            XCTAssertEqual(finish.retryOf, retries.first?.navigationID)
+            XCTAssertNotEqual(finish.navigationID, finish.retryOf)
+            XCTAssertTrue(records.contains { $0.stage == "still_loading" })
+            if mode == .slowImage { XCTAssertEqual(server.requests("/delayed-image"), 1) }
+            if mode == .redirect { XCTAssertEqual(server.requests("/slow"), 1) }
+        }
+    }
+
     @MainActor func testDelegateFailurePersistsSanitizedRecord() async throws {
         guard let home = ProcessInfo.processInfo.environment["BOWSER_HOME"],
               home.hasPrefix("/tmp/bowser-nav-") else {
@@ -82,6 +138,9 @@ final class NavigationDiagnosticsTests: XCTestCase {
         let response = try XCTUnwrap(records.first { $0.stage == "response" })
         let commit = try XCTUnwrap(records.first { $0.stage == "committed" })
         let finish = try XCTUnwrap(records.first { $0.stage == "finished" })
+        XCTAssertEqual(start.phase, "waiting_for_response")
+        XCTAssertEqual(response.phase, "waiting_for_commit")
+        XCTAssertEqual(commit.phase, "waiting_for_paint")
         XCTAssertEqual(response.httpStatus, 200)
         for record in [response, commit, finish] {
             XCTAssertEqual(record.navigationID, start.navigationID)
@@ -96,6 +155,12 @@ final class NavigationDiagnosticsTests: XCTestCase {
         trace.start(first, now: 100, network: .init(status: "satisfied"), revision: 1)
         let start = trace.event(first, stage: "started", now: 100, network: .init(), revision: 1)
         let slow = trace.event(first, stage: "still_loading", now: 110, network: .init(), revision: 2)
+        XCTAssertFalse(trace.painted())
+        trace.response()
+        trace.commit(first)
+        XCTAssertTrue(trace.painted())
+        XCTAssertFalse(trace.painted())
+        XCTAssertEqual(trace.phase, "loading_resources")
         let response = trace.event(stage: "response", now: 112, network: .init(), revision: 2)
         let finish = trace.event(first, stage: "finished", now: 113, network: .init(), revision: 2)
         XCTAssertEqual(start.navigationID, slow.navigationID)
@@ -108,6 +173,8 @@ final class NavigationDiagnosticsTests: XCTestCase {
         let stale = trace.event(first, stage: "finished", now: 121, network: .init(), revision: 2)
         XCTAssertNil(stale.elapsedMilliseconds)
         let current = trace.event(next, stage: "started", now: 120, network: .init(), revision: 2)
+        XCTAssertNil(stale.phase)
+        XCTAssertEqual(current.phase, "waiting_for_response")
         XCTAssertNotEqual(start.navigationID, current.navigationID)
     }
 
@@ -131,5 +198,19 @@ final class NavigationDiagnosticsTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: previous, encoding: .utf8), "{\"n\":2}\n")
         XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: current.path)[.posixPermissions] as? NSNumber)?.intValue, 0o600)
         XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: root.path)[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+    }
+
+    func testConcurrentAppendsPreserveEveryRecordAndTheCurrentFile() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try NavigationDiagnosticLog.append(Data("0".utf8), directory: root)
+        let file = root.appendingPathComponent("navigation-failures.jsonl")
+        let original = try FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber
+        DispatchQueue.concurrentPerform(iterations: 100) { index in
+            try? NavigationDiagnosticLog.append(Data(String(index + 1).utf8), directory: root)
+        }
+        let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").compactMap { Int($0) }
+        XCTAssertEqual(lines.sorted(), Array(0...100))
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber, original)
     }
 }

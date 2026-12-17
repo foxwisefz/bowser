@@ -1,13 +1,38 @@
 import AppKit
 
+public enum TabArchivePolicy: Int, CaseIterable, Codable, Sendable {
+    case never = 0
+    case after12Hours = 12
+    case after24Hours = 24
+
+    public var interval: TimeInterval? {
+        self == .never ? nil : TimeInterval(rawValue) * 60 * 60
+    }
+
+    public var title: String {
+        switch self {
+        case .never: "Never"
+        case .after12Hours: "After 12 hours"
+        case .after24Hours: "After 24 hours"
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let hours = try? decoder.singleValueContainer().decode(Int.self)
+        self = hours.flatMap(Self.init(rawValue:)) ?? .never
+    }
+}
+
 public struct ProfileDraft: Equatable {
     public var name: String
     public var character: ProfileCharacter?
     public var tint: String?
     public var icon: String?
+    public var tabArchivePolicy: TabArchivePolicy
 
-    public init(name: String, character: ProfileCharacter?, tint: String?, icon: String?) {
+    public init(name: String, character: ProfileCharacter?, tint: String?, icon: String?, tabArchivePolicy: TabArchivePolicy = .never) {
         self.name = name; self.character = character; self.tint = tint; self.icon = icon
+        self.tabArchivePolicy = tabArchivePolicy
     }
 
     public static var newProfile: ProfileDraft {
@@ -22,7 +47,7 @@ public struct ProfileDraft: Equatable {
     public var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     public var payload: [String: Any] {
         ["name": trimmedName, "character": character?.rawValue as Any? ?? NSNull(),
-         "tint": tint as Any? ?? NSNull()]
+         "tint": tint as Any? ?? NSNull(), "tab_archive_hours": tabArchivePolicy.rawValue]
     }
 }
 

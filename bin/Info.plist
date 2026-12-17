@@ -39,6 +39,8 @@
       </array>
     </dict>
   </array>
+  <key>NSLocationUsageDescription</key><string>Allow websites you approve to use your location.</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>Allow websites you approve to use your location.</string>
   <key>NSCameraUsageDescription</key><string>Allow websites you approve to use your camera.</string>
   <key>NSMicrophoneUsageDescription</key><string>Allow websites you approve to use your microphone.</string>
   <key>NSHighResolutionCapable</key><true/>

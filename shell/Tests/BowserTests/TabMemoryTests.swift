@@ -1,4 +1,5 @@
 import AppKit
+import JavaScriptCore
 import Network
 import WebKit
 import XCTest
@@ -35,6 +36,58 @@ private final class MemoryPageServer: @unchecked Sendable {
 }
 
 @MainActor final class TabMemoryTests: XCTestCase {
+    private func editTrackerContext() throws -> JSContext {
+        let js = try XCTUnwrap(JSContext())
+        js.evaluateScript("""
+        const listeners = new Map();
+        const messages = [];
+        class HTMLCanvasElement {}
+        const window = {webkit: {messageHandlers: {bowserEdited: {postMessage: kind => messages.push(kind)}}}};
+        function addEventListener(name, fn) {
+          if (!listeners.has(name)) listeners.set(name, new Set());
+          listeners.get(name).add(fn);
+        }
+        function removeEventListener(name, fn) { listeners.get(name)?.delete(fn); }
+        function fire(type, isTrusted, persisted = false, target = null, path = [target]) {
+          const event = {type, isTrusted, persisted, target, composedPath: () => path};
+          for (const fn of listeners.get(type) || []) fn(event);
+        }
+        """)
+        js.evaluateScript(TabMemory.editTrackingScript)
+        return js
+    }
+
+    func testEditTrackingSignalsOnceAndProtectsRestoredDocuments() throws {
+        let js = try editTrackerContext()
+        js.evaluateScript("fire('input', false); fire('pageshow', true, true)")
+        XCTAssertEqual(js.evaluateScript("messages.length").toInt32(), 0)
+        js.evaluateScript("for (let i = 0; i < 500; i++) { fire('keydown', true); fire('input', true); }")
+        XCTAssertEqual(js.evaluateScript("messages.join(',')").toString(), "gesture,edit")
+        js.evaluateScript("fire('pageshow', false, true); fire('pageshow', true, false); fire('pageshow', true, true)")
+        XCTAssertEqual(js.evaluateScript("messages.join(',')").toString(), "gesture,edit,edit")
+        XCTAssertNil(js.exception)
+    }
+
+    func testCanvasInteractionAfterOrdinaryClicksProtectsDrawing() throws {
+        for (gesture, target) in [("pointerdown", "canvas"), ("pointerdown", "host"), ("keydown", "canvas")] {
+            let js = try editTrackerContext()
+            js.evaluateScript("""
+            const host = {shadowRoot: {}}, canvas = new HTMLCanvasElement(), besideCanvas = {};
+            fire('pointerdown', true, false, besideCanvas);
+            fire('keydown', true, false, host);
+            fire('pointerdown', false, false, canvas);
+            """)
+            XCTAssertEqual(js.evaluateScript("messages.join(',')").toString(), "gesture")
+            // WebKit retargets a composed event from an open shadow tree to its host.
+            js.evaluateScript("fire('\(gesture)', true, false, \(target), [canvas, host])")
+            js.evaluateScript("fire('pointerdown', true, false, canvas); fire('input', true)")
+            XCTAssertEqual(js.evaluateScript("messages.join(',')").toString(), "gesture,edit")
+            js.evaluateScript("fire('pageshow', true, true)")
+            XCTAssertEqual(js.evaluateScript("messages.join(',')").toString(), "gesture,edit,edit")
+            XCTAssertNil(js.exception)
+        }
+    }
+
     private static let server = try? MemoryPageServer()
     private static let dataStore = WKWebsiteDataStore.nonPersistent()
     private static let fixtureWindow: NSWindow = {
@@ -208,11 +261,75 @@ private final class MemoryPageServer: @unchecked Sendable {
         XCTAssertFalse(interacted)
     }
 
+    func testSleepingTabKeepsTargetedModAndAppliesStyleUpdatedWhileAsleep() async throws {
+        let view = try await loadedView(try XCTUnwrap(Self.server))
+        defer { view.tearDown(); view.removeFromSuperview() }
+        let script = ModScript(source: "document.body.dataset.mod = 'ready'", host: "127.0.0.1")
+        view.applyUserContent(scripts: [script], styles: [], reload: false)
+        view.webView.pageZoom = 1.5
+
+        let slept = await view.sleepIfSafe()
+        XCTAssertTrue(slept)
+        view.applyUserContent(scripts: nil, styles: ["body { --sleep-test: updated; }"], reload: true)
+        XCTAssertTrue(view.isSleeping)
+        XCTAssertNil(view.webView.url)
+
+        Self.fixtureWindow.contentView = view
+        try await waitForPage(view)
+        XCTAssertEqual(view.webView.pageZoom, 1.5)
+        var modReady = false
+        for _ in 0..<150 {
+            modReady = try await view.webView.evaluateJavaScript("document.body.dataset.mod === 'ready'") as? Bool == true
+            if modReady { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(modReady)
+        let style = try await view.webView.evaluateJavaScript("getComputedStyle(document.body).getPropertyValue('--sleep-test').trim()")
+        XCTAssertEqual(style as? String, "updated")
+
+        _ = try await view.webView.callAsyncJavaScript("window.webkit.messageHandlers.bowserEdited.postMessage(true); return true",
+            arguments: [:], in: nil, contentWorld: .defaultClient)
+        for _ in 0..<150 where !view.hasUnsavedInteraction { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(view.hasUnsavedInteraction)
+    }
+
     func testEditorsAndConferencingHostsStayProtected() {
         for host in ["docs.google.com", "meet.google.com", "app.zoom.us", "figma.com"] {
             XCTAssertFalse(TabMemory.allowsURL(URL(string: "https://\(host)/")!))
         }
         XCTAssertTrue(TabMemory.allowsURL(URL(string: "https://example.com/article")!))
+    }
+
+    func testArchiveProbeUsesWebKitFormDefaultsAndDetectsChangedSelections() async throws {
+        let view = try await loadedView(try XCTUnwrap(Self.server))
+        defer { view.tearDown() }
+        let page = view.webView
+        let html = """
+        <form id="filters">
+          <input type="checkbox"><input type="range" min="20" max="40"><input type="color">
+          <select id="order" name="reset" form="filters">
+            <optgroup disabled><option>Unavailable</option></optgroup>
+            <option value="same">First</option><option value="same">Second</option>
+          </select>
+          <select multiple id="tags"><option selected>A</option><option>B</option></select>
+          <select size="3"><option>Unselected</option></select>
+        </form>
+        """
+        _ = try await page.callAsyncJavaScript("document.body.innerHTML = html", arguments: ["html": html],
+                                              in: nil, contentWorld: .page)
+        let untouched = await TabMemory.pageIsSafe(page, forArchive: true)
+        XCTAssertTrue(untouched)
+        for edit in ["document.querySelector('#order').selectedIndex = 2",
+                     "document.querySelector('#tags').options[1].selected = true",
+                     "document.querySelector('input[type=range]').value = '31'",
+                     "document.querySelector('input[type=checkbox]').checked = true"] {
+            _ = try await page.evaluateJavaScript(edit)
+            let changed = await TabMemory.pageIsSafe(page, forArchive: true)
+            XCTAssertFalse(changed, edit)
+            _ = try await page.evaluateJavaScript("HTMLFormElement.prototype.reset.call(document.querySelector('form')); true")
+        }
+        let reset = await TabMemory.pageIsSafe(page, forArchive: true)
+        XCTAssertTrue(reset)
     }
 
     func testMediaFramesAndEditableContentPreventUnloading() async throws {

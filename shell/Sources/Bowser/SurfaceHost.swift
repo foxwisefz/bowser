@@ -139,6 +139,10 @@ final class SurfaceManager {
             SurfaceFormStore.shared.remove(surface: id)
             hostings.removeValue(forKey: id)
             overlayHostings.removeValue(forKey: id)
+            edgeTargetFrames.removeValue(forKey: id)
+            edgePulseUntil.removeValue(forKey: id)
+            edgeConfigs.removeValue(forKey: id)
+            edgeRevealed.remove(id)
             if let panel = panels.removeValue(forKey: id) {
                 panel.parent?.removeChildWindow(panel)
                 panel.close()
@@ -236,12 +240,26 @@ final class SurfaceManager {
 
     private var edgeConfigs: [String: (edge: String, peek: Double, width: Double, attach: String)] = [:]
     private var edgeRevealed: Set<String> = []
+    private var dockAlwaysShow = false
+    private var dockReduceMotion = false
+    private var edgeTargetFrames: [String: NSRect] = [:]
+    private var edgePulseUntil: [String: TimeInterval] = [:]
     private var edgeCursor: [String: CursorModel] = [:]
 
     private func showEdge(
         id: String, edge: String, peek: Double, width: Double, attach: String, tree: [String: Any]
     ) {
         observeActivation()
+        if id == "edge_dock" {
+            let preferences = tree["dock_preferences"] as? [String: Any] ?? [:]
+            let reduced = preferences["reduce_motion"] as? Bool ?? false
+            if reduced && !dockReduceMotion {
+                edgeRevealed.remove(id)
+                edgePulseUntil.removeValue(forKey: id)
+            }
+            dockAlwaysShow = preferences["always_show"] as? Bool ?? false
+            dockReduceMotion = reduced
+        }
         // Remember the browser owner even though screen-attached docks are not child windows.
         if activeBrowserWindow == nil {
             activeBrowserWindow = NSApp.mainWindow.flatMap { $0.windowController is BrowserWindowController ? $0 : nil }
@@ -346,33 +364,36 @@ final class SurfaceManager {
 
     func setEdgeRevealed(_ id: String, _ revealed: Bool) {
         if !revealed && (draggingEdges.contains(id) ||
+            (edgePulseUntil[id] ?? 0) > ProcessInfo.processInfo.systemUptime ||
             (edgeHoldUntil[id] ?? 0) > ProcessInfo.processInfo.systemUptime) { return }
         guard let panel = panels[id] else { return }
         if revealed { edgeRevealed.insert(id) } else { edgeRevealed.remove(id) }
         positionEdge(id: id, panel: panel, animated: true)
     }
 
-    /// Tab-switch pulse (bowser-browser-kt2): slide every edge surface out
-    /// briefly so in-dock feedback (the active-icon bounce) is actually
-    /// visible past the collapsed peek sliver, then retract. Generation
-    /// token so overlapping pulses don't collapse early; a cursor already
-    /// over the panel wins — retracting under the pointer would fight the
-    /// proximity tracking.
-    private var pulseGeneration = 0
-
     func pulseEdges(for seconds: TimeInterval = 1.4) {
-        pulseGeneration += 1
-        let generation = pulseGeneration
-        for id in edgeConfigs.keys {
-            setEdgeRevealed(id, true)
-        }
+        for id in edgeConfigs.keys { pulseEdge(id, for: seconds) }
+    }
+
+    /// A background link creates a tab without firing tab_activated.
+    func pulseDock(for seconds: TimeInterval = 1.4) {
+        pulseEdge("edge_dock", for: seconds)
+    }
+
+    private func pulseEdge(_ id: String, for seconds: TimeInterval) {
+        guard edgeConfigs[id] != nil, !(id == "edge_dock" && dockReduceMotion) else { return }
+        let until = ProcessInfo.processInfo.systemUptime + seconds
+        // Each edge owns its expiry. Rapid clicks extend the dock reveal
+        // without cancelling the scheduled retraction of other edges.
+        guard until > (edgePulseUntil[id] ?? 0) else { return }
+        edgePulseUntil[id] = until
+        setEdgeRevealed(id, true)
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
-            guard let self, self.pulseGeneration == generation else { return }
-            for id in self.edgeConfigs.keys {
-                guard let panel = self.panels[id] else { continue }
-                if !NSMouseInRect(NSEvent.mouseLocation, panel.frame, false) {
-                    self.setEdgeRevealed(id, false)
-                }
+            guard let self, self.edgePulseUntil[id] == until else { return }
+            self.edgePulseUntil.removeValue(forKey: id)
+            guard let panel = self.panels[id] else { return }
+            if !NSMouseInRect(NSEvent.mouseLocation, panel.frame, false) {
+                self.setEdgeRevealed(id, false)
             }
         }
     }
@@ -400,7 +421,7 @@ final class SurfaceManager {
 
         let width = CGFloat(config.width)
         let hidden = width - CGFloat(config.peek)
-        let revealed = edgeRevealed.contains(id)
+        let revealed = edgeRevealed.contains(id) || (id == "edge_dock" && dockAlwaysShow)
 
         // Collapsed window-attached surfaces park fully OUTSIDE the window:
         // overlapping the edge stole the window's resize zone.
@@ -419,7 +440,11 @@ final class SurfaceManager {
             x: x, y: reference.minY,
             width: width, height: reference.height - topInset
         )
-        if animated {
+        // Backend tab updates often arrive during the reveal. Reapplying the
+        // same destination without animation skips the in-flight slide.
+        guard edgeTargetFrames[id] != frame else { return }
+        edgeTargetFrames[id] = frame
+        if animated && !(id == "edge_dock" && dockReduceMotion) {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.18
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)

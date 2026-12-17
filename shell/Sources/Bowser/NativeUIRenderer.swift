@@ -30,6 +30,7 @@ import BowserSurfaceKit
         appMenu.addItem(.separator())
         if context.siteHost == nil {
             appMenu.addItem(withTitle: "Settings…", action: NSSelectorFromString("openSettings:"), keyEquivalent: ",")
+            appMenu.addItem(withTitle: "Passwords & Passkeys…", action: NSSelectorFromString("browserPasswords:"), keyEquivalent: "").target = context.target
             let updates = appMenu.addItem(withTitle: Bundle.main.infoDictionary?["BowserChannel"] as? String == "staging" ? "Update Staging from Dev…" : "Check for Updates…", action: NSSelectorFromString("checkForUpdates:"), keyEquivalent: "")
             updates.target = context.targets["updates"]
         }
@@ -56,17 +57,24 @@ import BowserSurfaceKit
         fileMenu.addItem(inItem)
         profileMenu = inMenu
 
+        fileMenu.addItem(withTitle: "Keep Tab", action: NSSelectorFromString("toggleKeepTab:"), keyEquivalent: "")
         fileMenu.addItem(withTitle: "Close Tab", action: NSSelectorFromString("closeTab:"), keyEquivalent: "w")
         let closeWindowItem = fileMenu.addItem(
             withTitle: "Close Window", action: NSSelectorFromString("closeWindow:"), keyEquivalent: "w"
         )
         closeWindowItem.keyEquivalentModifierMask = [.command, .shift]
         }
+        fileMenu.addItem(.separator())
+        let saveResource = fileMenu.addItem(withTitle: "Save As…", action: NSSelectorFromString("saveResource:"), keyEquivalent: "s")
+        saveResource.target = context.target
+        fileMenu.addItem(withTitle: "Print…", action: NSSelectorFromString("printPage:"), keyEquivalent: "p").target = context.target
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
         let editMenuItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: NSSelectorFromString("undo:"), keyEquivalent: "z")
+        editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Cut", action: NSSelectorFromString("cut:"), keyEquivalent: "x")
         editMenu.addItem(withTitle: "Copy", action: NSSelectorFromString("copy:"), keyEquivalent: "c")
         editMenu.addItem(withTitle: "Paste", action: NSSelectorFromString("paste:"), keyEquivalent: "v")
@@ -83,7 +91,8 @@ import BowserSurfaceKit
 
         let viewMenuItem = NSMenuItem()
         let view = NSMenu(title: "View")
-        let modsmith = NSMenuItem(title: "Tasks & Mods…", action: NSSelectorFromString("open:"), keyEquivalent: "")
+        view.addItem(withTitle: "Ask Bowser…", action: NSSelectorFromString("askBowser:"), keyEquivalent: "j")
+        let modsmith = NSMenuItem(title: "Mods…", action: NSSelectorFromString("open:"), keyEquivalent: "")
         modsmith.target = context.targets["modsmith"]
         view.addItem(modsmith)
         let permissions = view.addItem(withTitle: "Website Permissions…", action: NSSelectorFromString("show:"), keyEquivalent: "")
@@ -125,7 +134,9 @@ import BowserSurfaceKit
             goMenu.addItem(withTitle: "Open Location", action: NSSelectorFromString("openLocationAction:"), keyEquivalent: "l")
             let history = goMenu.addItem(withTitle: "Search History…", action: NSSelectorFromString("openHistory:"), keyEquivalent: "y")
             history.target = context.target
-
+            goMenu.addItem(withTitle: "Watch…", action: NSSelectorFromString("openWatch:"), keyEquivalent: "").target = context.target
+            let archive = goMenu.addItem(withTitle: "Archived Tabs…", action: NSSelectorFromString("openArchivedTabs:"), keyEquivalent: "")
+            archive.target = context.target
         }
         let copyURLItem = goMenu.addItem(
             withTitle: "Copy URL", action: NSSelectorFromString("copyCurrentURL:"), keyEquivalent: "c"
@@ -141,6 +152,9 @@ import BowserSurfaceKit
             withTitle: "Next Tab", action: NSSelectorFromString("nextTabInOrder:"), keyEquivalent: "]"
         )
         nextItem.keyEquivalentModifierMask = [.command, .shift]
+        let lastItem = goMenu.addItem(withTitle: "Last Focused Tab",
+            action: NSSelectorFromString("lastFocusedTab:"), keyEquivalent: "\t")
+        lastItem.keyEquivalentModifierMask = .control
         }
         if context.siteHost != nil {
             for action in context.siteActions {

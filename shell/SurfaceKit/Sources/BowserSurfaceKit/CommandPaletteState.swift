@@ -14,7 +14,22 @@ public struct TabCandidate: Equatable {
     public let profile: String
     public var favicon: String? = nil
   }
+public struct Live: Equatable {
+    public enum Action: Equatable { case open(String), repository(String), item(String), source(String), variant(Int), learning, watch, waiting }
+    public let title: String
+    public let detail: String
+    public let badge: String
+    public let action: Action
+    public init(_ title: String, _ detail: String, _ badge: String, _ action: Action) {
+        self.title = title; self.detail = detail; self.badge = badge; self.action = action
+    }
+}
 public struct Result: Equatable {
+    public private(set) var live: Live?
+    public init(live: Live, query: String) {
+        self.init(tab: nil, query: query)
+        self.live = live
+    }
     public init(tab: TabCandidate?, query: String) { self.tab = tab; self.query = query; self.history = nil }
     public init(history: HistorySearchItem, query: String) { self.tab = nil; self.query = query; self.history = history }
 
@@ -22,10 +37,10 @@ public struct Result: Equatable {
     public let query: String
     public let history: HistorySearchItem?
     public var title: String {
-      history.map { $0.title.isEmpty ? $0.url : $0.title } ?? tab.map { $0.title.isEmpty ? ($0.url.isEmpty ? "New Tab" : $0.url) : $0.title }
+      live?.title ?? history.map { $0.title.isEmpty ? $0.url : $0.title } ?? tab.map { $0.title.isEmpty ? ($0.url.isEmpty ? "New Tab" : $0.url) : $0.title }
         ?? "Open or search: \(query)"
     }
-    public var detail: String { history?.snippet ?? tab.map { "Switch to tab · \($0.url)" } ?? "Open in a new tab" }
+    public var detail: String { live?.detail ?? history?.snippet ?? tab.map { "Switch to tab · \($0.url)" } ?? "Open in a new tab" }
   }
 
 
@@ -37,6 +52,9 @@ public struct Result: Equatable {
     public var historyMessage: String?
     public let modScope = ModScopeChoice()
     public var results: [Result] = []
+    public var suggestedCommand: String?
+    public var liveResults: [Live]?
+    public var siteResults: [HistorySearchItem] = []
     public var historyResults: [HistorySearchItem] = []
     public var searchHistory: (String) -> Void = { _ in }
     public var query = ""

@@ -7,6 +7,8 @@ import BowserSurfaceKit
 fileprivate struct HistoryPreferences: Codable {
     var enabled = false
     var images = true
+    var recall: Bool?
+    var gmail: Bool?
     var days = 90
     var exclusions: [String] = []
 }
@@ -23,6 +25,7 @@ fileprivate struct HistoryPreferences: Codable {
         var url: String
         var title: String
         var seen = Date()
+        var typedHost: String?
         var previewAttempted = false
         var savedTitle: String?
         var saving = false
@@ -47,6 +50,7 @@ fileprivate struct HistoryPreferences: Codable {
     private var processing = false
     private var indexCounts: [String: Int] = [:]
     fileprivate var profileStats: [String: HistoryStats] = [:]
+    private var forgottenPosts = [UInt64: Set<String>]()
     private var suppressedPages: [UInt64: String] = [:]
     fileprivate var lastWork = Date.distantPast
     private var queryTask: Task<Void, Never>?
@@ -70,6 +74,8 @@ fileprivate struct HistoryPreferences: Codable {
         Profile.all.map { ProfileDisplay(id: $0.id, name: $0.name, draft: ProfileDraft(name: $0.name, character: $0.avatar, tint: $0.tint, icon: $0.icon)) }
     }
     var enabled: Bool { get { settings.enabled } set { change { $0.enabled = newValue }; if newValue { downloadModel() } } }
+    var gmailEnabled: Bool { get { settings.gmail == true } set { change { $0.gmail = newValue } } }
+    var recallEnabled: Bool { get { settings.recall ?? true } set { change { $0.recall = newValue } } }
     var includeImages: Bool { get { settings.images } set { change { $0.images = newValue } } }
     var retentionDays: Int { get { settings.days } set { change { $0.days = max(1, min(365, newValue)) }; search() } }
     var isDownloading: Bool { HistoryModelDownload.shared.downloading }
@@ -141,11 +147,11 @@ fileprivate struct HistoryPreferences: Codable {
     private func canRecordVisits(_ view: EngineView) -> Bool {
         preferences[view.profileId]?.enabled == true && view.usesPersistentDataStore
     }
-    func navigationChanged(_ view: EngineView) {
+    func navigationChanged(_ view: EngineView, typedHost: String? = nil) {
         urlChanges.removeValue(forKey: view.webviewId)?.cancel()
         if captureID == view.webviewId { stopCapture() }
         suppressedPages.removeValue(forKey: view.webviewId)
-        recordVisit(view, committed: true)
+        recordVisit(view, committed: true, typedHost: typedHost)
     }
     func urlChanged(_ view: EngineView) {
         let id = view.webviewId
@@ -162,28 +168,33 @@ fileprivate struct HistoryPreferences: Codable {
     }
     func forget(_ view: EngineView) {
         urlChanges.removeValue(forKey: view.webviewId)?.cancel()
+        forgottenPosts.removeValue(forKey: view.webviewId)
         visits.removeValue(forKey: view.webviewId); suppressedPages.removeValue(forKey: view.webviewId)
     }
-    func recordVisit(_ view: EngineView, committed: Bool = false, allowURLChange: Bool = false) {
+    func recordVisit(_ view: EngineView, committed: Bool = false, allowURLChange: Bool = false, typedHost: String? = nil) {
         guard canRecordVisits(view), !view.isHistoryPage, (committed || (view.historyNavigationCommitted && !view.webView.isLoading)),
               let url = view.webView.url?.absoluteString, permits(profile: view.profileId, url: url),
               suppressedPages[view.webviewId] != url else { return }
         if !committed, !allowURLChange, let previous = visits[view.webviewId], previous.url != url { return }
+        if committed || visits[view.webviewId]?.url != url { forgottenPosts.removeValue(forKey: view.webviewId) }
         suppressedPages.removeValue(forKey: view.webviewId)
         let loadedTitle = view.webView.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let title = String((loadedTitle.isEmpty ? URL(string: url)?.host ?? url : loadedTitle).prefix(240))
+        let address = view.webView.url
+        let fallback = address?.isFileURL == true ? address?.lastPathComponent : address?.host
+        let title = String((loadedTitle.isEmpty ? fallback ?? url : loadedTitle).prefix(240))
         var visit: Visit
         if !committed, let previous = visits[view.webviewId], previous.url == url {
             guard !previous.saving, Date() >= previous.retryAfter, previous.savedTitle != title else { return }
             visit = previous; visit.title = title
         } else { visit = Visit(url: url, title: title) }
+        if let typedHost, permits(profile: view.profileId, url: "https://" + typedHost) { visit.typedHost = typedHost }
         visit.saving = true
         visits[view.webviewId] = visit
         let profile = view.profileId, generation = revision, days = preferences[profile]?.days ?? 90, viewID = view.webviewId
         Task {
             do {
                 let stats = try await repository.record(profile: profile, id: visit.id,
-                    value: HistoryRecord(url: url, title: title, text: "", seen: visit.seen), days: days, generation: generation)
+                    value: HistoryRecord(url: url, title: title, text: "", seen: visit.seen), typedHost: visit.typedHost, days: days, generation: generation)
                 if visits[viewID]?.id == visit.id { visits[viewID]?.saving = false; visits[viewID]?.savedTitle = stats == nil ? nil : title }
                 guard revision == generation else { return }
                 recordingErrors.removeValue(forKey: profile); updateStats(stats, profile: profile); refreshStatus()
@@ -239,8 +250,9 @@ fileprivate struct HistoryPreferences: Codable {
                 let expectedToken = token
                 view.webView.evaluateJavaScript(HistoryCapture.script, in: nil, in: HistoryCapture.world) { [weak self, weak view] result in
                     guard let self, let view, self.token == expectedToken, case .success = result else { return }
-                    view.webView.callAsyncJavaScript("globalThis.__bowserHistory?.start(token,images)",
-                        arguments: ["token": expectedToken, "images": self.preferences[view.profileId]?.images ?? true], in: nil, in: HistoryCapture.world) { _ in }
+                    view.webView.callAsyncJavaScript("globalThis.__bowserHistory?.start(token,images,recall)",
+                        arguments: ["token": expectedToken, "images": self.preferences[view.profileId]?.images ?? true,
+                                    "recall": self.preferences[view.profileId]?.recall != false && view.webView.url.map { HistoryPolicy.allowsFeed($0, gmail: self.preferences[view.profileId]?.gmail == true) } == true], in: nil, in: HistoryCapture.world) { _ in }
                 }
             }
         } else { stopCapture() }
@@ -253,6 +265,7 @@ fileprivate struct HistoryPreferences: Codable {
     /// Calls, private pages, exclusions and visible editable/sensitive content skip it.
     private func capturePreview(_ view: EngineView) {
         guard NSApp.isActive, !view.isHistoryPage, !view.webView.isLoading, !view.isSleeping, view.window?.isKeyWindow == true,
+              view.webView.url?.isFileURL == false, view.webView.url?.host != "mail.google.com",
               preferences[view.profileId]?.images == true, let visit = visits[view.webviewId],
               visit.savedTitle != nil,
               !visit.previewAttempted, Date().timeIntervalSince(visit.seen) >= 2,
@@ -286,30 +299,45 @@ fileprivate struct HistoryPreferences: Codable {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, !isResourceLimited,
               let id = captureID, let view = EngineView.live[id], message.webView === view.webView,
+              NSApp.isActive, view.usesPersistentDataStore, !view.isSleeping, !view.isHistoryPage,
+              BrowserWindowController.host(of: id)?.window?.isKeyWindow == true,
               BrowserWindowController.host(of: id)?.activeTab === view,
               let body = message.body as? [String: Any], body["token"] as? String == token,
               body["url"] as? String == captureURL, view.webView.url?.absoluteString == captureURL,
               permits(profile: view.profileId, url: captureURL),
               let records = body["records"] as? [[String: Any]], records.count <= 4 else { return }
         let profile = view.profileId, expected = token
+        let local = view.webView.url?.isFileURL == true
         for raw in records {
             guard let url = raw["url"] as? String, let text = raw["text"] as? String,
-                  HistoryPolicy.permits(url, exclusions: preferences[profile]?.exclusions ?? []) else { continue }
+                  HistoryPolicy.permits(url, exclusions: preferences[profile]?.exclusions ?? []),
+                  local ? url == captureURL : URL(string: url)?.isFileURL == false else { continue }
+            let post = raw["post"] as? Bool == true
+            if post {
+                guard forgottenPosts[id]?.contains(url) != true, preferences[profile]?.recall != false, let page = view.webView.url,
+                      HistoryPolicy.allowsFeed(page, gmail: preferences[profile]?.gmail == true), let link = URL(string: url), link.host == page.host ||
+                      (page.host == "www.x.com" && link.host == "x.com"), HistoryPolicy.allowsFeed(link, gmail: preferences[profile]?.gmail == true) else { continue }
+            }
             let record = HistoryRecord(url: url, title: raw["title"] as? String ?? "", text: text, appearance: raw["appearance"] as? String ?? "")
             // An image without alt text has content only after its crop finishes.
             guard record.validated(requireContent: !(raw["image"] is [String: Any])) != nil else { continue }
-            if preferences[profile]?.images == true, let rect = raw["image"] as? [String: Any], let src = rect["src"] as? String,
+            if !local, preferences[profile]?.images == true, let rect = raw["image"] as? [String: Any], let src = rect["src"] as? String,
                let x = rect["x"] as? Double, let y = rect["y"] as? Double, let width = rect["width"] as? Double, let height = rect["height"] as? Double,
-               [x,y,width,height].allSatisfy(\.isFinite), width >= 100, height >= 80, x >= 0, y >= 0,
+               [x,y,width,height].allSatisfy(\.isFinite), width >= (post ? 24 : 100), height >= (post ? 24 : 80), x >= 0, y >= 0,
                x+width <= view.webView.bounds.width, y+height <= view.webView.bounds.height {
                 let configuration = WKSnapshotConfiguration()
                 configuration.rect = CGRect(x: x, y: y, width: width, height: height)
-                configuration.snapshotWidth = 384; configuration.afterScreenUpdates = false
+                configuration.snapshotWidth = post ? 96 : 384; configuration.afterScreenUpdates = false
                 view.webView.callAsyncJavaScript(HistoryCapture.validateImage, arguments: ["rect": ["x": x, "y": y, "width": width, "height": height], "src": src], in: nil, in: HistoryCapture.world) { [weak self, weak view] validation in
-                    guard let self, let view, self.token == expected, !self.isResourceLimited else { return }
+                    guard let self, let view, self.token == expected, !self.isResourceLimited,
+                          NSApp.isActive, view.webView.url?.absoluteString == self.captureURL,
+                          BrowserWindowController.host(of: id)?.window?.isKeyWindow == true,
+                          BrowserWindowController.host(of: id)?.activeTab === view else { return }
                     guard case .success(let valid as Bool) = validation, valid else { self.enqueue(record, profile: profile); return }
-                    view.webView.takeSnapshot(with: configuration) { [weak self] image, _ in
-                    guard let self, self.token == expected, !self.isResourceLimited, self.permits(profile: profile, url: record.url) else { return }
+                    view.webView.takeSnapshot(with: configuration) { [weak self, weak view] image, _ in
+                    guard let self, let view, self.token == expected, view.webView.url?.absoluteString == self.captureURL,
+                          NSApp.isActive, BrowserWindowController.host(of: id)?.window?.isKeyWindow == true,
+                          BrowserWindowController.host(of: id)?.activeTab === view, !self.isResourceLimited, self.permits(profile: profile, url: record.url) else { return }
                     var captured = record
                     if let cgImage = image?.cgImage(forProposedRect: nil, context: nil, hints: nil),
                        let bytes = NSBitmapImageRep(cgImage: cgImage).representation(using: .jpeg, properties: [.compressionFactor: 0.65]), bytes.count <= 128_000 { captured.image = bytes }
@@ -321,7 +349,7 @@ fileprivate struct HistoryPreferences: Codable {
     }
     private func enqueue(_ record: HistoryRecord, profile: String) {
         guard record.validated() != nil, permits(profile: profile, url: record.url) else { return }
-        if pending.count >= 16 { pending.removeFirst() }
+        if pending.count >= 48 { pending.removeFirst() }
         pending.append((profile, record)); drain()
     }
     private func drain() {
@@ -371,10 +399,25 @@ fileprivate struct HistoryPreferences: Codable {
         return (storageText, storageWarning)
     }
     static func item(_ hit: HistoryHit, profile: String = "") -> HistorySearchItem {
-        HistorySearchItem(id: profile + ":" + hit.id, url: hit.record.url, title: hit.record.title,
-            snippet: String(hit.record.content.prefix(240)), seen: hit.record.seen, image: hit.record.image,
-            profile: profile, key: hit.id, isVisit: hit.isVisit == true)
+        let post = hit.record.isPost
+        let link = URL(string: hit.record.url)
+        let legacy = !post && hit.isVisit != true && link?.host == "x.com" && link?.pathComponents.contains("status") == true
+        let title = legacy ? "@" + (link?.pathComponents.dropFirst().first ?? "") : hit.record.title
+        return HistorySearchItem(id: profile + ":" + hit.id, url: hit.record.url, title: title,
+            snippet: post ? hit.record.text : String(hit.record.content.prefix(legacy ? 800 : 240)), seen: hit.record.seen, image: hit.record.image,
+            profile: profile, key: hit.id, isVisit: hit.isVisit == true, encounters: hit.encounters ?? [])
     }
+    func sites(profile: String, query: String) async -> [HistorySearchItem] {
+        guard let pref = preferences[profile] else { return [] }
+        let generation = revision
+        let sites = try? await repository.sites(profile: profile, query: query, days: pref.days, exclusions: pref.exclusions)
+        guard generation == revision, !Task.isCancelled else { return [] }
+        return (sites ?? []).map {
+            HistorySearchItem(id: "site:" + $0.url, url: $0.url, title: $0.title,
+                              snippet: "", seen: $0.seen, image: nil, profile: profile)
+        }
+    }
+
     func search(profile: String, query: String,
                 onLocalMatches: (([HistorySearchItem]) -> Void)? = nil) async -> [HistorySearchItem] {
         guard preferences[profile] != nil else { return [] }
@@ -390,11 +433,12 @@ fileprivate struct HistoryPreferences: Codable {
             }
             guard !Task.isCancelled else { return [] }
             let local = uniquePages(hits)
-            guard !query.isEmpty, !isResourceLimited, modelReady, local.count < 20 else { return local }
+            let recall = RecallQuery(query)
+            guard !query.isEmpty, recall?.isEmpty != true, !isResourceLimited, modelReady, local.count < 20 || recall != nil else { return local }
             onLocalMatches?(local)
             let request = HistoryRequest("search", profile: profile, query: query, days: preferences[profile]?.days ?? 90)
             guard let response = try? await worker.send(request), response.error == nil else { return local }
-            return uniquePages(hits + response.hits)
+            return uniquePages(recall == nil ? hits + response.hits : response.hits + hits)
         } catch { searchError = "History could not be read. Your saved data has not been cleared."; return [] }
     }
     /// Settings only needs the current storage figures, never a tab's search results.
@@ -418,6 +462,12 @@ fileprivate struct HistoryPreferences: Codable {
         let generation = revision
         let groups = Dictionary(grouping: items, by: { $0.profile.isEmpty ? selectedProfile : $0.profile })
         let ids = Set(items.map(\.key))
+        for item in items where !item.isVisit && (item.key.hasPrefix("post:") || item.url.contains("/status/")) {
+            for view in EngineView.live.values where item.profile == view.profileId &&
+                URL(string: item.url)?.host == view.webView.url?.host {
+                forgottenPosts[view.webviewId, default: []].insert(item.url)
+            }
+        }
         for (id, visit) in visits.filter({ ids.contains($0.value.id) }) {
             suppressedPages[id] = visit.url; visits.removeValue(forKey: id)
         }
@@ -470,6 +520,8 @@ fileprivate struct HistoryPreferences: Codable {
     private var queryTask: Task<Void, Never>?
     private var resultLimit = 60
     @Published var selectedProfile: String { didSet { search(clearResults: oldValue != selectedProfile) } }
+    @Published var nearby: Date? { didSet { search(clearResults: true) } }
+    @Published var recalling = false { didSet { search(clearResults: true) } }
     @Published var query = "" { didSet { search(clearResults: oldValue != query) } }
     @Published var allProfiles = false { didSet { search(clearResults: oldValue != allProfiles) } }
     @Published var dateFilter = "all" { didSet { search(clearResults: oldValue != dateFilter) } }
@@ -518,7 +570,9 @@ fileprivate struct HistoryPreferences: Codable {
     private func performSearch() {
         queryTask?.cancel()
         let profiles = allProfiles ? self.profiles.map(\.id) : [selectedProfile]
-        let query = query, generation = source.revision, date = dateFilter, site = siteFilter, limit = resultLimit
+        let contextTime = recalling ? nearby : nil
+        let query = contextTime != nil ? "recall:" : (recalling ? "recall: " + query : query)
+        let generation = source.revision, date = dateFilter, site = contextTime == nil ? siteFilter : "", limit = resultLimit
         isSearching = true
         searchError = nil
         queryTask = Task { [weak self] in
@@ -529,14 +583,18 @@ fileprivate struct HistoryPreferences: Codable {
             guard !Task.isCancelled else { return }
             let calendar = Calendar.current
             let today = calendar.startOfDay(for: Date())
-            let after: Date?
+            var after: Date?
             switch date {
             case "today": after = today
             case "yesterday": after = calendar.date(byAdding: .day, value: -1, to: today)
             case "week": after = calendar.date(byAdding: .day, value: -6, to: today)
             default: after = nil
             }
-            let before: Date? = date == "yesterday" ? today : nil
+            var before: Date? = date == "yesterday" ? today : nil
+            if let contextTime {
+                after = contextTime.addingTimeInterval(-300)
+                before = contextTime.addingTimeInterval(300)
+            }
             var found: [HistorySearchItem] = []
             do {
                 for profile in profiles {
@@ -545,11 +603,12 @@ fileprivate struct HistoryPreferences: Codable {
                     source.updateStats(stats, profile: profile)
                     found += hits.filter { HistoryPolicy.permits($0.record.url, exclusions: source.preferences[profile]?.exclusions ?? []) }.map { HistoryController.item($0, profile: profile) }
                 }
-                found.sort { $0.seen > $1.seen }
+                let recall = RecallQuery(query)
+                if recall == nil || recall?.isEmpty == true { found.sort { $0.seen > $1.seen } }
                 hasMore = found.count > limit
                 results = Array(found.prefix(limit)); isSearching = false
                 // Publish ordinary search first; semantic enrichment never blocks the list.
-                if !query.isEmpty, !source.isResourceLimited, source.modelReady {
+                if !query.isEmpty, recall?.isEmpty != true, !source.isResourceLimited, source.modelReady {
                     source.lastWork = Date()
                     for profile in profiles {
                         guard !Task.isCancelled, !source.isResourceLimited else { return }
@@ -558,11 +617,15 @@ fileprivate struct HistoryPreferences: Codable {
                         let urls = Set(found.filter { $0.profile == profile }.map(\.url))
                         let extra = response.hits.filter { hit in
                             let host = URL(string: hit.record.url)?.host ?? ""
-                            return !urls.contains(hit.record.url) && (after == nil || hit.record.seen >= after!) && (before == nil || hit.record.seen < before!)
+                            return (recall != nil || !urls.contains(hit.record.url)) && (after == nil || hit.record.seen >= after!) && (before == nil || hit.record.seen < before!)
                                 && (site.isEmpty || host == site || host.hasSuffix("." + site))
                                 && HistoryPolicy.permits(hit.record.url, exclusions: source.preferences[profile]?.exclusions ?? [])
                         }.map { HistoryController.item($0, profile: profile) }
-                        found += extra
+                        if recall != nil {
+                            let ranked = Set(extra.map(\.url))
+                            found.removeAll { $0.profile == profile && ranked.contains($0.url) }
+                            found.insert(contentsOf: extra, at: 0)
+                        } else { found += extra }
                         results = Array(found.prefix(limit))
                     }
                 }

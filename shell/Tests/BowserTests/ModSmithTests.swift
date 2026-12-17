@@ -39,85 +39,79 @@ final class ModSmithTests: XCTestCase {
                    ["id": "result", "role": "assistant", "status": "active", "text": "Saved all 24 rows as CSV.", "checks": ["Compared all 24 source rows with the exported file."]]]]
     }
 
-    @MainActor func testOneOffSubmissionAndReusablePromotionKeepSeparateHistories() {
-        let model = ModSmithModel()
-        model.connected = { true }
-        model.targetURL = "https://example.com/report"
-        model.targetWebview = 7
-        model.scopeChoice.reset(url: model.targetURL)
+    @MainActor func testInlineAnswerAndFollowUpStayWithTab() throws {
+        let controller = BrowserWindowController(profile: .defaultProfile)
+        let model = ModSmithWindow.shared.model
+        let send = model.send, connected = model.connected
+        defer {
+            controller.window?.close()
+            model.send = send
+            model.connected = connected
+        }
         var events: [[String: Any]] = []
         model.send = { events.append($0) }
-        model.draft = "Export this table as CSV"
-        model.submit()
-        XCTAssertEqual(events.last?["kind"] as? String, "task")
-        XCTAssertEqual(events.last?["webview"] as? UInt64, 7)
-        let accepted = events.last?["request_id"] as? String
-        model.receive(["projects": [taskFixture], "selected": "task", "busy": false, "progress": [], "stage": "Ready", "accepted": accepted ?? ""])
-        XCTAssertEqual(model.project?.statusLabel, "Completed")
-        XCTAssertEqual(model.project?.artifacts?.first?.name, "report.csv")
-        events = []
-        model.action("make_reusable")
-        XCTAssertNil(model.snapshot.selected)
-        XCTAssertEqual(model.requestKind, "mod")
-        XCTAssertFalse(events.contains { $0["action"] as? String == "submit" })
-        XCTAssertTrue(model.draft.contains("Export this table as CSV"))
-        XCTAssertEqual(model.snapshot.projects.count, 1)
-        model.submit()
-        XCTAssertEqual(events.last?["kind"] as? String, "mod")
-        XCTAssertNil(events.last?["project"])
-    }
-
-    @MainActor func testRunAgainUsesFreshConversationAndCurrentTarget() {
-        let model = ModSmithModel()
         model.connected = { true }
-        model.receive(["projects": [taskFixture], "selected": "task", "busy": false, "progress": [], "stage": "Ready"])
-        model.targetURL = "https://example.org/other"
-        model.targetWebview = 22
-        var events: [[String: Any]] = []
-        model.send = { events.append($0) }
-        model.action("run_again")
-        XCTAssertEqual(events.last?["kind"] as? String, "task")
-        XCTAssertEqual(events.last?["text"] as? String, "Export this table as CSV")
-        XCTAssertEqual(events.last?["url"] as? String, "https://example.org/other")
-        XCTAssertNil(events.last?["project"])
-        XCTAssertEqual(model.snapshot.projects.first?.id, "task")
+        let tab = try XCTUnwrap(controller.activeTab)
+        tab.restore(urlString: "https://example.com/report")
+        controller.showAsk()
+        let session = try XCTUnwrap(tab.ask)
+        session.selection = "Quarterly revenue"
+        session.draft = "Export this table as CSV"
+        session.submit()
+        let request = try XCTUnwrap(events.last)
+        XCTAssertEqual(request["selection"] as? String, "Quarterly revenue")
+        XCTAssertEqual(request["webview"] as? UInt64, tab.webviewId)
+        XCTAssertEqual(request["inline"] as? Bool, true)
+        session.draft = "Only the last quarter"
+        var fixture = taskFixture
+        fixture["target_webview"] = tab.webviewId
+        fixture["ask_request"] = request["request_id"]
+        let data = try JSONSerialization.data(withJSONObject: ["workspace_profile":["id":tab.profileId,"name":"Personal"],
+            "projects":[fixture],"busy":false,"progress":[],"stage":"Ready"])
+        session.receive(try JSONDecoder().decode(ModSmithSnapshot.self, from: data))
+        let project = try XCTUnwrap(session.project)
+        XCTAssertEqual(project.artifacts?.first?.name, "report.csv")
+        XCTAssertTrue(AskSession.modDraft(project).contains("Export this table as CSV"))
+        XCTAssertEqual(session.draft, "Only the last quarter")
+        XCTAssertTrue(session.selection.isEmpty)
+        session.submit()
+        XCTAssertEqual(events.last?["project"] as? String, project.id)
+        controller.openTab()
+        XCTAssertNil(controller.askHost)
+        controller.activateTab(id: tab.webviewId)
+        XCTAssertNotNil(controller.askHost)
+        controller.dismissAsk()
+        XCTAssertNil(controller.askHost)
+        XCTAssertTrue(tab.ask === session)
     }
 
-    @MainActor func testRenderOneOffTaskWorkspace() async throws {
-        guard let directory = ProcessInfo.processInfo.environment["BOWSER_TASK_RENDER"] else { throw XCTSkip("Set BOWSER_TASK_RENDER for task UI previews") }
-        _ = NSApplication.shared
-        for state in ["new", "working", "result", "history"] {
-            let model = ModSmithModel()
-            model.targetURL = "https://example.com/report"
-            model.scopeChoice.reset(url: model.targetURL)
-            if state != "new" {
-                var fixture = taskFixture
-                if state == "working" {
-                    fixture["status"] = "working"
-                    fixture["turns"] = [["id": "request", "role": "user", "text": "Synthesize the advice on this page into a blog post"]]
-                    fixture["artifacts"] = []
-                    fixture["name"] = "Advice for a blog post"
-                }
-                model.receive(["projects": [fixture], "selected": "task", "busy": state == "working",
-                               "running_project": state == "working" ? "task" : "",
-                               "progress": state == "working" ? ["Reading the page…", "Working with the page…", "Checking the task result…"] : [],
-                               "stage": state == "working" ? "Checking the task result…" : "Ready"])
+    @MainActor func testAskQuoteAndPromotionUseLatestFollowUp() throws {
+        XCTAssertEqual(AskSession.quote("The fee is “non-refundable in all cases”."), "non-refundable in all cases")
+        XCTAssertNil(AskSession.quote("No quote here"))
+        var fixture = taskFixture
+        fixture["turns"] = [["id":"one","role":"user","text":"Which products are ads?"],
+            ["id":"two","role":"user","text":"Hide those products"]]
+        let project = try JSONDecoder().decode(ModSmithProject.self, from: JSONSerialization.data(withJSONObject: fixture))
+        XCTAssertTrue(AskSession.modDraft(project).contains("Hide those products"))
+    }
+
+    @MainActor func testRenderAskPanel() async throws {
+        guard let directory = ProcessInfo.processInfo.environment["BOWSER_TASK_RENDER"] else { throw XCTSkip("Set BOWSER_TASK_RENDER for previews") }
+        let controller = BrowserWindowController(profile: .defaultProfile)
+        defer { controller.window?.close() }
+        let tab = try XCTUnwrap(controller.activeTab)
+        tab.restore(urlString: "https://example.com/report")
+        controller.showAsk()
+        let view = try XCTUnwrap(controller.askHost)
+        for state in ["new", "result"] {
+            if state == "result" {
+                tab.ask?.project = try JSONDecoder().decode(ModSmithProject.self, from: JSONSerialization.data(withJSONObject: taskFixture))
             }
-            model.workspacePage = state == "history" ? "overview" : state == "new" ? "new" : "history"
-            let context = BrowserScreenContext(kind: "modsmith", model: model)
-            context.values["showDetails"] = true
-            let view = NSHostingView(rootView: ModSmithScreen(context: context))
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 760), styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.contentView = view
-            view.frame = NSRect(x: 0, y: 0, width: 1060, height: 760)
-            window.orderFront(nil)
-            try await Task.sleep(for: .milliseconds(180))
+            try await Task.sleep(for: .milliseconds(250))
             view.layoutSubtreeIfNeeded()
             let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: bitmap)
-            try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("task-\(state).png"))
-            window.close()
+            try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent("ask-\(state).png"))
         }
     }
 
