@@ -27,6 +27,10 @@ extension BrowserWindowController {
             if let self { ListLearning.shared.command("learned", owner: self) }
         }, run: { [weak self] query in
             if let self { CommandBar.shared.tryLearningQuery(query, owner: self) }
+        }, runWorkflow: { [weak self] id in
+            if let self { CommandBar.shared.runWorkflow(id, owner: self) }
+        }, runList: { [weak self] list in
+            if let self { CommandBar.shared.runList(list, owner: self) }
         })
         learningHost?.removeFromSuperview()
         let host = NSHostingView(rootView: panel)
@@ -52,7 +56,11 @@ struct LearningPanel: View {
     let toggle: () -> Void
     let manage: () -> Void
     let run: (String) -> Void
+    var runWorkflow: (String) -> Void = { _ in }
+    var runList: (LearnedList) -> Void = { _ in }
     @State private var page: URL?
+    @State private var workflowError = false
+    @State private var resetFlows = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -81,6 +89,13 @@ struct LearningPanel: View {
         }
         .background(.regularMaterial)
         .overlay(alignment: .leading) { Divider() }
+        .alert("Forget workflow patterns?", isPresented: $resetFlows) {
+            Button("Cancel", role: .cancel) {}
+            Button("Forget", role: .destructive) {
+                do { try learner.resetWorkflows(profile.siteAccount) } catch { workflowError = true }
+            }
+        } message: { Text("Clears pairs and dismissals for this profile. Your saved lists stay available.") }
+        .alert("Couldn’t update workflows", isPresented: $workflowError) { Button("OK") {} }
         .onReceive(web.publisher(for: \.url).removeDuplicates()) { page = $0 }
     }
 
@@ -88,6 +103,7 @@ struct LearningPanel: View {
         let account = profile.siteAccount
         let enabled = learner.enabled(host, account: account)
         let eligible = ListSuggestions.eligible(page)
+        let workflows = learner.routines(account)
         let events = learner.events(host: host, account: account)
         let lists = learner.saved(host: host, account: account)
         return ScrollView {
@@ -108,10 +124,48 @@ struct LearningPanel: View {
                     Text("Turn on Auto-learn for this site in \(profile.name) to discover commands as you browse.")
                         .foregroundStyle(.secondary)
                 }
+                if enabled || !workflows.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label("Workflows", systemImage: "point.3.connected.trianglepath.dotted").font(.headline)
+                            Spacer()
+                            Menu {
+                                Button("Forget workflow patterns…", role: .destructive) { resetFlows = true }
+                            } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
+                                .accessibilityLabel("Manage workflows")
+                        }
+                        if workflows.isEmpty {
+                            Text("Run two learned lists in order within 10 minutes in this window. After three rounds in 14 days, Bowser suggests one command. Both sites need Auto-learn on.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        ForEach(workflows) { flow in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Used together \(flow.count) times").font(.caption).foregroundStyle(.secondary)
+                                ForEach([flow.first, flow.second]) { list in
+                                    HStack {
+                                        Image(systemName: list.id == flow.first.id ? "1.circle" : "2.circle")
+                                        VStack(alignment: .leading) {
+                                            Text(list.name).fontWeight(.medium)
+                                            Text(list.page.host ?? "").foregroundStyle(.secondary).font(.caption)
+                                        }
+                                    }
+                                }
+                                HStack {
+                                    Button("Run both") { runWorkflow(flow.id) }.buttonStyle(.borderedProminent)
+                                    Spacer()
+                                    Button("Dismiss") {
+                                        do { try learner.dismissWorkflow(flow, account: account) }
+                                        catch { workflowError = true }
+                                    }.buttonStyle(.link)
+                                }
+                            }.padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                }
                 if !lists.isEmpty {
                     Text("Ask in ⌘K").font(.headline)
                     ForEach(lists.filter { !$0.needsReview }.suffix(5)) { list in
-                        Button { run("Show " + list.name) } label: {
+                        Button { runList(list) } label: {
                             HStack {
                                 Text(list.name).lineLimit(2).multilineTextAlignment(.leading)
                                 Spacer()
@@ -151,7 +205,7 @@ struct LearningPanel: View {
                     Text("Saved on this site · \(lists.count)").font(.headline)
                     ForEach(lists.reversed()) { recipe in
                         HStack {
-                            Button { run(recipe.name) } label: {
+                            Button { runList(recipe) } label: {
                                 Label(recipe.name, systemImage: recipe.needsReview ? "exclamationmark.circle" :
                                       (recipe.operation == nil ? "list.bullet" : "network"))
                                     .multilineTextAlignment(.leading)

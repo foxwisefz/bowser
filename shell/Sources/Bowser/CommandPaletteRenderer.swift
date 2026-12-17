@@ -74,8 +74,16 @@ struct PaletteRequest {
     }
     static func results(query: String, tabs: [TabCandidate], profile: String, active: UInt64?, commands: [String: String]) -> [Result] {
         let navigation = suggestions(query: query, tabs: tabs, profile: profile, active: active)
-        let actions = actions(query: query, commands: commands)
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ["workflow", "workflows"].contains(text.lowercased()) {
+            let flows = commands.keys.filter { $0.hasPrefix("workflow-") }.sorted {
+                (commands[$0] ?? "") < (commands[$1] ?? "")
+            }
+            if !flows.isEmpty {
+                return flows.map { Result(tab: nil, query: ":" + $0) } + navigation
+            }
+        }
+        let actions = actions(query: query, commands: commands)
         let exact = keepAction(text, commands: commands) ?? text.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ":"))
         // Full action names are intentional; partial words still prefer tabs/search.
         let preferred = actions.filter { $0.query.lowercased() == ":" + exact }

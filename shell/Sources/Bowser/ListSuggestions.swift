@@ -49,6 +49,34 @@ import WebKit
 
     static let shared = ListSuggestions(library: .shared)
     private let library: ListLibrary
+    private lazy var workflows = ListWorkflows(root: library.root.appendingPathComponent("workflows"))
+
+    func routines(_ account: String) -> [ListWorkflows.Suggestion] {
+        workflows.suggestions(account, available: library.lists(account).filter {
+            enabled($0.page.host ?? "", account: account)
+        })
+    }
+
+    func completed(_ recipe: LearnedList?, account: String, window: String) {
+        let eligible = recipe.flatMap { list in
+            library.lists(account).first { $0.id == list.id && $0.page == list.page && !$0.needsReview &&
+                enabled($0.page.host ?? "", account: account) }
+        }
+        do { try workflows.record(eligible?.id, account: account, window: window) }
+        catch { NSLog("Could not persist learned workflow") }
+        objectWillChange.send()
+    }
+
+    func dismissWorkflow(_ flow: ListWorkflows.Suggestion, account: String) throws {
+        try workflows.dismiss(flow, account: account)
+        objectWillChange.send()
+    }
+
+    func resetWorkflows(_ account: String) throws {
+        try workflows.forget(account)
+        objectWillChange.send()
+    }
+
     private let foreground: @MainActor (NSWindow) -> Bool
     typealias Reader = @MainActor (LearnedList, WKWebsiteDataStore) async throws -> LearnedList.Candidate
     private let read: Reader
@@ -119,6 +147,7 @@ import WebKit
         var sites = permissions(account)
         if on == (sites[host] != nil) { return }
         sites[host] = on ? Permission(salt: UUID()) : nil
+        if !on { try workflows.forget(account, ids: Set(saved(host: host, account: account).map(\.id))) }
         try persist(sites, account: account)
         history = history.filter { $0.account != account || $0.host != host }
         cancelChecks { $0.account == account && $0.recipe.page.host == host }
@@ -128,6 +157,7 @@ import WebKit
     func clear(_ account: String) throws {
         observation?.cancel()
         cancelChecks { $0.account == account }
+        try resetWorkflows(account)
         try persist([:], account: account)
         history.removeAll { $0.account == account }
     }
@@ -269,6 +299,7 @@ import WebKit
                                    recipe.kind + "|" + recipe.heading, recipe.route].joined(separator: "\n"))
             try ignore(key, host: host, account: account)
         }
+        try workflows.forget(account, ids: [recipe.id])
         try library.replace(library.lists(account).filter { $0.id != recipe.id }, for: account)
         if library === ListLibrary.shared {
             Task { await LocalRanking.shared.forget(account, kind: .list, ids: [recipe.id.uuidString]) }
@@ -389,7 +420,7 @@ extension ListSuggestions {
         alert.messageText = on ? "Stop auto-learning on \(host)?" : "Auto-learn commands on \(host)?"
         alert.informativeText = on
             ? "Forget this site’s suggestion history in \(profile.name). Saved commands stay in Learned lists."
-            : "When you revisit a list within 14 days, Bowser checks a fresh copy using your \(profile.name) session. Bowser compares visible items with same-site JSON reads. It saves the page, filters and verified JSON read addresses and field names locally. ⌘K can refresh these lists directly using this profile’s session. Manage or forget commands in Learned lists."
+            : "When you revisit a list within 14 days, Bowser checks a fresh copy using your \(profile.name) session. Bowser compares visible items with same-site JSON reads. It saves the page, filters and verified JSON read addresses and field names locally. ⌘K can refresh these lists directly using this profile’s session. Bowser remembers which learned lists you run together on enabled sites for 14 days to suggest workflows. Manage these in Learning Activity."
         alert.addButton(withTitle: on ? "Stop and forget" : "Allow on this site")
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn {

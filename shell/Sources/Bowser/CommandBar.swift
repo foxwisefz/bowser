@@ -18,6 +18,7 @@ import BowserSurfaceKit
     private weak var target: BrowserWindowController?
     private weak var destinationTab: EngineView?
     private var targetURL = ""
+    private var previewedList: LearnedList?
     private var intentLists = [LearnedList]()
     private var offered: (account: String, query: String, first: String)?
     private func dismissOffer() {
@@ -34,6 +35,7 @@ import BowserSurfaceKit
     private var historyTask: Task<Void, Never>?
     func show(for controller: BrowserWindowController, invocation: Invocation = .commands) {
         guard SiteAppConfiguration.current == nil, let window = controller.window else { return }
+        previewedList = nil
         target = controller
         let panel = ensurePanel()
         panel.browserOwner = controller
@@ -66,6 +68,9 @@ import BowserSurfaceKit
             BitbucketReads.service.accepts(source?.webView.url, host: BitbucketReads.service.website) ? "prs" : nil
         if !state.opensInCurrentTab, source?.usesPersistentDataStore == true {
             let suggestions = ListSuggestions.shared.suggestions(controller.profile.siteAccount)
+            if let flow = ListSuggestions.shared.routines(controller.profile.siteAccount).first(where: {
+                $0.first.page.host == source?.webView.url?.host || $0.second.page.host == source?.webView.url?.host
+            }) { state.suggestedCommand = flow.id }
             let local = suggestions.first { $0.recipe.page.host == source?.webView.url?.host }
             if let item = local ?? suggestions.first { state.suggestedCommand = item.command }
         }
@@ -132,6 +137,10 @@ import BowserSurfaceKit
                     WatchCenter.shared.watchList(recipe, profile: owner.profile)
                     return
                 }
+                if text.hasPrefix("workflow-") {
+                    self?.runWorkflow(text, owner: owner)
+                    return
+                }
                 if text == "learning" { owner.toggleLearning(); return }
                 if text == "auto-learn" { ListSuggestions.shared.toggle(owner); return }
                 if text == "suggestions" { ListSuggestions.shared.manage(owner.profile); return }
@@ -148,10 +157,7 @@ import BowserSurfaceKit
             }
             if let owner = self?.target, text.hasPrefix("list-"),
                let recipe = ListLibrary.shared.lists(owner.profile.siteAccount).first(where: { "list-" + $0.id.uuidString == text }) {
-                self?.show(for: owner)
-                self?.state.query = recipe.name
-                self?.state.refresh()
-                self?.state.focus()
+                self?.runList(recipe, owner: owner)
                 return
             }
             if text == "prs" || text == "bitbucket", let owner = self?.target {
@@ -208,6 +214,11 @@ import BowserSurfaceKit
                 }
                 commands["learning"] = (owner.learningHost == nil ? "Show" : "Hide") + " Learning Activity — Auto-learn side panel"
                 commands["suggestions"] = "Suggestions — Manage automatic list learning"
+                if self?.state.opensInCurrentTab == false {
+                    for flow in ListSuggestions.shared.routines(account) {
+                        commands[flow.id] = flow.title + " — Workflow · " + flow.sources
+                    }
+                }
                 for item in ListSuggestions.shared.suggestions(account) {
                     commands[item.command] = item.recipe.name + " — " + (item.recipe.page.host ?? "") + " · Verify and save"
                 }
@@ -288,6 +299,10 @@ import BowserSurfaceKit
         WatchCenter.shared.show(profile: target.profile, suggested: nil)
       case .waiting: return
       case .open(let url), .repository(let url), .item(let url), .source(let url):
+        if case .item = live.action, let recipe = previewedList, target.activeTab?.usesPersistentDataStore == true {
+            ListSuggestions.shared.completed(recipe, account: target.profile.siteAccount, window: target.resourceID)
+            previewedList = nil
+        }
         hide()
         if let tab = target.tabs.first(where: { $0.currentURLString == url && !$0.isKept }) {
             target.activate(tab)
@@ -428,8 +443,54 @@ import BowserSurfaceKit
         }
     }
 
+    func runList(_ recipe: LearnedList, owner: BrowserWindowController) {
+        guard owner.activeTab?.usesPersistentDataStore == true,
+              ListLibrary.shared.lists(owner.profile.siteAccount).contains(where: { $0.id == recipe.id && $0.page == recipe.page }) else { return }
+        show(for: owner)
+        state.query = recipe.name
+        let key = owner.profile.id + "\n" + state.scope.rawValue + "\n" + state.query
+        historyQuery = key
+        loadSaved(recipe, owner: owner, key: key, explicit: true)
+        state.refresh()
+        state.focus()
+    }
+
+    func runWorkflow(_ id: String, owner: BrowserWindowController) {
+        let profile = owner.profile
+        let account = profile.siteAccount
+        let learner = ListSuggestions.shared
+        guard let source = owner.activeTab, source.usesPersistentDataStore, source.profileId == profile.id,
+              let flow = learner.routines(account).first(where: { $0.id == id }) else { return }
+        let store = source.webView.configuration.websiteDataStore
+        show(for: owner)
+        state.query = flow.title
+        let key = profile.id + "\n" + state.scope.rawValue + "\n" + state.query
+        historyQuery = key
+        state.liveResults = [.init("Refreshing both lists…", flow.sources, "Workflow", .waiting)]
+        state.refresh()
+        state.focus()
+        learner.completed(nil, account: account, window: owner.resourceID)
+        historyTask = Task { [weak self] in
+            guard let self else { return }
+            @MainActor func active() -> Bool {
+                self.target === owner && owner.profile.siteAccount == account && owner.activeTab === source &&
+                    source.usesPersistentDataStore && source.webView.configuration.websiteDataStore === store
+            }
+            let rows = await ListWorkflows.run(flow, authorized: {
+                active() && self.historyQuery == key && learner.routines(account).contains(where: { $0.id == id })
+            }, read: { list in
+                guard ListLibrary.shared.lists(account).contains(list) else { return [] }
+                return await ListLibrary.shared.results(list, profile: profile, store: store)
+            })
+            guard !Task.isCancelled, self.historyQuery == key else { return }
+            guard active(), let rows else { self.hide(); return }
+            self.state.liveResults = rows
+            self.state.refresh()
+        }
+    }
+
     private func loadSaved(_ recipe: LearnedList, owner: BrowserWindowController, key: String,
-                           choice: (account: String, query: String, first: String)? = nil) {
+                           choice: (account: String, query: String, first: String)? = nil, explicit: Bool = false) {
         let profile = owner.profile
         guard let source = owner.activeTab, source.profileId == profile.id, source.usesPersistentDataStore else { return }
         let store = source.webView.configuration.websiteDataStore
@@ -442,8 +503,13 @@ import BowserSurfaceKit
             let rows = await ListLibrary.shared.results(recipe, profile: profile, store: store)
             guard !Task.isCancelled, let self, self.historyQuery == key, self.target?.activeTab === source,
                   self.target?.profile.siteAccount == profile.siteAccount else { return }
+            let success = rows.contains { if case .item = $0.action { return true }; return false }
+            if explicit || choice != nil {
+                ListSuggestions.shared.completed(success ? recipe : nil, account: profile.siteAccount, window: owner.resourceID)
+            } else if success {
+                self.previewedList = recipe
+            }
             if let choice, choice.account == profile.siteAccount {
-                let success = rows.contains { if case .item = $0.action { return true }; return false }
                 await LocalRanking.shared.record(choice.account, kind: .list, query: choice.query,
                                                  first: choice.first, chosen: recipe.id.uuidString, verified: success)
                 guard !Task.isCancelled, self.historyQuery == key else { return }
@@ -478,6 +544,7 @@ import BowserSurfaceKit
         let key = state.profile + "\n" + scope.rawValue + "\n" + query
         guard historyQuery != key else { return }
         dismissOffer()
+        previewedList = nil
         historyQuery = key
         historyTask?.cancel()
         intentTask?.cancel()

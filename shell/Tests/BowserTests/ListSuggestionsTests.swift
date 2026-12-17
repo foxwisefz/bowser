@@ -230,6 +230,13 @@ import BowserSurfaceKit
             _ = try learner.accept(item, account: account, rows: list.rows, filters: ["author": name, "status": state], automatic: true)
         }
         XCTAssertNotNil(learner.prompt(host: "fixture.test", account: account))
+        let windowID = UUID().uuidString
+        for _ in 0..<3 {
+            for recipe in learner.saved(host: "fixture.test", account: account) {
+                learner.completed(recipe, account: account, window: windowID)
+            }
+        }
+        XCTAssertEqual(learner.routines(account).count, 1)
         try await Task.sleep(for: .milliseconds(350))
         host.layoutSubtreeIfNeeded()
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
