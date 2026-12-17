@@ -8,6 +8,7 @@ struct WatchSource: Identifiable, Codable, Equatable {
     var error: String?
     var enabled = true
     var gaps: [WatchReading]?
+    var learned: LearnedWatch?
 
     mutating func failed(_ reason: String, at date: Date) {
         checked = date
@@ -53,6 +54,7 @@ struct WatchEvent: Identifiable, Codable, Equatable {
     var metrics: [WatchReading] = []
     var note: String?
     var source: String?
+    var listState: String?
     var date: Date { published ?? captured }
 
     // Animated tickers and rolling counters can dominate rendered text.

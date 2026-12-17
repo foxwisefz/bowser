@@ -2,7 +2,10 @@ import SwiftUI
 
 struct WatchWindow: View {
     @ObservedObject var library: WatchLibrary
-    @State private var selected: UUID?
+    private var selected: UUID? {
+        get { library.focusedProject }
+        nonmutating set { library.focusedProject = newValue }
+    }
     @State private var eventID: UUID?
     @State private var filter = "Timeline"
     @State private var query = ""
@@ -58,6 +61,7 @@ struct WatchWindow: View {
                 }
             }
         }
+        .onChange(of: selected) { reset() }
         .frame(minWidth: 1010, minHeight: 590)
         .background {
             Button("Find in Watch") {
@@ -224,6 +228,10 @@ struct WatchWindow: View {
             Image(systemName: !source.enabled ? "pause.circle" : checking ? "arrow.triangle.2.circlepath" : failed ? "exclamationmark.triangle" : "globe")
                 .foregroundStyle(failed && source.enabled ? Color.orange : .secondary)
             VStack(alignment: .leading, spacing: 3) {
+                if let rule = source.learned {
+                    Text(["Learned list", rule.titleContains, rule.status].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text(source.label).lineLimit(1).truncationMode(.middle)
                 Text(!source.enabled ? "Paused" : checking ? "Checking…" : source.error ?? source.success?.formatted() ?? "Pending")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -376,7 +384,7 @@ struct WatchWindow: View {
     }
 
     func row(_ e: WatchEvent, _ items: [WatchEvent], prefix: String = "") -> some View {
-        let text = filter == "Playbook" ? e.note ?? "" : e.readingText
+        let text = filter == "Playbook" ? e.note ?? "" : (project?.listSummary(e) ?? e.readingText)
         return Button { eventID = e.id } label: {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
@@ -423,7 +431,7 @@ struct WatchWindow: View {
                     if let source = item.source, source != item.url {
                         Button("Found via " + WatchSource(url: source).label) { open(source) }.buttonStyle(.link)
                     }
-                    Text(verbatim: item.readingText).font(.system(size: 15)).lineSpacing(4).textSelection(.enabled)
+                    Text(verbatim: project.listSummary(item)).font(.system(size: 15)).lineSpacing(4).textSelection(.enabled)
                     ForEach(Array(item.media.enumerated()), id: \.offset) { i, link in
                         Button("View media \(i + 1) ↗") { open(link) }.buttonStyle(.link)
                     }

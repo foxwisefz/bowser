@@ -251,7 +251,7 @@ import WebKit
                     try Task.checkCancellation()
                     self.checks[item.id] = nil
                     _ = try self.accept(item, account: item.account, rows: region.rows,
-                                        filters: region.filters, automatic: true)
+                                        filters: region.filters, operation: region.operation, automatic: true)
                 } catch {
                     guard !Task.isCancelled else { return }
                     let reason = (error as? ListLibrary.Failure) == .mismatch
@@ -288,11 +288,12 @@ import WebKit
         history.removeAll { $0.account == account && $0.fingerprint == key }
     }
 
-    func accept(_ item: Suggestion, account: String, rows: [LearnedList.Row], filters: [String: String]? = nil, automatic: Bool = false) throws -> LearnedList {
+    func accept(_ item: Suggestion, account: String, rows: [LearnedList.Row], filters: [String: String]? = nil, operation: ListOperation? = nil, automatic: Bool = false) throws -> LearnedList {
         guard let active = suggestions(account).first(where: { $0.id == item.id }),
               rows.count >= 2, Self.evidence(rows) == active.evidence else { throw ListLibrary.Failure.mismatch }
         var recipe = active.recipe
         recipe.filters = filters
+        recipe.operation = operation
         recipe.verified = Date()
         guard !library.lists(account).contains(where: {
             $0.page == recipe.page && $0.kind == recipe.kind && $0.heading == recipe.heading
@@ -310,7 +311,8 @@ import WebKit
         cancelChecks { $0.id == item.id }
         let count = filters?.count ?? 0
         let learned = count == 0 ? "" : (count == 1 ? " Learned one filter." : " Learned \(count) filters.")
-        note(.saved, recipe.name, "\(rows.count) links matched." + learned,
+        let origin = operation == nil ? " links matched." : " links matched a JSON response."
+        note(.saved, recipe.name, "\(rows.count)" + origin + learned,
              host: recipe.page.host ?? "", account: account, key: item.fingerprint)
         return recipe
     }
@@ -322,7 +324,7 @@ import WebKit
             let region = try await item.recipe.renderedRegion(store)
             let rows = region.rows
             try Task.checkCancellation()
-            let recipe = try accept(item, account: account, rows: rows, filters: region.filters)
+            let recipe = try accept(item, account: account, rows: rows, filters: region.filters, operation: region.operation)
             return ListLibrary.liveRows(rows, recipe: recipe, profile: profile)
         } catch {
             return [.init("Couldn’t verify this suggestion", "Open the list again to refresh it", "Source",
@@ -384,7 +386,7 @@ extension ListSuggestions {
         alert.messageText = on ? "Stop auto-learning on \(host)?" : "Auto-learn commands on \(host)?"
         alert.informativeText = on
             ? "Forget this site’s suggestion history in \(profile.name). Saved commands stay in Learned lists."
-            : "When you revisit a list within 14 days, Bowser checks a fresh copy using your \(profile.name) session. If the links match, it saves the address, layout and filter labels locally for ⌘K. Manage or forget commands in Learned lists."
+            : "When you revisit a list within 14 days, Bowser checks a fresh copy using your \(profile.name) session. Bowser compares visible items with same-site JSON reads. It saves the address, layout, filters and matching field names locally for ⌘K. Manage or forget commands in Learned lists."
         alert.addButton(withTitle: on ? "Stop and forget" : "Allow on this site")
         alert.addButton(withTitle: "Cancel")
         if alert.runModal() == .alertFirstButtonReturn {

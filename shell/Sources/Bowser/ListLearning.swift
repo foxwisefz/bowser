@@ -68,7 +68,7 @@ import WebKit
                 guard !lists.isEmpty else { throw Failure.missing }
                 let alert = NSAlert()
                 alert.messageText = "Learn a live list"
-                alert.informativeText = context + "Save this address, list layout and visible filter labels in " + owner.profile.name +
+                alert.informativeText = context + "Save this address, list layout, visible filter labels and matching JSON field names in " + owner.profile.name +
                     ". Bowser checks a fresh copy before saving.\n\n" + page.absoluteString
                 let picker = NSPopUpButton(frame: .zero, pullsDown: false)
                 for (i,list) in lists.enumerated() {

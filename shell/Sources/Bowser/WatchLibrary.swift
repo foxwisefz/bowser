@@ -9,6 +9,7 @@ final class WatchLibrary: ObservableObject {
     let profile: Profile
     @Published private(set) var projects: [WatchProject] = []
     @Published var warning: String?
+    @Published var focusedProject: UUID?
     @Published var suggestion = ""
     @Published var checking: UUID?
     private var worker: Task<Void, Never>?
@@ -68,17 +69,29 @@ final class WatchLibrary: ObservableObject {
                 attempted.insert(source.id)
                 guard let url = WatchSource.validated(source.url) else { continue }
                 let result: Result<([WatchEvent], Data?), Error>
-                do { result = .success(try await WatchCollector(target: url).collect(source, profile: profile)) }
+                do {
+                    if let rule = source.learned {
+                        result = .success((try await readList(rule, source: source), nil))
+                    } else {
+                        result = .success(try await WatchCollector(target: url).collect(source, profile: profile))
+                    }
+                }
                 catch { result = .failure(error) }
                 guard !Task.isCancelled, var latest = projects.first(where: {
                     !$0.paused && $0.sources.contains(source)
                 }), let i = latest.sources.firstIndex(of: source) else { continue }
+                var alerts = 0
                 switch result {
                 case .failure(let error):
                     _ = latest.finishCheck(index: i, started: started, manual: manual,
                                            items: [], error: error.localizedDescription, batch: batch)
                 case .success(let (events, image)):
                     let run = latest.finishCheck(index: i, started: started, manual: manual, items: events, batch: batch)
+                    if let rule = source.learned {
+                        alerts = events.filter { event in
+                            run.added.contains(event.id) && rule.shouldNotify(event, previous: latest.previous(event))
+                        }.count
+                    }
                     if let image, let id = run.added.first, let file = archive.snapshot(id.uuidString + ".jpg"),
                        let index = latest.events.firstIndex(where: { $0.id == id }) {
                         do {
@@ -88,6 +101,12 @@ final class WatchLibrary: ObservableObject {
                     }
                 }
                 put(latest)
+                if alerts > 0, projects.contains(latest) {
+                    do {
+                        _ = try await SiteAppNotifications.shared.sendModNotification(title: "Bowser Watch · " + profile.name,
+                            body: "\(alerts) matching list " + (alerts == 1 ? "change" : "changes") + " in " + latest.name)
+                    } catch { warning = error.localizedDescription }
+                }
                 scheduleAnalysis(for: latest)
             }
         }
@@ -133,7 +152,7 @@ final class WatchLibrary: ObservableObject {
 @MainActor
 final class WatchCenter {
     static let shared = WatchCenter()
-    private var libraries = [String: WatchLibrary]()
+    private(set) var libraries = [String: WatchLibrary]()
     private var timer: Task<Void, Never>?
     private var window: NSWindow?
     private var current: String?

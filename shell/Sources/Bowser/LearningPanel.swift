@@ -106,6 +106,9 @@ struct LearningPanel: View {
                     Text("Turn on Auto-learn for this site in \(profile.name) to discover commands as you browse.")
                         .foregroundStyle(.secondary)
                 }
+                if !ListOperation.reviewSources(lists).isEmpty {
+                    Button("Which PRs need my review?") { run("Which PRs need my review?") }.buttonStyle(.link)
+                }
                 if let query = learner.prompt(host: host, account: account) {
                     Button { run(query) } label: {
                         VStack(alignment: .leading, spacing: 6) {
@@ -130,9 +133,18 @@ struct LearningPanel: View {
                     Divider()
                     Text("Saved on this site · \(lists.count)").font(.headline)
                     ForEach(lists.reversed()) { recipe in
-                        Button { run(recipe.name) } label: {
-                            Label(recipe.name, systemImage: recipe.needsReview ? "exclamationmark.circle" : "list.bullet")
-                                .multilineTextAlignment(.leading)
+                        HStack {
+                            Button { run(recipe.name) } label: {
+                                Label(recipe.name, systemImage: recipe.needsReview ? "exclamationmark.circle" :
+                                      (recipe.operation == nil ? "list.bullet" : "network"))
+                                    .multilineTextAlignment(.leading)
+                            }
+                            Spacer()
+                            if WatchSource.validated(recipe.page.absoluteString) != nil {
+                                Button { WatchCenter.shared.watchList(recipe, profile: profile) } label: {
+                                    Image(systemName: "bell").padding(4)
+                                }.help("Watch " + recipe.name).accessibilityLabel("Watch " + recipe.name)
+                            }
                         }.buttonStyle(.plain).disabled(recipe.needsReview)
                     }
                 }

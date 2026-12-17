@@ -6,12 +6,15 @@ struct LearnedList: Codable, Equatable, Identifiable, Sendable {
     struct Row: Codable, Equatable, Sendable {
         let title: String
         let url: URL
+        var state: String?
+        var needsReview: Bool?
     }
     struct Candidate: Codable, Sendable {
         let kind: String
         let heading: String
         let rows: [Row]
         var filters: [String: String]?
+        var operation: ListOperation?
         var key: String { kind + "|" + heading }
     }
     struct Snapshot: Decodable, Sendable {
@@ -27,6 +30,7 @@ struct LearnedList: Codable, Equatable, Identifiable, Sendable {
     let heading: String
     let route: String
     var feed: LearnedFeed?
+    var operation: ListOperation?
     var verified: Date
     var automatic: Bool?
     var runs = 0
@@ -105,8 +109,32 @@ struct LearnedList: Codable, Equatable, Identifiable, Sendable {
         guard let host = page.host, Self.permitted(page, from: page) else { throw SiteActionError.permission }
         let reader = SiteSessionReader(service: .init(website: host, api: host), signedOut: { _ in false })
         let (_, lists) = try await reader.read([Candidate].self, from: page, store: store, ready: { $0 == page },
-                                               script: try readScript())
-        return try region(lists)
+                                               script: try readScript(), refineList: { web, candidates in
+            let visible = try self.region(candidates)
+            let match = await ListOperation.match(web, sample: visible.rows)
+            return [try self.enrich(visible, using: match)]
+        })
+        return lists[0]
+    }
+
+    func enrich(_ visible: Candidate, using match: ListOperation.Match?) throws -> Candidate {
+        guard let match, match.urls == visible.rows.map({ $0.url.absoluteString }),
+              match.states.count == visible.rows.count,
+              operation == match.schema || (operation == nil && visible.rows.count >= 2) else {
+            if operation?.state != nil || operation?.review != nil { throw SiteActionError.incomplete }
+            return visible
+        }
+        if let key = filters?["state"] ?? filters?["status"], match.schema.state != nil,
+           !match.states.allSatisfy({ Self.normalize($0) == Self.normalize(key) }) {
+            throw SiteActionError.incomplete
+        }
+        let rows = visible.rows.enumerated().map { index, row in
+            let state = match.states[index]
+            return Row(title: row.title, url: row.url, state: state.isEmpty ? nil : state,
+                       needsReview: match.reviews.indices.contains(index) ? match.reviews[index] : nil)
+        }
+        return Candidate(kind: visible.kind, heading: visible.heading, rows: rows,
+                         filters: visible.filters, operation: match.schema)
     }
 
     @MainActor func rendered(_ store: WKWebsiteDataStore) async throws -> [Row] {
@@ -114,7 +142,7 @@ struct LearnedList: Codable, Equatable, Identifiable, Sendable {
     }
 
     @MainActor func run(_ store: WKWebsiteDataStore) async throws -> [Row] {
-        if let feed, let rows = try? await feed.read(page: page, route: route), !rows.isEmpty { return rows }
+        if operation?.state == nil, operation?.review == nil, let feed, let rows = try? await feed.read(page: page, route: route), !rows.isEmpty { return rows }
         try Task.checkCancellation()
         return try await rendered(store)
     }

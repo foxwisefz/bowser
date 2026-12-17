@@ -65,6 +65,7 @@ import WebKit
             throw Failure.mismatch
         }
         result.filters = region.filters
+        result.operation = region.operation
         let rows = region.rows
         if let feed, !Task.isCancelled,
            let data = try? await LearnedFeed.fetch(feed, page: page),
@@ -79,9 +80,16 @@ import WebKit
     func results(_ recipe: LearnedList, profile: Profile, store: WKWebsiteDataStore) async -> [CommandPaletteState.Live] {
         let account = profile.siteAccount
         guard lists(account).contains(where: { $0.id == recipe.id }) else { return [] }
-        let rows = try? await recipe.run(store)
+        var discovered: ListOperation?
+        let rows: [LearnedList.Row]?
+        if recipe.operation == nil && recipe.feed == nil {
+            let region = try? await recipe.renderedRegion(store)
+            rows = region?.rows
+            discovered = region?.operation
+        } else { rows = try? await recipe.run(store) }
         guard !Task.isCancelled, var current = lists(account).first(where: { $0.id == recipe.id }) else { return [] }
         if let rows, !rows.isEmpty {
+            current.operation = discovered ?? current.operation
             current.runs += 1
             current.verified = Date()
             current.needsReview = false
@@ -93,7 +101,7 @@ import WebKit
     static func liveRows(_ rows: [LearnedList.Row], recipe: LearnedList, profile: Profile) -> [CommandPaletteState.Live] {
         typealias Live = CommandPaletteState.Live
         let host = recipe.page.host ?? ""
-        var results = rows.map { Live($0.title, host + "  ·  " + profile.name, "Live", .item($0.url.absoluteString)) }
+        var results = rows.map { Live($0.title, ($0.state.map { $0.capitalized + " · " } ?? "") + host + "  ·  " + profile.name, "Live", .item($0.url.absoluteString)) }
         results.append(Live(results.isEmpty ? "Couldn’t verify this list" : "Open " + recipe.name,
                             results.isEmpty ? "Open the source to check sign-in or filters" : host,
                             "Source", .source(recipe.page.absoluteString)))

@@ -599,7 +599,9 @@ struct PaletteRequest {
         let selected = results.indices.contains(table.selectedRow) ? results[table.selectedRow] : nil
         if let live = selected?.live {
             switch live.action {
-            case .item: return "↑↓  Select     ↩  Open item     ⌘↩  Source"
+            case .learning: return "↩  Open Learning Activity"
+            case .watch: return "↩  Open Watch"
+            case .item: return live.badge == "Watch" ? "↑↓  Select     ↩  Open item" : "↑↓  Select     ↩  Open item     ⌘↩  Source"
             case .source: return "↩  Open source"
             case .open: return "↑↓  Select     ↩  Open PR     ⌘↩  Dashboard"
             case .repository: return "↩  Open Bitbucket"
@@ -664,6 +666,8 @@ struct PaletteRequest {
             case .open: symbol = "arrow.triangle.branch"; color = .systemGreen
             case .repository: symbol = "folder"; color = .systemBlue
             case .variant: symbol = "line.3.horizontal.decrease.circle"; color = .systemBlue
+            case .learning: symbol = "waveform.path.ecg"; color = .systemBlue
+            case .watch: symbol = "bell"; color = .systemBlue
             case .waiting: symbol = "clock"; color = .secondaryLabelColor
             }
         } else if let tab = result.tab {

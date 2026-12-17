@@ -34,10 +34,15 @@ import WebKit
     }
 
     func read<Value: Decodable>(_ type: Value.Type, from url: URL, store: WKWebsiteDataStore,
-                                ready: (URL) -> Bool, script: String) async throws -> (URL, Value) {
+                                ready: (URL) -> Bool, script: String,
+                                refineList: (@MainActor (WKWebView, Value) async throws -> Value)? = nil) async throws -> (URL, Value) {
         guard service.accepts(url, host: service.website) else { throw Failure.unavailable }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
+        if refineList != nil {
+            config.userContentController.addUserScript(WKUserScript(source: ListOperation.observer,
+                injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         config.mediaTypesRequiringUserActionForPlayback = .all
         let page = WKWebView(frame: CGRect(x: 0, y: 0, width: 1440, height: 1100), configuration: config)
         page.navigationDelegate = self
@@ -58,7 +63,11 @@ import WebKit
             try Task.checkCancellation()
             guard let json, page.url == current else { previous = nil; continue }
             if json == previous {
-                return (current, try JSONDecoder().decode(type, from: Data(json.utf8)))
+                var value = try JSONDecoder().decode(type, from: Data(json.utf8))
+                if let refineList { value = try await refineList(page, value) }
+                try Task.checkCancellation()
+                guard current == page.url, failure == nil else { throw Failure.unavailable }
+                return (current, value)
             }
             previous = json
         }

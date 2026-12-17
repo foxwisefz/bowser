@@ -111,6 +111,10 @@ import BowserSurfaceKit
         state.searchHistory = { [weak self] query in self?.searchHistory(query) }
         state.command = { [weak self] text in
             if let owner = self?.target, owner.activeTab?.usesPersistentDataStore == true {
+                if let recipe = ListLibrary.shared.lists(owner.profile.siteAccount).first(where: { "watch-list-" + $0.id.uuidString == text }) {
+                    WatchCenter.shared.watchList(recipe, profile: owner.profile)
+                    return
+                }
                 if text == "learning" { owner.toggleLearning(); return }
                 if text == "auto-learn" { ListSuggestions.shared.toggle(owner); return }
                 if text == "suggestions" { ListSuggestions.shared.manage(owner.profile); return }
@@ -194,6 +198,9 @@ import BowserSurfaceKit
                 if teaching { commands["stop-learning"] = "Stop learning — Discard this demonstration" }
                 else { commands["teach"] = "Teach Bowser — Demonstrate a list filter" }
                 for recipe in ListLibrary.shared.lists(owner.profile.siteAccount) {
+                    if !recipe.needsReview, WatchSource.validated(recipe.page.absoluteString) != nil {
+                        commands["watch-list-" + recipe.id.uuidString] = "Watch " + recipe.name + " — Notify me of changes"
+                    }
                     commands["list-" + recipe.id.uuidString] = recipe.name + " — " + (recipe.page.host ?? "")
                 }
                 commands["prs"] = "Show my open PRs — Bitbucket"
@@ -244,6 +251,12 @@ import BowserSurfaceKit
         guard variants.indices.contains(index), let key = historyQuery else { return }
         loadVariant(variants[index], owner: target, key: key)
         state.refresh()
+      case .learning:
+        hide()
+        if target.learningHost == nil { target.toggleLearning() }
+      case .watch:
+        hide()
+        WatchCenter.shared.show(profile: target.profile, suggested: nil)
       case .waiting: return
       case .open(let url), .repository(let url), .item(let url), .source(let url):
         hide()
@@ -352,6 +365,37 @@ import BowserSurfaceKit
         }
     }
 
+    private func loadReviews(_ lists: [LearnedList], owner: BrowserWindowController, key: String) {
+        guard let tab = owner.activeTab else { return }
+        let account = owner.profile.siteAccount
+        let store = tab.webView.configuration.websiteDataStore
+        state.liveResults = [.init("Checking review requests…", owner.profile.name, "Live", .waiting)]
+        historyTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            var results = [CommandPaletteState.Live]()
+            var sources = [CommandPaletteState.Live]()
+            var seen = Set<URL>()
+            for list in lists {
+                guard !Task.isCancelled, self?.historyQuery == key, self?.target?.activeTab === tab,
+                      self?.target?.profile.siteAccount == account,
+                      ListLibrary.shared.lists(account).contains(where: { $0.id == list.id }) else { return }
+                let region = try? await list.renderedRegion(store)
+                guard !Task.isCancelled else { return }
+                let requested = region?.rows.filter { $0.needsReview == true } ?? []
+                for row in requested where seen.insert(row.url).inserted {
+                    results.append(.init(row.title, list.name, "Review", .item(row.url.absoluteString)))
+                }
+                let title = region == nil ? "Couldn’t verify " + list.name :
+                    (requested.isEmpty ? "No reviews requested in " : "Open ") + list.name
+                sources.append(.init(title, list.page.host ?? "", "Source", .source(list.page.absoluteString)))
+            }
+            guard let self, self.historyQuery == key, self.target?.profile.siteAccount == account,
+                  self.target?.activeTab === tab else { return }
+            self.state.liveResults = results + sources
+            self.state.refresh()
+        }
+    }
+
     private func searchHistory(_ query: String) {
         let scope = state.scope
         let key = state.profile + "\n" + scope.rawValue + "\n" + query
@@ -364,6 +408,21 @@ import BowserSurfaceKit
         state.historyMessage = nil
         state.historyLoading = false
         state.liveResults = nil
+        if scope == .all, !state.opensInCurrentTab, let owner = target, owner.activeTab?.usesPersistentDataStore == true,
+           let changes = WatchCenter.shared.recentChanges(query, profile: owner.profile) {
+            state.liveResults = changes
+            return
+        }
+        if scope == .all, !state.opensInCurrentTab, ListOperation.reviewQuery(query),
+           let owner = target, owner.activeTab?.usesPersistentDataStore == true {
+            let sources = ListOperation.reviewSources(ListLibrary.shared.lists(owner.profile.siteAccount))
+            if sources.isEmpty {
+                state.liveResults = [.init("No verified review list yet", "Learn a PR list that reports your review requests.", "Learn", .learning)]
+            } else {
+                loadReviews(sources, owner: owner, key: key)
+            }
+            return
+        }
         if scope == .all, !state.opensInCurrentTab, BitbucketReads.matches(query),
            let owner = target, owner.activeTab?.usesPersistentDataStore == true {
             loadPRs(owner.profile, key: key)
