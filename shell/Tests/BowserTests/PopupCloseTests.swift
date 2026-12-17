@@ -10,6 +10,48 @@ import XCTest
         XCTAssertTrue(condition())
     }
 
+    func testNamedViewerCanCallBackIntoBackgroundOpener() async throws {
+        _ = NSApplication.shared
+        let controller = BrowserWindowController(profile: .defaultProfile)
+        let window = ViewerTestWindow(contentRect: controller.window!.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = controller.window?.contentView
+        defer { window.contentView = nil }
+        defer { controller.window?.close() }
+        let opener = try XCTUnwrap(controller.activeTab)
+        opener.webView.configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        opener.webView.loadHTMLString("<body>Inbox</body>", baseURL: URL(string: "https://popup.test"))
+        try await wait { !opener.webView.isLoading }
+
+        // A viewer URL alone has no payload. The opener associates the
+        // named window with a pending preview and supplies it on load.
+        _ = try await opener.webView.evaluateJavaScript("""
+            window.renderPreview = child => {
+                if (child === window.pendingViewer && child.name === 'preview')
+                    requestAnimationFrame(() => child.document.body.textContent = 'Rendered');
+            };
+            window.pendingViewer = window.open('about:blank', 'preview', 'popup');
+            true
+            """)
+        try await wait { controller.activeTab !== opener }
+        let viewer = try XCTUnwrap(controller.activeTab)
+        try await wait { !viewer.webView.isLoading }
+        _ = try await viewer.webView.evaluateJavaScript("""
+            document.open();
+            document.write('<body onload="window.opener.renderPreview(window)"></body>');
+            document.close();
+            true
+            """)
+        var rendered: String?
+        for _ in 0..<40 {
+            rendered = try await viewer.webView.evaluateJavaScript("document.body.textContent") as? String
+            if rendered == "Rendered" { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(rendered, "Rendered")
+        XCTAssertTrue(opener.warmingInBackground)
+        XCTAssertTrue(controller.activeTab === viewer)
+    }
+
     func testScriptedPopupCloseReturnsToOpenerAndPreservesBackgroundSelection() async throws {
         _ = NSApplication.shared
         let controller = BrowserWindowController(profile: .defaultProfile)
@@ -40,4 +82,9 @@ import XCTest
             controller.closeTab(other, selecting: opener.webviewId)
         }
     }
+}
+
+private final class ViewerTestWindow: NSWindow {
+    override var occlusionState: NSWindow.OcclusionState { [.visible] }
+    override var isVisible: Bool { true }
 }

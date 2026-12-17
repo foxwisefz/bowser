@@ -380,6 +380,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
     private var wasMounted = false
     var warmingInBackground = false
+    var pendingPreviewOpenerID: UInt64?
     private var hasSubmittedForm = false
     var isSleeping: Bool { sleepingInteractionState != nil }
     var currentTitle: String { isHistoryPage ? "History" : sleepingTitle ?? webView.title ?? "" }
@@ -1046,8 +1047,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func openLinkTab(in host: BrowserWindowController, intent: TabIntent,
-                     configuration: WKWebViewConfiguration? = nil) -> EngineView {
-        let view = host.openTab(configuration: configuration, opener: webviewId, activate: intent != .backgroundTab)
+                     configuration: WKWebViewConfiguration? = nil, warmOpener: Bool = false) -> EngineView {
+        let view = host.openTab(configuration: configuration, opener: webviewId,
+                                activate: intent != .backgroundTab, warmOpener: warmOpener)
         if intent == .backgroundTab { SurfaceManager.shared.pulseDock() }
         return view
     }
@@ -1608,7 +1610,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
             navigationType: navigationAction.navigationType,
             modifierFlags: navigationAction.modifierFlags
         )
-        let view = openLinkTab(in: host, intent: intent, configuration: configuration)
+        let view = openLinkTab(in: host, intent: intent, configuration: configuration,
+                               warmOpener: navigationAction.navigationType == .other)
         view.uncommittedPopup = true
         view.popupOpener = self
         return view.webView

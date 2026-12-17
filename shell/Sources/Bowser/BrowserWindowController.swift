@@ -265,12 +265,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         configuration: WKWebViewConfiguration? = nil,
         opener: UInt64? = nil,
         activate shouldActivate: Bool = true,
-        append: Bool = false
+        append: Bool = false,
+        warmOpener: Bool = false
     ) -> EngineView {
         // Born at the mount size so a background tab lays out for the real
         // viewport instead of loading into a 0×0 window.
         let view = EngineView(frame: container.pageArea.bounds, configuration: configuration, profile: profile,
                               reuseProcessPool: opener == nil)
+        if warmOpener && shouldActivate { view.pendingPreviewOpenerID = opener }
         view.autoresizingMask = [.width, .height]
         wire(view)
         let anchor = activeTab.flatMap { active in tabs.firstIndex { $0 === active } }
@@ -316,6 +318,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if BrainBridge.shared.resources.shouldCoordinate, activeTab != nil {
             _ = BrainBridge.shared.resources.request(["action":"activate", "tab":view.webviewId, "focus_page":focusPage]); return
         }
+        // A scripted viewer may ask its opener to render on the next animation
+        // frame. Detached WebKit views stop delivering frames. Consume this
+        // once, at actual activation (which can arrive asynchronously).
+        let previewOpener = view.pendingPreviewOpenerID
+        view.pendingPreviewOpenerID = nil
+        let warmPrevious = previewOpener != nil && previewOpener == activeTab?.webviewId
         view.markSelected()
         if activeTab !== view { headerFit.stop(); pageFindBar?.dismiss() }
         if let previous = activeTab, previous !== view {
@@ -343,6 +351,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                 mark("mount_ms")
             }
             activeTab = view
+            if warmPrevious, let previewOpener { warmTab(id: previewOpener, ms: 5000) }
             container.webview = view.webviewId
             adoptChrome(from: view)
             mark("chrome_ms")
