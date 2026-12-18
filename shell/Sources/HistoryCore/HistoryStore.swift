@@ -117,6 +117,35 @@ public final class HistoryStore {
         bind(URL(string: record.url)?.host?.lowercased() ?? "", 8, stmt)
         try step(stmt)
     }
+    /// Saved is an archive. A repeated import must not reorder a post or
+    /// discard its other collection when it leaves the visible timeline.
+    public func archive(_ item: HistoryRecord) throws {
+        guard item.validated() != nil else { throw Failure.invalidRecord }
+        try transaction {
+            var merged = item
+            let lookup = try statement("SELECT url,title,text,appearance,seen,image,id FROM records WHERE url=? LIMIT 1")
+            defer { sqlite3_finalize(lookup) }
+            bind(item.url, 1, lookup)
+            switch sqlite3_step(lookup) {
+            case SQLITE_ROW:
+                let old = record(lookup)
+                let labels = Set((old.appearance + " · " + item.appearance).components(separatedBy: " · "))
+                merged.appearance = labels.sorted().joined(separator: " · ")
+                merged.seen = old.seen
+                if old == merged { return }
+                let id = string(lookup, 6)
+                sqlite3_reset(lookup)
+                let remove = try statement("DELETE FROM records WHERE id=?")
+                defer { sqlite3_finalize(remove) }
+                bind(id, 1, remove)
+                try step(remove)
+            case SQLITE_DONE: break
+            default: throw Failure.database
+            }
+            try ingest(merged)
+        }
+    }
+
     public func prune(days: Int, now: Date = Date(), budget: Int64 = HistoryStore.budget, limit: Int = HistoryStore.recordLimit) throws {
         let expiration = now.addingTimeInterval(-Double(max(1, min(days, 365))) * 86400).timeIntervalSince1970
         try transaction {

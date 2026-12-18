@@ -8,10 +8,13 @@ import WebKit
     private var pressure: DispatchSourceMemoryPressure?
     private var sweeping = false
 
-    func start() {
+    func start(afterPeriodicSweep: @escaping @MainActor @Sendable () async -> Void = {}) {
         guard timer == nil, SiteAppConfiguration.current == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
-            Task { @MainActor in await Self.shared.sweep(underPressure: false) }
+            Task { @MainActor in
+                await Self.shared.sweep(underPressure: false)
+                await afterPeriodicSweep()
+            }
         }
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         source.setEventHandler {

@@ -35,7 +35,8 @@ final class Embedder {
     }
 }
 
-guard CommandLine.arguments.count == 3 else { exit(64) }
+let saved = CommandLine.arguments.count == 4 && CommandLine.arguments.last == "--saved"
+guard CommandLine.arguments.count == 3 || saved else { exit(64) }
 let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 let modelPath = CommandLine.arguments[2]
 setpriority(PRIO_PROCESS, 0, 15)
@@ -54,9 +55,12 @@ while let line = readLine() {
         guard !request.profile.isEmpty, request.profile.utf8.count <= 256 else { throw HistoryStore.Failure.invalidRecord }
         if profile != request.profile { store = try HistoryStore(directory: directory, profile: request.profile); profile = request.profile }
         guard let store else { throw HistoryStore.Failure.database }
-        try store.prune(days: request.days)
+        if !saved { try store.prune(days: request.days) }
         switch request.operation {
-        case "capture":
+        case "archive" where saved:
+            guard let record = request.record else { throw HistoryStore.Failure.invalidRecord }
+            try store.archive(record)
+        case "capture" where !saved:
             guard let record = request.record else { throw HistoryStore.Failure.invalidRecord }
             try store.ingest(record)
             try store.prune(days: request.days)
@@ -70,7 +74,7 @@ while let line = readLine() {
             }
         case "search":
             let query = request.query ?? ""
-            if let recall = RecallQuery(query) {
+            if !saved, let recall = RecallQuery(query) {
                 let ready = FileManager.default.fileExists(atPath: modelPath)
                 let text = ready && !recall.text.isEmpty ? try model().embed(text: HistoryModel.query(recall.text)) : nil
                 let avatar = ready && !recall.visual.isEmpty ? try model().embed(text: HistoryModel.query(recall.visual)) : nil
@@ -79,7 +83,7 @@ while let line = readLine() {
             }
             // Text/appearance search remains available before the model download.
             let embedding = !query.isEmpty && FileManager.default.fileExists(atPath: modelPath) ? try model().embed(text: HistoryModel.query(query)) : nil
-            response.hits = try store.search(query, embedding: embedding)
+            response.hits = try store.search(query, embedding: embedding, limit: saved ? 100 : 20)
         case "delete": try store.delete(key: request.key)
         case "exclude": if let host = request.key { try store.delete(host: host) }
         case "stats": break

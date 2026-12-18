@@ -79,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         browserStarted = true
         if SiteAppConfiguration.current != nil { SiteAppNotifications.shared.start() }
         buildMenu()
-        TabMemory.shared.start()
+        TabMemory.shared.start { await SavedLibrary.checkDueProfiles() }
         // Before any webview exists: embedded players need real third-party
         // cookies (bowser-browser-yll).
         EngineView.disableTrackingPrevention()
