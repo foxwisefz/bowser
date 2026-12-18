@@ -244,6 +244,11 @@ import BowserSurfaceKit
                 SurfaceManager.shared.pulseDock()
                 return
             }
+            if text == "saved", let owner = self?.target, owner.activeTab?.usesPersistentDataStore == true {
+                self?.hide()
+                SavedLibrary.show(owner.profile)
+                return
+            }
             if text == "history", let owner = self?.target {
                 (NSApp.delegate as? AppDelegate)?.openHistory(forProfile: owner.profile.id)
                 return
@@ -275,6 +280,7 @@ import BowserSurfaceKit
             guard let owner = self?.target else { return [:] }
             if let self, self.state.scope == .all, self.state.query.isEmpty {
                 var home = ["ask": "Ask about this page — ⌘J", "history": "History — Search pages and posts"]
+                if owner.activeTab?.usesPersistentDataStore == true { home["saved"] = SavedLibrary.command }
                 guard self.recommendationsReady, owner.activeTab?.usesPersistentDataStore == true else { return home }
                 let account = owner.profile.siteAccount
                 if !self.briefingSources.isEmpty { home["briefing"] = ListBriefing.label(self.briefingSources) }
@@ -292,6 +298,7 @@ import BowserSurfaceKit
                 return home
             }
             var commands = ChromeSurface.commands(for: owner.profile.id)
+            if owner.activeTab?.usesPersistentDataStore == true { commands["saved"] = SavedLibrary.command }
             commands["history"] = "History — Search pages and saved posts"
             commands["passwords"] = "Passwords & Passkeys — 1Password and AutoFill settings"
             commands["print"] = "Print page… — ⌘P"

@@ -77,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func finishStartingBrowser() {
         browserStarting = false
         browserStarted = true
+        SavedLibrary.resume()
         if SiteAppConfiguration.current != nil { SiteAppNotifications.shared.start() }
         buildMenu()
         TabMemory.shared.start()
