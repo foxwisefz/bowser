@@ -296,7 +296,6 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         webviewId = Self.nextId
         Self.nextId += 1
         Self.live[webviewId] = self
-        audioObservation = TabAudioObservation(webView, id: webviewId)
 
         pageRelay.view = self
         registerRelay()
@@ -306,6 +305,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func bindWebView() {
+        audioObservation = TabAudioObservation(webView, id: webviewId)
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
@@ -659,6 +659,11 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         requestedURL = currentURLString
         let configuration = original.configuration
         let zoom = original.pageZoom
+        // Retire document-bound work before the replacement view can receive it.
+        pendingFavicon?.cancel()
+        faviconGeneration = UUID()
+        resourceNavigation = UUID()
+        audioObservation?.invalidate()
         urlObservation = nil; titleObservation = nil; mediaObservations = []
         original.navigationDelegate = nil; original.uiDelegate = nil
         original.stopLoading()

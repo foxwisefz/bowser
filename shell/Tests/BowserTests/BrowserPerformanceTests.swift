@@ -199,7 +199,11 @@ import XCTest
                 "layout_ms": (layoutEnd - activationEnd) * 1000,
                 "phases_ms": diagnostic(controller, key: "lastActivationTimings")])
         }
-        for target in tabs.prefix(samples) {
+        // Five observations make nearest-rank p95 identical to the maximum.
+        // Cycle the loaded tabs, leaving the last tab as a stable switch origin.
+        for index in 0..<30 {
+            let target = tabs[index % (tabs.count - 1)]
+            let expectedURL = try XCTUnwrap(target.webView.url)
             controller.activate(tabs.last!)
             let slept = await target.sleepIfSafe()
             XCTAssertTrue(slept)
@@ -211,7 +215,10 @@ import XCTest
             }
             try await wait { target.hasRenderedContent }
             try record("sleeping_tab_first_content_ms", (ProcessInfo.processInfo.systemUptime - start) * 1000)
-            try trace("Sleeping tab phases", ["webview": target.webviewId,
+            // Keep completion checks outside the time to first visible content.
+            try await wait { !target.webView.isLoading }
+            XCTAssertEqual(target.webView.url, expectedURL)
+            try trace("Sleeping tab phases", ["sample": index, "webview": target.webviewId,
                 "activation_ms": diagnostic(controller, key: "lastActivationTimings"),
                 "navigation_ms": diagnostic(target, key: "navigationTimings")])
         }

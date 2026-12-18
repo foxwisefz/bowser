@@ -29,7 +29,7 @@ unlocked; visible WebKit windows are required for paint and animation callbacks.
 | Cold navigation, 5 | Fresh webview in the initialized store and uncached loopback URL to native page reveal (visible layout, with load-finish fallback). |
 | Cached tab, 5 | Mount a deferred fresh webview to native page reveal; assert no extra HTTP request. |
 | Loaded tab switch, 30 | Activate and lay out tabs in an eight-tab loaded session. |
-| Sleeping tab, 5 | Mount with cached preview/loading cover, then separately wait for native page reveal. |
+| Sleeping tab, 30 | Cycle through seven tabs from a fixed eighth tab. Measure mount and native page reveal separately, then verify the restored URL after loading finishes. |
 | Omnibar, 30 | Query 1,000 tab candidates and produce suggestions. |
 | Scroll, 120 frames | Animation-frame intervals during programmatic scrolling of a local page. |
 

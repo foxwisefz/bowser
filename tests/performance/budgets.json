@@ -55,12 +55,12 @@
     "noise_floor": 2
   },
   "sleeping_tab_mount_ms": {
-    "min_samples": 5,
+    "min_samples": 30,
     "max_p95": 50,
     "noise_floor": 5
   },
   "sleeping_tab_first_content_ms": {
-    "min_samples": 5,
+    "min_samples": 30,
     "max_p95": 750,
     "noise_floor": 25
   },
