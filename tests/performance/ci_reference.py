@@ -13,7 +13,7 @@ def base_revision(event_name, event, parent):
         revision = event['pull_request']['base']['sha']
     elif event_name == 'push':
         revision = event['before']
-    elif event_name == 'workflow_dispatch':
+    elif event_name in ('workflow_dispatch', 'schedule'):
         revision = parent()
     else:
         raise ValueError(f'Unsupported performance event: {event_name}')

@@ -17,6 +17,7 @@ import time
 import traceback
 import uuid
 from report import evaluate
+from workloads import GROUPS, select
 from baseline import reference_metrics
 from startup_probe import wait_for_tabs
 
@@ -59,7 +60,7 @@ def shell_startup(stage, work, output, record):
     embedded = bundle / 'Contents/Resources/runtime'
     if embedded.exists(): shutil.rmtree(embedded)
     command(['codesign', '--force', '--deep', '--sign', '-', bundle], output / 'startup.log')
-    for index in range(3):
+    for index in range(7):
         home = work / f'startup-{index}'; home.mkdir()
         (home / 'registration.json').write_text(json.dumps(dict(registrationID='performance-fixture', telemetryToken='fixture', request=dict(requestID=str(uuid.uuid4()), email='fixture@example.invalid', termsVersion='fixture', acceptedAt=0))))
         with (output / 'startup.log').open('ab') as log:
@@ -89,7 +90,7 @@ async def browser_startup(stage, work, output, record):
     import test_backend_host as fixture
     bundle = work / 'Performance.app'
     for count in (1, 100):
-        for index in range(3):
+        for index in range(7):
             home = work / f'browser-{count}-{index}'; home.mkdir()
             (home / 'app').symlink_to(stage / 'runtime', target_is_directory=True)
             shutil.copy2(work / 'startup-0/registration.json', home / 'registration.json')
@@ -118,7 +119,7 @@ async def backend_workloads(stage, output, record):
     os.environ['BOWSER_TEST_RELEASE'] = str(stage / 'runtime/brain')
     import test_backend_host as fixture
     fixture.HOST = stage / 'runtime/bin/backend-host'
-    for index in range(3):
+    for index in range(7):
         test = fixture.ReleaseTests()
         try:
             await test.asyncSetUp()
@@ -172,13 +173,51 @@ def offline_upgrade(stage, output, record):
         finally: test.tearDown()
 
 
+def swift_workloads(stage, work, output, raw, methods, targeted):
+    home = work / 'swift-home'
+    home.mkdir()
+    env = {**ENV, 'BOWSER_HOME': str(home), 'CFFIXED_USER_HOME': str(home),
+           'BOWSER_PERF': '1', 'BOWSER_PERF_RESULTS': str(raw)}
+    prepared = os.environ.get('BOWSER_PERF_PREPARED') == '1'
+    binaries = stage / 'benchmarks' if prepared else work
+    if 'testNativeToolbarUpgrade' in methods:
+        for name in ('A', 'B'):
+            # Use the same disposable /tmp spelling as the local builder.
+            # Foundation normalizes /private/tmp and admission rejects aliases.
+            bundle = work / f'{name}.bundle'
+            if prepared:
+                shutil.copytree(binaries / bundle.name, bundle, symlinks=True)
+            else:
+                command([ROOT / 'bin/build-native-toolbar', bundle], output / 'toolbar-build.log',
+                        {**ENV, 'BOWSER_SIGN_IDENTITY': '-'})
+            env[f'BOWSER_PERF_TOOLBAR_{name}'] = str(bundle)
+    suite = 'BowserTests.BrowserPerformanceTests'
+    if prepared:
+        env['DYLD_LIBRARY_PATH'] = str(binaries)
+        selector = ','.join(f'{suite}/{method}' for method in methods) if targeted else suite
+        args = ['xcrun', 'xctest', '-XCTest', selector, binaries / 'BowserPackageTests.xctest']
+    else:
+        selector = 'BrowserPerformanceTests'
+        if targeted:
+            selector += '/(' + '|'.join(methods) + ')$'
+        args = ['swift', 'test', '-c', 'release', '--package-path', 'shell', '--filter', selector,
+                '--xunit-output', output / 'swift-results.xml']
+    try:
+        command(args, output / 'swift.log', env)
+    finally:
+        if (home / 'diagnostics').exists():
+            shutil.copytree(home / 'diagnostics', output / 'navigation-diagnostics')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stage', type=Path, help='Existing bin/install --stage-only output')
     parser.add_argument('--output', type=Path, required=True, help='New artifact directory')
     parser.add_argument('--baseline', type=Path, help='Complete reference report.json (missing/incompatible reports fail)')
     parser.add_argument('--reference', action='store_true', help='Measure a base revision; budget violations are reported but only measurement failures affect exit status')
+    parser.add_argument('--workload', action='append', choices=GROUPS, help='Run only this confirmation group')
     args = parser.parse_args()
+    groups = args.workload or list(GROUPS)
     if args.reference and args.baseline:
         parser.error('--reference and --baseline are mutually exclusive')
     output = args.output.resolve(); output.mkdir(parents=True, exist_ok=False)
@@ -186,7 +225,7 @@ def main():
     def record(metric, value):
         with raw.open('a') as file: file.write(json.dumps(dict(metric=metric, value=value)) + '\n')
     metadata = dict(
-        schema=3, source_root=str(ROOT), os=platform.mac_ver()[0], arch=platform.machine(),
+        schema=4, source_root=str(ROOT), os=platform.mac_ver()[0], arch=platform.machine(),
         cpu=subprocess.check_output(['sysctl', '-n', 'machdep.cpu.brand_string'], text=True).strip(),
         swift=subprocess.check_output(['swift', '--version'], text=True).strip(),
         source=os.environ.get('BOWSER_PERF_SOURCE', os.environ.get('GITHUB_SHA', 'local')),
@@ -203,18 +242,16 @@ def main():
                 command([ROOT / 'bin/install', '--stage-only'], output / 'build.log', {**ENV, 'BOWSER_SIGN_IDENTITY': '-', 'BOWSER_STAGE_FILE': str(stage_file)})
                 stage = Path(stage_file.read_text().strip())
             metadata['stage_version'] = (stage / 'runtime/VERSION').read_text().strip()
-            shell_startup(stage, work, output, record)
-            asyncio.run(browser_startup(stage, work, output, record))
-            asyncio.run(backend_workloads(stage, output, record))
-            offline_upgrade(stage, output, record)
-            for name in ('A', 'B'):
-                command([ROOT / 'bin/build-native-toolbar', work / f'{name}.bundle'], output / 'toolbar-build.log', {**ENV, 'BOWSER_SIGN_IDENTITY': '-'})
-            home = work / 'swift-home'; home.mkdir()
-            try:
-                command(['swift', 'test', '-c', 'release', '--package-path', 'shell', '--filter', 'BrowserPerformanceTests', '--xunit-output', output / 'swift-results.xml'], output / 'swift.log', {**ENV, 'BOWSER_HOME': str(home), 'CFFIXED_USER_HOME': str(home), 'BOWSER_PERF': '1', 'BOWSER_PERF_RESULTS': str(raw), 'BOWSER_PERF_TOOLBAR_A': str(work / 'A.bundle'), 'BOWSER_PERF_TOOLBAR_B': str(work / 'B.bundle')})
-            finally:
-                if (home / 'diagnostics').exists():
-                    shutil.copytree(home / 'diagnostics', output / 'navigation-diagnostics')
+            if 'startup' in groups:
+                shell_startup(stage, work, output, record)
+                asyncio.run(browser_startup(stage, work, output, record))
+            if 'backend' in groups:
+                asyncio.run(backend_workloads(stage, output, record))
+            if 'offline' in groups:
+                offline_upgrade(stage, output, record)
+            methods = [group for group in groups if group.startswith('test')]
+            if methods:
+                swift_workloads(stage, work, output, raw, methods, bool(args.workload))
     except Exception:
         failures.append(traceback.format_exc())
     measurement_failures = failures.copy()
@@ -223,6 +260,7 @@ def main():
     metrics = {}
     try:
         budgets = json.loads((Path(__file__).with_name('budgets.json')).read_text())
+        budgets = select(budgets, args.workload)
         rows = [json.loads(line) for line in raw.read_text().splitlines()]
         # Validate sample completeness separately from performance thresholds.
         _, incomplete = evaluate(rows, {name: {**budget, 'max_p95': float('inf')}
@@ -246,9 +284,9 @@ def main():
                   measurement_failures=measurement_failures, baseline=baseline_note)
     (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     heading = '# Browser performance reference' if args.reference else '# Browser performance'
-    lines = [heading, '', f"Source: {metadata['source']}", '', baseline_note, '', '| Metric | Samples | p50 | p95 | Max | Limit |', '|---|---:|---:|---:|---:|---:|']
+    lines = [heading, '', f"Source: {metadata['source']}", '', baseline_note, '', '| Metric | Samples | p50 | p95 | Max | Gate / limit |', '|---|---:|---:|---:|---:|---:|']
     for name, value in metrics.items():
-        lines.append(f'| {name} | {value["samples"]} | {value["p50"]:.2f} | {value["p95"]:.2f} | {value["max"]:.2f} | {value["limit"]:.2f} |')
+        lines.append(f'| {name} | {value["samples"]} | {value["p50"]:.2f} | {value["p95"]:.2f} | {value["max"]:.2f} | {value["stat"]} {value["limit"]:.2f} |')
     status = 'PASS' if not failures else 'FAIL'
     if args.reference:
         status = 'REFERENCE INCOMPLETE' if measurement_failures else 'REFERENCE COMPLETE (candidate gates remain mandatory)'

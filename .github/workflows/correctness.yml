@@ -1,0 +1,42 @@
+name: Browser tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: correctness-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Correctness
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      BOWSER_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm/artifacts
+          key: swift-artifacts-${{ runner.arch }}-${{ hashFiles('shell/Package.swift', 'shell/Package.resolved') }}
+      - name: Test benchmark enforcement
+        run: python3 -m unittest discover -s tests/performance -p 'test*.py'
+      - name: Test browser contracts
+        env:
+          BOWSER_HOME: ${{ runner.temp }}/bowser-contract-home
+        run: |
+          swift test --package-path shell --filter 'UpdateTests|TelemetryTests|ModSmithTests|OnboardingTests|ModScriptTests|WebsiteDialogTests|PopupCloseTests|SitePermissionTests' \
+            --xunit-output "$RUNNER_TEMP/results.xml"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: browser-tests-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results.xml
+          retention-days: 14
