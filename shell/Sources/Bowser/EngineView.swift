@@ -245,7 +245,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         // Element fullscreen reparents the web view into WebKit's own window.
         // Only size it while this container owns it; otherwise a background
         // layout pass overwrites the fullscreen viewport with the inline size.
-        guard webView.superview === self else { return }
+        guard webView.superview === self, webView.frame != bounds else { return }
         webView.frame = bounds
     }
 

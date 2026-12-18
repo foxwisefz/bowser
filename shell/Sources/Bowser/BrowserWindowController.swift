@@ -784,7 +784,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     private func applyTitle(_ title: String) {
         let shown = title.isEmpty ? "Bowser" : title
-        window?.title = profile.icon.map { "\($0) \(shown)" } ?? shown
+        let caption = profile.icon.map { "\($0) \(shown)" } ?? shown
+        if window?.title != caption { window?.title = caption }
         refreshToolbarFavicon()
     }
 

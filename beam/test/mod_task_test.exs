@@ -30,8 +30,9 @@ defmodule BowserBrain.ModTaskTest do
   end
 
   test "Task.Supervisor in mods works and retains the caller after it exits" do
-    {:ok, supervisor} = Probe.supervisor()
-    on_exit(fn -> if Process.alive?(supervisor), do: Supervisor.stop(supervisor) end)
+    # ExUnit owns shutdown so the linked supervisor cannot exit between
+    # a liveness check and an on_exit stop call.
+    supervisor = start_supervised!(%{id: Probe, start: {Probe, :supervisor, []}, type: :supervisor})
     receiver = self()
     parent = spawn(fn ->
       Process.put(:bowser_profile, "work")

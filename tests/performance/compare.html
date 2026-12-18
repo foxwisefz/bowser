@@ -62,6 +62,14 @@ const token = new URL(location).searchParams.get('token');
       'responseEnd', 'domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd',
       'loadEventEnd'].map(name => [name, navigation[name]]));
     Object.assign(result.timing, {scriptStart, rowsBuilt, layoutReady});
+    // Collect geometry after the work to spot differences in focus, scaling
+    // or font metrics between the two WebKit hosts on virtual displays.
+    const span = stage.querySelector('span');
+    result.rendering = {
+      focused: document.hasFocus(), scale: visualViewport?.scale,
+      font: getComputedStyle(span).font, textHeight: span.offsetHeight,
+      scrollHeight: stage.scrollHeight, logicalCores: navigator.hardwareConcurrency
+    };
     result.scrollTop = stage.scrollTop;
     if (stage.scrollTop !== 3840) throw new Error('Fixture did not scroll the expected distance');
   } catch (error) { result.error = String(error); }
