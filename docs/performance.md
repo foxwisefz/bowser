@@ -197,8 +197,13 @@ p95s, retaining each run and its range in the artifacts. Adjacent frames are not
 treated as independent benchmark runs. `safari-budgets.json` enforces a 25%
 Safari-relative allowance plus a metric-specific absolute noise allowance;
 long-frame rate may exceed Safari by at most two percentage points. Both
-thresholds must be exceeded to fail a timing metric. These initial allowances
-are explicit reviewable budgets, not statistical confidence intervals.
+thresholds must be exceeded to fail a timing metric. CI adds two pinned base batches
+at the midpoint with `--reference-stage`, using the same Safari samples for both
+revisions. A timing up to 1 ms above its limit can pass only when the base
+also exceeds that limit and the candidate matches or beats the base on that
+metric. The report retains the original limit and records each allowed overage.
+Standalone runs without a base and long-frame percentages have no such margin.
+Incomplete evidence always fails.
 
 The CI performance job runs the comparison on the same hosted Mac after the
 Bowser-only gates, enabling WebDriver on that disposable runner and uploading

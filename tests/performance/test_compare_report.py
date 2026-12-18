@@ -97,6 +97,28 @@ class RelativeGateTests(unittest.TestCase):
         self.assertFalse(gate({'metric':dict(bowser=12,safari=10)},budgets))
         self.assertTrue(gate({'metric':dict(bowser=14,safari=10)},budgets))
         self.assertTrue(gate({'metric':dict(bowser=126,safari=100)},budgets))
+    def test_timer_subtraction_roundoff_at_limit(self):
+        budgets = {'metric': dict(max_ratio=1.25, noise_floor=3)}
+        self.assertFalse(gate({'metric': dict(bowser=13.000000000000028, safari=10)}, budgets))
+        self.assertTrue(gate({'metric': dict(bowser=13.000001, safari=10)}, budgets))
+
+    def test_one_ms_only_with_nonregressing_timing_and_reference(self):
+        for metric, candidate, base, allowed in [
+            ('dom_content_loaded_ms', 49, 51, True),
+            ('layout_1000_rows_ms', 49, 49, True),
+            ('layout_1000_rows_ms', 49.0001, 51, False),
+            ('navigation_two_frames_ms', 49, 48.99, False),
+            ('scroll_frame_interval_ms', 49, None, False),
+            ('scroll_long_frames_percent', 48.1, 51, False),
+        ]:
+            with self.subTest(metric=metric, candidate=candidate, base=base):
+                budgets = {metric: dict(max_ratio=1.25, noise_floor=10)}
+                rows = {metric: dict(bowser=candidate, safari=38)}
+                prior = {metric: dict(bowser=base)} if base else None
+                self.assertEqual(not gate(rows, budgets, prior), allowed)
+                self.assertEqual('allowed_overage_ms' in rows[metric], allowed)
+                self.assertEqual(rows[metric]['limit'], 48)
+
     def test_missing_metric_fails(self):
         with self.assertRaises(ValueError): gate({}, {'metric':dict(max_ratio=1.25,noise_floor=3)})
 

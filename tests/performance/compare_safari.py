@@ -216,7 +216,8 @@ def assess_batches(runs, measured, budgets, errors, with_base):
         if base['status']=='INCOMPLETE':
             failures.append('Base measurement incomplete: ' + ', '.join(base['failures']))
     runs = [r for r in runs if r['browser']!='base']
-    assessment=assess(runs,measured,budgets,failures)
+    reference = base['comparison'] if base and base['status'] != 'INCOMPLETE' else None
+    assessment = assess(runs, measured, budgets, failures, reference=reference)
     return assessment, base
 
 
@@ -287,13 +288,17 @@ def main():
         for label, values in phases.items():
             lines.append(f"| {label} | {values['bowser']:.2f} | {values['safari']:.2f} |")
     if base and base['comparison'] and comparison:
-        lines += ['', 'Pinned base against the same Safari samples (diagnostic only)', '',
+        lines += ['', 'Pinned base against the same Safari samples', '',
                   '| Metric | Candidate | Base | Candidate minus base | Safari limit |',
                   '|---|---:|---:|---:|---:|']
         for name, row in base['comparison'].items():
             current = comparison[name]['bowser']
             prior = row['bowser']
             lines.append(f"| {name} | {current:.2f} | {prior:.2f} | {current-prior:+.2f} | {row['limit']:.2f} |")
+        for name, row in comparison.items():
+            if 'allowed_overage_ms' in row:
+                lines += ['', f"{name} exceeded the Safari limit by {row['allowed_overage_ms']:.3f} ms. "
+                          "Within the 1 ms allowance because the candidate matched or beat the pinned base."]
     lines+=['',report['status'],*failures]
     text='\n'.join(lines)+'\n'; (output/'summary.md').write_text(text); print(text)
     return bool(failures)
