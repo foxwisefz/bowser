@@ -12,6 +12,8 @@
 <script>
 'use strict';
 const scriptStart = performance.now();
+let keptFocus = document.hasFocus();
+window.addEventListener('blur', () => { keptFocus = false; }, {once: true});
 const stage = document.querySelector('#stage');
 for (let index = 0; index < 1000; index++) {
   const row = document.createElement('article');
@@ -66,7 +68,7 @@ const token = new URL(location).searchParams.get('token');
     // or font metrics between the two WebKit hosts on virtual displays.
     const span = stage.querySelector('span');
     result.rendering = {
-      focused: document.hasFocus(), scale: visualViewport?.scale,
+      focused: keptFocus && document.hasFocus(), scale: visualViewport?.scale,
       font: getComputedStyle(span).font, textHeight: span.offsetHeight,
       scrollHeight: stage.scrollHeight, logicalCores: navigator.hardwareConcurrency
     };

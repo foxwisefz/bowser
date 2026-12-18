@@ -40,6 +40,8 @@ def summarize(runs, expected_runs):
         aggregate = {name: [] for name in EXPECTED}
         for run in selected:
             if run.get('error'): raise ValueError(run['error'])
+            if (run.get('rendering') or {}).get('focused') is not True:
+                raise ValueError(f'{browser}: benchmark page lacked focus or lost it during measurement')
             viewport = run.get('viewport')
             if (not isinstance(viewport, list) or len(viewport) != 2 or
                     not all(type(n) is int for n in viewport) or viewport[0] < 1000 or viewport[1] < 650):

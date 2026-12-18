@@ -3,9 +3,18 @@ from compare_report import EXPECTED, summarize, gate, assess, navigation_phases
 
 class ComparisonTests(unittest.TestCase):
     def runs(self):
-        return [dict(browser=browser, fixture=[1000,650], viewport=[1000,650], visibility='visible', scrollTop=3840,
+        return [dict(browser=browser, rendering=dict(focused=True), fixture=[1000,650], viewport=[1000,650], visibility='visible', scrollTop=3840,
                      devicePixelRatio=2, client=[983,650], samples=[dict(metric=name,value=value) for name,count in EXPECTED.items() for _ in range(count)])
                 for browser,value in [('bowser',10),('safari',5)]]
+    def test_unfocused_or_unverified_pages_cannot_pass(self):
+        for browser in (0, 1):
+            for evidence in ({}, dict(focused=False)):
+                runs = self.runs()
+                runs[browser]['rendering'] = evidence
+                self.assertEqual(assess(runs, 1, {})['status'], 'INCOMPLETE')
+                with self.assertRaisesRegex(ValueError, 'focus'):
+                    summarize(runs, 1)
+
     def test_phase_durations_are_paired_before_taking_medians(self):
         runs = []
         for start, built in [(1, 9), (5, 6), (7, 9)]:

@@ -1324,6 +1324,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         navigationDiagnosticTrace.commit(navigation)
         if isKept { keptPage.update(webView, kept: true) }
         historyNavigationCommitted = true
+        if let url = webView.url, url.absoluteString != "about:blank" {
+            CommandBar.shared.pageCommitted(in: self)
+        }
         let typedHost = typedNavigation?.navigation === navigation ? typedNavigation?.host : nil
         typedNavigation = nil
         historyController.navigationChanged(self, typedHost: typedHost)

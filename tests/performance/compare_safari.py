@@ -128,6 +128,26 @@ class Bowser:
         # the frame. Pass an OpenStep string literal for NSRectFromString.
         return [str(bundle/'Contents/MacOS/Bowser'), '-BowserWindowFrame', json.dumps(self.frame)]
 
+    def activate(self):
+        # Popen does not ask Launch Services for foreground activation. Target
+        # only this disposable PID, before warmup, never the installed browser.
+        probe = f"""
+        import AppKit
+        let pid: pid_t = {self.process.pid}
+        guard let app = NSRunningApplication(processIdentifier: pid) else {{ exit(1) }}
+        if !app.isActive {{ _ = app.activate(options: []) }}
+        let deadline = Date().addingTimeInterval(5)
+        while NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {{
+            if Date() >= deadline {{ exit(1) }}
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }}
+        """
+        try:
+            subprocess.run(['xcrun', 'swift', '-e', probe], check=True, timeout=30,
+                           stdout=self.log, stderr=self.log)
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError('Could not bring the disposable Bowser window to the foreground') from error
+
     def tool(self, tool, **args):
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(5); client.connect(str(self.home/'agent.sock'))
@@ -161,6 +181,7 @@ class Bowser:
                     break
                 except (FileNotFoundError,ConnectionRefusedError): pass
                 time.sleep(.02)
+            self.activate()
             return self
         except Exception:
             self.__exit__(None,None,None); raise

@@ -126,6 +126,26 @@ final class CommandBarTests: XCTestCase {
     XCTAssertEqual(PaletteSuggestions.actions(query: "item show 9", commands: commands, showAll: true).map(\.query), [":tool9"])
   }
 
+  @MainActor func testOnlyMatchingBlankPromptYieldsToExternalNavigation() throws {
+    let owner = BrowserWindowController(profile: .defaultProfile)
+    let bar = CommandBar.shared
+    defer { bar.hide(); owner.window?.close() }
+    owner.showWindow(nil)
+    let tab = try XCTUnwrap(owner.activeTab)
+    let background = owner.openTab(activate: false)
+    bar.show(for: owner, invocation: .newTab(tab))
+    bar.pageCommitted(in: background)
+    XCTAssertTrue(bar.isVisible)
+    bar.pageCommitted(in: tab)
+    XCTAssertFalse(bar.isVisible)
+    bar.show(for: owner, invocation: .commands)
+    bar.pageCommitted(in: tab)
+    XCTAssertTrue(bar.isVisible)
+    bar.show(for: owner, invocation: .location)
+    bar.pageCommitted(in: tab)
+    XCTAssertTrue(bar.isVisible)
+  }
+
   @MainActor func testLocationAndNewTabUseTheirCapturedTabWhileCommandSearchUsesItsWindow() throws {
     let owner = BrowserWindowController(profile: .defaultProfile)
     let otherWindow = BrowserWindowController(profile: .defaultProfile)

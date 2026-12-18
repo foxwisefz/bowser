@@ -180,7 +180,9 @@ same no-store HTML from one loopback server. All compared intervals come from
 round-trip latency is excluded. The scrolling/layout surface has identical
 1000×650 CSS-pixel bounds; the report also checks matching inner content sizes
 (scrollbars may consume space), display scale, visibility, and scroll distance.
-A hidden page, clipped viewport, missing result, or incomplete sample set fails.
+Both pages must have keyboard focus throughout every measured run. An overlay
+can leave a page visible while taking its focus. A hidden or unfocused page,
+clipped viewport, missing result, or incomplete sample set fails.
 
 The report compares:
 
