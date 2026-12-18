@@ -140,6 +140,7 @@ defmodule BowserBrain.UserContent do
   def handle_call({:release, owner}, _from, state) do
     owned? = fn
       {{^owner, _profile}, _} -> true
+      {{{:network, ^owner}, _profile}, _} -> true
       {{{:scoped_styles, ^owner}, _profile}, _} -> true
       _ -> false
     end
@@ -186,6 +187,12 @@ defmodule BowserBrain.UserContent do
     state = Map.put(state, kind, bucket)
     push(state, reload)
     {:reply, :ok, state}
+  end
+
+  @impl true
+  def handle_cast({:network, message}, state) do
+    BowserBrain.NetworkWatch.deliver(state.scripts, message)
+    {:noreply, state}
   end
 
   @impl true

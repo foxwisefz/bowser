@@ -66,6 +66,21 @@ private final class PageRelay: NSObject, WKScriptMessageHandler {
                 else { return }
                 engine.didWarmMediaRecovery = true
                 BrowserWindowController.host(of: id)?.warmTab(id: id, ms: 10_000)
+            case "bowserNetwork":
+                let origin = message.frameInfo.securityOrigin
+                guard message.frameInfo.isMainFrame, origin.protocol == "https",
+                      origin.port == 0 || origin.port == 443,
+                      engine.usesPersistentDataStore, SiteAppConfiguration.current == nil,
+                      let data = body as? [String: Any], let token = data["token"] as? String,
+                      let watch = engine.watches[token], watch.host == origin.host.lowercased(),
+                      engine.webView.url?.host?.lowercased() == watch.host else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                guard now - (engine.lastSignal[token] ?? -1) >= 0.08 else { return }
+                engine.lastSignal[token] = now
+                var event: [String: Any] = ["op": "mod_network", "webview": id, "profile": engine.profileId,
+                    "host": watch.host, "owner": watch.owner, "id": watch.rule["id"]!]
+                if let status = data["status"] as? Int { event["status"] = status }
+                BrainBridge.shared.send(event)
             case "bowserEmit":
                 // The page->brain duplex channel: whatever the page emits,
                 // mods receive as {"event": "page", "payload": ...}.
@@ -161,6 +176,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     private(set) var observesRenderingProgress = false
     var isShowingLoadingCover: Bool { loadingCover != nil }
+    fileprivate var watches = [String: NetworkWatch]()
+    fileprivate var lastSignal = [String: TimeInterval]()
     private var currentScripts: [ModScript] = []
     private var currentStyles: [String] = []
 
@@ -791,7 +808,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         guard origin.host.lowercased() == (url.host?.lowercased() ?? ""), origin.protocol == url.scheme else { return }
         scriptExecutions.removeAll()
         pausedScripts.removeAll()
-        for script in currentScripts where script.matches(url) {
+        for script in currentScripts where script.network == nil && script.matches(url) {
             guard let code = ModScript.guardedSource(script.source) else { continue }
             let token = UUID().uuidString
             scriptExecutions[token] = script
@@ -807,6 +824,15 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private func rebuildUserScripts() {
         let controller = userContentController
         controller.removeAllUserScripts()
+        watches.removeAll()
+        lastSignal.removeAll()
+        if usesPersistentDataStore, SiteAppConfiguration.current == nil {
+            let subscriptions = currentScripts.compactMap(\.network)
+            for watch in subscriptions { watches[watch.token] = watch }
+            if let source = NetworkWatch.source(subscriptions) {
+                controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            }
+        }
         controller.addUserScript(WKUserScript(source: TabMemory.editTrackingScript,
             injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
         if SiteAppConfiguration.current != nil {
@@ -882,12 +908,14 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         controller.removeScriptMessageHandler(forName: "bowserKeptNavigation")
         controller.add(pageRelay, name: "bowserKeptNavigation")
         controller.removeScriptMessageHandler(forName: "bowserConsole")
+        controller.removeScriptMessageHandler(forName: "bowserNetwork")
         controller.removeScriptMessageHandler(forName: "bowserEmit")
         controller.removeScriptMessageHandler(forName: "bowserMediaWarm")
         controller.removeScriptMessageHandler(forName: "bowserScriptsReady", contentWorld: ModScript.dispatchWorld)
         controller.removeScriptMessageHandler(forName: "bowserConsole", contentWorld: ModScript.isolatedWorld)
         controller.removeScriptMessageHandler(forName: "bowserEmit", contentWorld: ModScript.isolatedWorld)
         controller.add(pageRelay, name: "bowserConsole")
+        controller.add(pageRelay, name: "bowserNetwork")
         controller.add(pageRelay, name: "bowserEmit")
         controller.add(pageRelay, name: "bowserMediaWarm")
         controller.add(pageRelay, contentWorld: ModScript.dispatchWorld, name: "bowserScriptsReady")
@@ -936,6 +964,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         controller.removeScriptMessageHandler(forName: "bowserHeaderInvalid", contentWorld: .defaultClient)
         controller.removeScriptMessageHandler(forName: "bowserEdited", contentWorld: .defaultClient)
         controller.removeScriptMessageHandler(forName: "bowserConsole")
+        controller.removeScriptMessageHandler(forName: "bowserNetwork")
         controller.removeScriptMessageHandler(forName: "bowserEmit")
         controller.removeScriptMessageHandler(forName: "bowserMediaWarm")
         controller.removeScriptMessageHandler(forName: "bowserScriptsReady", contentWorld: ModScript.dispatchWorld)

@@ -9,6 +9,7 @@ struct ModScript: Equatable, ExpressibleByStringLiteral {
     var host: String? = nil
     var origin: String? = nil
     var owner: String? = nil
+    var network: NetworkWatch?
     var identity: String { (owner ?? "payload") + ":" + SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined() }
 
     init(stringLiteral value: String) { source = value }
@@ -23,6 +24,7 @@ struct ModScript: Equatable, ExpressibleByStringLiteral {
         var result: [String: Any] = ["source": source, "world": world]
         result["host"] = host; result["origin"] = origin
         result["owner"] = owner
+        result["network"] = network?.rule
         return result
     }
     static func parseList(_ value: Any?) -> [ModScript]? {
@@ -35,7 +37,13 @@ struct ModScript: Equatable, ExpressibleByStringLiteral {
                   let world = map["world"] as? String, ["isolated", "page"].contains(world),
                   map["host"] == nil || map["host"] is String,
                   map["origin"] == nil || map["origin"] is String else { return [] }
-            result.append(ModScript(source: source, world: world, host: map["host"] as? String, origin: map["origin"] as? String, owner: map["owner"] as? String))
+            var script = ModScript(source: source, world: world, host: map["host"] as? String, origin: map["origin"] as? String, owner: map["owner"] as? String)
+            if map["network"] != nil {
+                guard let rule = map["network"] as? [String: String],
+                      let watch = NetworkWatch(host: script.host, owner: script.owner, rule: rule) else { continue }
+                script.network = watch
+            }
+            result.append(script)
         }
         return result
     }

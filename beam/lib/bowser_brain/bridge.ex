@@ -144,6 +144,10 @@ defmodule BowserBrain.Bridge do
           if pid = Process.whereis(BowserBrain.Session), do: send(pid, {:browser_event, event})
           state
 
+        {:ok, %{"op" => "mod_network"} = message} ->
+          GenServer.cast(BowserBrain.UserContent, {:network, message})
+          state
+
         {:ok, %{"op" => "event"} = event} ->
           {emit?, state} = accept_event(event, state)
           if emit?, do: broadcast(event)

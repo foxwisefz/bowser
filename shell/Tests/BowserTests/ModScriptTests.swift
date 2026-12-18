@@ -1,6 +1,7 @@
 import XCTest
 import WebKit
 import Network
+import CryptoKit
 @testable import Bowser
 
 private final class ScriptFixture: @unchecked Sendable {
@@ -17,7 +18,37 @@ private final class ScriptFixture: @unchecked Sendable {
                 let request = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
                 let body = "<html><head><script nonce=fixture>window.pageSecret=42;String.prototype.endsWith=function(){return true};</script></head><body><div id='target'>original</div></body></html>"
                 let response: String
-                if request.hasPrefix("GET /redirect ") {
+                if request.hasPrefix("GET /socket?"), let key = request.components(separatedBy: "\r\n").first(where: {
+                    $0.lowercased().hasPrefix("sec-websocket-key:")
+                })?.split(separator: " ").last {
+                    let challenge = String(key) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+                    let accept = Data(Insecure.SHA1.hash(data: Data(challenge.utf8))).base64EncodedString()
+                    let header = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
+                    var frames = Data(header.utf8)
+                    for _ in 0..<3 { frames.append(contentsOf: [0x81, 2, 79, 75]) }
+                    connection.send(content: frames, completion: .contentProcessed { _ in
+                        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { connection.cancel() }
+                    })
+                    return
+                } else if request.hasPrefix("GET /events ") {
+                    let data = "event: build\ndata: private\n\n"
+                    response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: \(data.utf8.count)\r\nConnection: close\r\n\r\n\(data)"
+                } else if request.hasPrefix("GET /live ") {
+                    let page = """
+                    <script>
+                    window.done = [];
+                    const ws = new WebSocket('ws://' + location.host + '/socket?private=yes');
+                    ws.onmessage = e => done.push(e.data);
+                    const es = new EventSource('/events');
+                    es.addEventListener('build', e => { done.push(e.data); es.close(); });
+                    fetch('/jobs?private=yes').then(r => done.push(r.status));
+                    fetch('/jobs-old');
+                    const x = new XMLHttpRequest();
+                    x.open('GET','/status'); x.onload = () => done.push(x.status); x.send();
+                    </script>
+                    """
+                    response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(page.utf8.count)\r\nConnection: close\r\n\r\n\(page)"
+                } else if request.hasPrefix("GET /redirect ") {
                     response = "HTTP/1.1 302 Found\r\nLocation: http://localhost:\(self.port)/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 } else {
                     response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Security-Policy: default-src 'none'; script-src 'nonce-fixture'; style-src 'unsafe-inline'\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
@@ -32,10 +63,59 @@ private final class ScriptFixture: @unchecked Sendable {
 
 private struct ScriptEvaluation: @unchecked Sendable { let value: Any? }
 
+@MainActor private final class SignalRecorder: NSObject, WKScriptMessageHandler {
+    var messages = [[String: Any]]()
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        if let data = message.body as? [String: Any] { messages.append(data) }
+    }
+}
+
 @MainActor final class ModScriptTests: XCTestCase {
+    func testNetworkWatchesObserveRealStreamsAtDocumentStart() async throws {
+        let server = try ScriptFixture()
+        for _ in 0..<100 where (server.listener.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        defer { withExtendedLifetime(server) {} }
+        let host = "127.0.0.1"
+        let port = try XCTUnwrap(server.listener.port)
+        XCTAssertNotEqual(port.rawValue, 0)
+        let base = "\(host):\(port.rawValue)"
+        let rules = [("websocket","socket"), ("sse","events"), ("fetch","jobs"), ("xhr","status"), ("fetch","ignored")]
+        let descriptors = rules.map { kind, path in
+            ["world":"page", "source":"", "host":path == "ignored" ? "different.test" : host, "owner":"Fixture",
+             "network":["id":path, "transport":kind, "event":kind == "sse" ? "build" : "message",
+                        "endpoint":"\(kind == "websocket" ? "wss" : "https")://\(base)/\(path == "ignored" ? "jobs" : path)"]] as [String: Any]
+        }
+        let scripts = try XCTUnwrap(ModScript.parseList(descriptors))
+        XCTAssertEqual(ModScript.parseList(scripts.map(\.wire)), scripts)
+        let watches = scripts.compactMap(\.network)
+        XCTAssertEqual(watches.count, 5)
+        XCTAssertNil(NetworkWatch.source([]))
+        // The loopback fixture has no TLS certificate. Only relax schemes in this test.
+        let observer = try XCTUnwrap(NetworkWatch.source(watches))
+            .replacingOccurrences(of: "https:", with: "http:")
+            .replacingOccurrences(of: "wss:", with: "ws:")
+            .replacingOccurrences(of: " || location.port", with: "")
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let recorder = SignalRecorder()
+        config.userContentController.add(recorder, name: "bowserNetwork")
+        config.userContentController.addUserScript(WKUserScript(source: observer, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let view = WKWebView(frame: NSRect(x: 0,y: 0,width: 400,height: 300), configuration: config)
+        let navigation = view.load(URLRequest(url: URL(string: "http://\(base)/live")!))
+        defer { withExtendedLifetime(navigation) {} }
+        for _ in 0..<100 where recorder.messages.count < 4 { try await Task.sleep(for: .milliseconds(50)) }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(recorder.messages.count, 4)
+        XCTAssertEqual(Set(recorder.messages.compactMap { $0["token"] as? String }), Set(watches.prefix(4).map(\.token)))
+        XCTAssertEqual(recorder.messages.compactMap { $0["status"] as? Int }, [200, 200])
+        XCTAssertTrue(recorder.messages.allSatisfy { Set($0.keys) == ["token","status"] })
+        let received = try await view.evaluateJavaScript("window.done.length") as? Int
+        XCTAssertEqual(received, 6)
+    }
+
     func testRunawayObserverIsPausedAndPageAndOtherObserversKeepWorking() async throws {
         let server = try ScriptFixture()
-        for _ in 0..<100 where server.listener.port == nil { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<100 where (server.listener.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(10)) }
         for world in ["isolated", "page"] {
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
@@ -130,7 +210,7 @@ private struct ScriptEvaluation: @unchecked Sendable { let value: Any? }
 
     func testIsolationCapabilityNativeTargetingAndRedirectRace() async throws {
         let server = try ScriptFixture()
-        for _ in 0..<100 where server.listener.port == nil { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<100 where (server.listener.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(10)) }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let engine = EngineView(frame: NSRect(x: 0, y: 0, width: 600, height: 400), configuration: config)

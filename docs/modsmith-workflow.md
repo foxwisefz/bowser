@@ -178,3 +178,73 @@ on current bytes/hash. Both require an active task token and can run even after
 its tab closes. The UI exposes recorded files through Show in Finder. Deleting
 task history leaves exported files in Downloads. Model-provided paths in a final
 response never authorize filesystem writes or Finder actions.
+
+## Watching a live site
+
+A profile-scoped Elixir mod can subscribe to changes in connections the page
+already uses. Pick an exact endpoint observed on that site. A signal tells
+the mod when to check the page. It cannot establish that a build succeeded.
+
+For example, a site with an event stream and a build status element can use
+this pattern. Replace the example origins and selector with verified ones.
+
+```elixir
+defmodule BuildMonitor do
+  use BowserBrain.Mod, host: "build.example.org"
+  alias BowserBrain.{Chrome, Page, Store}
+
+  def init_mod(_) do
+    :ok = Page.watch_network([
+      %{id: "builds", transport: :sse, endpoint: "https://build.example.org/events", event: "build"}
+    ])
+    %{}
+  end
+
+  def handle_event(%{"event" => "network", "id" => "builds", "webview" => wv}, state) do
+    read = """
+    (() => {
+      if (location.origin !== 'https://build.example.org') return null;
+      const row = document.querySelector('[data-run-id][data-state]');
+      return row && [row.dataset.runId, row.dataset.state];
+    })()
+    """
+    with {:ok, [id, status]} when is_binary(id) and byte_size(id) in 1..64 and
+           status in ["running", "passed", "failed"] <- Page.eval(read, webview: wv),
+         true <- Regex.match?(~r/^[0-9]+$/, id) do
+      previous = Store.get(__MODULE__, "latest")
+      Store.put(__MODULE__, "latest", [id, status])
+      if previous == [id, "running"] and status in ["passed", "failed"] do
+        Task.start(fn -> Chrome.notify("Build " <> id, status) end)
+      end
+    end
+    state
+  end
+
+  def handle_event(_, state), do: state
+end
+```
+
+This short example tracks one run at a time and needs a running observation
+before the terminal update. For concurrent runs, key state by run and attempt.
+Seed it from the loaded page and use a scoped MutationObserver when the UI
+renders after the signal. Check the return from Chrome.notify/2 for OS
+acceptance. Focus settings can still silence banners.
+
+- Page.watch_network/1 replaces up to 16 watches. Each needs a unique string
+  id, a transport and an absolute endpoint without credentials, query or
+  fragment. Use :websocket with wss, or :sse, :fetch and :xhr with https.
+  SSE defaults to "message" and can select a named event. Matches use the
+  endpoint origin and exact path, ignoring query strings. HTTP matches use
+  the final response URL. Only HTTP signals include a numeric status.
+- Registration takes effect at the next document load. Passing [] stops
+  delivery immediately. The browser releases registrations on disable.
+  Signals can coalesce over 100 ms. Treat them as untrusted and avoid
+  privileged actions based on the signal alone.
+- The page must use the declared HTTPS host on the standard port in a
+  regular browser tab. Frames, workers, private tabs and saved apps are
+  outside this API. Only the subscribing mod receives its id, transport,
+  profile, webview and optional status. Raw payloads stay in the page.
+- For a requested background monitor, register first and call
+  BowserBrain.Surface.create_tab(wv, url) once from the same profile.
+  Save the returned "created" id and reuse that tab. Respect user closure.
+  A suspended or closed tab can miss events. Reconcile state on resume.

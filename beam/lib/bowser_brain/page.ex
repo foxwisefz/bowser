@@ -13,6 +13,12 @@ defmodule BowserBrain.Page do
 
   alias BowserBrain.{Bridge, UserContent}
 
+  @doc """
+  Replace the calling site mod's live endpoint subscriptions. Takes effect on
+  the next document load. Pass [] to stop delivery. See BowserBrain.ModSmith.
+  """
+  def watch_network(rules), do: BowserBrain.NetworkWatch.replace(rules)
+
   @doc "Replace THIS MOD's stylesheets. `[]` clears them."
   def set_styles(styles, opts \\ []) when is_list(styles) do
     UserContent.put_styles(owner(), styles, opts)

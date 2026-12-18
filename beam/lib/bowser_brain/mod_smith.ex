@@ -301,6 +301,26 @@ defmodule BowserBrain.ModSmith do
     {:ok,val} | {:error,reason}; Page.set_styles([css]); Page.set_scripts([js]) (engine-injected, owner-keyed);
     Page.eval/1,2 and page_eval results must be plain JSON-compatible data. Circular references, non-finite numbers, nesting deeper than 64 levels, or more than 100,000 values return an explicit error. Extract needed fields or request smaller batches.
     Disabling/deleting a mod removes its registered scripts and styles and reloads affected pages; Store data survives.
+    LIVE SITE UPDATES: In a host-scoped Elixir mod's init_mod, register
+    BowserBrain.Page.watch_network([%{id: "jobs", transport: :websocket, endpoint: "wss://live.example.org/jobs"},
+      %{id: "updates", transport: :sse, endpoint: "https://example.org/events", event: "build"}]).
+    Page.watch_network/1 returns :ok, replaces only this mod's watches, and [] stops delivery.
+    Invalid rules raise ArgumentError. Max 16, unique string ids and optional SSE event names
+    (1..64 ASCII letters, digits, dot, colon, underscore or hyphen). Use :websocket with wss,
+    :sse (default event "message"), :fetch or :xhr with https. Exact endpoint origin and path
+    only (max 1024 bytes), no credentials, query or fragment. Use a verified endpoint.
+    Applies at the NEXT document load on this profile's exact HTTPS host (standard port).
+    No automatic reload. Supports main-window JS in regular tabs, including loaded background
+    tabs. Excludes workers, frames, saved apps and ephemeral sessions. For ongoing monitoring
+    use Surface.create_tab/2 only if requested, track the created tab and respect closure.
+    A closed, discarded or sleeping page cannot reliably signal. No replay or extra connection.
+    Match handle_event(%{"event" => "network", "id" => "jobs", "webview" => wv}, state).
+    Includes "profile" and "transport" strings, HTTP "status" for fetch/XHR final responses.
+    No response bodies, message contents, URLs, headers or cookies. Bursts coalesce (~100 ms).
+    Signals are untrusted hints. Re-read the relevant UI with Page.eval/2 on wv, or use a
+    scoped MutationObserver for delayed rendering. Verify identity, seed initial state silently,
+    deduplicate transitions using Store, and notify only for a verified change. Never infer
+    success from a frame or HTTP 200. Verify actual delivery and cleanup before claiming success.
     BowserBrain.Chrome.notify("Build finished", "The checks passed.") sends a macOS
     notification from Bowser. Use it in the Elixir mod when an event occurs.
     First use can wait for permission, so use the mod's Task for a responsive UI.
