@@ -124,7 +124,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private(set) var webviewId: UInt64 = 0
     var onFaviconChange: (() -> Void)?
     private(set) var faviconPath: String?
-    private var pendingFavicon: Task<Void, Never>?
+    private var pendingPageMetadata: Task<Void, Never>?
     private var faviconGeneration = UUID()
     private var iconCandidates: [[String: Any]] = []
     private(set) var faviconICNSPath: String?
@@ -660,7 +660,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         let configuration = original.configuration
         let zoom = original.pageZoom
         // Retire document-bound work before the replacement view can receive it.
-        pendingFavicon?.cancel()
+        pendingPageMetadata?.cancel()
         faviconGeneration = UUID()
         resourceNavigation = UUID()
         audioObservation?.invalidate()
@@ -936,7 +936,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func tearDown(archived: Bool = false) {
-        pendingFavicon?.cancel()
+        pendingPageMetadata?.cancel()
         faviconGeneration = UUID()
         audioObservation?.invalidate()
         audioObservation = nil
@@ -1300,7 +1300,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
         cancelWebsiteDialog?()
         cancelMediaPermission?()
-        pendingFavicon?.cancel()
+        pendingPageMetadata?.cancel()
         faviconGeneration = UUID()
         iconCandidates = []
         guard failedNavigationURL == nil else { return }
@@ -1355,24 +1355,19 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         revealPageContent()
         historyController.recordVisit(self)
         guard failedNavigationURL == nil else { return }
-        if downloadableResource == nil {
-            let generation = resourceNavigation
-            webView.evaluateJavaScript(ResourceDownload.embeddedPDFScript, in: nil, in: .defaultClient) { [weak self] result in
-                guard let self, self.resourceNavigation == generation,
-                      case .success(let source as String) = result else { return }
-                self.downloadableResource = ResourceDownload(embeddedURL: source)
-            }
-        }
         BrainBridge.shared.send([
             "op": "event", "event": "load_status", "webview": webviewId, "status": 2,
         ])
-        sampleThemeColor()
-        // Cached icons are already visible at commit. Let the page paint
-        // before starting manifest requests, image decoding and canvas work.
-        pendingFavicon?.cancel()
-        pendingFavicon = Task { [weak self, weak webView] in
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        // Paint the page before probing its DOM and starting icon fetches.
+        // Cached icons and direct downloads are already available at commit.
+        pendingPageMetadata?.cancel()
+        pendingPageMetadata = Task { [weak self, weak webView] in
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             guard let self, let webView, self.webView === webView, !self.isHistoryPage else { return }
+            self.sampleThemeColor()
+            self.detectEmbeddedPDF()
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard self.webView === webView, !self.isHistoryPage else { return }
             self.captureFavicon()
         }
         SiteAppRuntime.shared.pageFinished(self)
@@ -1591,6 +1586,17 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
       return out;
     })()
     """
+
+    private func detectEmbeddedPDF() {
+        if downloadableResource == nil {
+            let generation = resourceNavigation
+            webView.evaluateJavaScript(ResourceDownload.embeddedPDFScript, in: nil, in: .defaultClient) { [weak self] result in
+                guard let self, self.resourceNavigation == generation,
+                      case .success(let source as String) = result else { return }
+                self.downloadableResource = ResourceDownload(embeddedURL: source)
+            }
+        }
+    }
 
     private func sampleThemeColor() {
         let generation = resourceNavigation

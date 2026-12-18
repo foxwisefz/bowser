@@ -110,6 +110,14 @@ import AppKit
     }
 
     private func setRevealed(_ show: Bool) {
+        // A theme can reinsert the controls while the toolbar is detached.
+        // Pinned controls must be visible even if AppKit skips the animation.
+        if show && theme.showNavigation {
+            revealed = true
+            controls.alphaValue = 1
+            location.backdrop.alphaValue = 1
+            return
+        }
         guard revealed != show else { return }
         revealed = show
         NSAnimationContext.runAnimationGroup { context in

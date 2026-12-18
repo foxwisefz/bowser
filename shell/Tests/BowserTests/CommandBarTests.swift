@@ -126,6 +126,22 @@ final class CommandBarTests: XCTestCase {
     XCTAssertEqual(PaletteSuggestions.actions(query: "item show 9", commands: commands, showAll: true).map(\.query), [":tool9"])
   }
 
+  @MainActor func testOnlyRestorableSessionsSkipTheFirstBlankPrompt() throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: home) }
+    XCTAssertFalse(AppDelegate.hasSavedTabs(in: home))
+    for (json, restored) in [
+      ("invalid", false), (#"{"tabs":[]}"#, false),
+      (#"{"tabs":[{"url":"about:blank"}]}"#, false),
+      (#"{"tabs":[{"url":"https://example.org"}],"active":0}"#, true),
+      (#"{"tabs":[{"url":"file:///tmp/example.html"}]}"#, true)
+    ] {
+      try Data(json.utf8).write(to: home.appendingPathComponent("session.json"))
+      XCTAssertEqual(AppDelegate.hasSavedTabs(in: home), restored)
+    }
+  }
+
   @MainActor func testOnlyMatchingBlankPromptYieldsToExternalNavigation() throws {
     let owner = BrowserWindowController(profile: .defaultProfile)
     let bar = CommandBar.shared

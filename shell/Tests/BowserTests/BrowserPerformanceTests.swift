@@ -203,6 +203,7 @@ import XCTest
         // Cycle the loaded tabs, leaving the last tab as a stable switch origin.
         for index in 0..<30 {
             let target = tabs[index % (tabs.count - 1)]
+            weak var oldPage = target.webView
             let expectedURL = try XCTUnwrap(target.webView.url)
             controller.activate(tabs.last!)
             // A restored WebKit process may still be settling when detached.
@@ -220,6 +221,9 @@ import XCTest
                 XCTFail("Wake sample \(index): tab \(target.webviewId) failed sleep setup after \(attempts) checks")
                 return
             }
+            // A sleeping tab must actually release the original WKWebView.
+            // Otherwise this measures concurrent teardown and resurrection.
+            try await wait { oldPage == nil }
             let start = ProcessInfo.processInfo.systemUptime
             try await timed("sleeping_tab_mount_ms") {
                 controller.activate(target)
