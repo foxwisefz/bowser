@@ -61,8 +61,26 @@ class FixtureServer:
         self.server.shutdown(); self.server.server_close(); self.thread.join(timeout=5)
 
 
+def window_bounds():
+    # NSScreen reports points, as do AppKit frame defaults and SafariDriver.
+    # Use the primary display; the adapters have opposite vertical origins.
+    probe = """
+    import AppKit
+    let display = NSScreen.screens[0]
+    let rect = display.visibleFrame
+    print(Int(rect.minX), Int(rect.minY), Int(display.frame.maxY), Int(rect.width), Int(rect.height))
+    """
+    x, bottom, top, width, height = map(int, subprocess.check_output(
+        ['xcrun', 'swift', '-e', probe], text=True).split())
+    width, height = min(width, 1200), min(height, 900)
+    safari = dict(x=x, y=top-bottom-height, width=width, height=height)
+    bowser = '{{%d, %d}, {%d, %d}}' % (x, bottom, width, height)
+    return safari, bowser
+
+
 class Safari:
-    def __init__(self, output):
+    def __init__(self, output, bounds):
+        self.bounds = bounds
         self.output = output; self.session = None; self.process = None
     def request(self, method, path, body=None):
         request = urllib.request.Request(f'http://127.0.0.1:{self.port}{path}', method=method,
@@ -87,7 +105,7 @@ class Safari:
                     time.sleep(.05)
             value = self.request('POST','/session',{'capabilities':{'alwaysMatch':{'browserName':'safari'}}})
             self.session = value['sessionId']; self.capabilities = value['capabilities']
-            self.request('POST',self.path('/window/rect'),dict(x=30,y=30,width=1200,height=900))
+            self.request('POST',self.path('/window/rect'),self.bounds)
             return self
         except Exception:
             self.__exit__(None,None,None); raise
@@ -102,8 +120,14 @@ class Safari:
 
 
 class Bowser:
-    def __init__(self, stage, output):
+    def __init__(self, stage, output, frame):
+        self.frame = frame
         self.stage=stage; self.output=output; self.process=None
+    def launch_args(self, bundle):
+        # NSArgumentDomain parses unquoted braces as a dictionary, dropping
+        # the frame. Pass an OpenStep string literal for NSRectFromString.
+        return [str(bundle/'Contents/MacOS/Bowser'), '-BowserWindowFrame', json.dumps(self.frame)]
+
     def tool(self, tool, **args):
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(5); client.connect(str(self.home/'agent.sock'))
@@ -123,7 +147,7 @@ class Bowser:
         (self.home/'app').symlink_to(self.stage/'runtime',target_is_directory=True)
         (self.home/'registration.json').write_text(json.dumps(dict(registrationID='compare-fixture',telemetryToken='fixture',request=dict(requestID=str(uuid.uuid4()),email='fixture@example.invalid',termsVersion='fixture',acceptedAt=0))))
         self.log=(self.output/'bowser.log').open('ab')
-        self.process=subprocess.Popen([str(bundle/'Contents/MacOS/Bowser')],env={**ENV,'BOWSER_HOME':str(self.home),'CFFIXED_USER_HOME':str(self.home)},stdout=self.log,stderr=self.log)
+        self.process=subprocess.Popen(self.launch_args(bundle), env={**ENV,'BOWSER_HOME':str(self.home),'CFFIXED_USER_HOME':str(self.home)},stdout=self.log,stderr=self.log)
         try:
             deadline=time.monotonic()+20
             while True:
@@ -167,17 +191,21 @@ def main():
         safari=subprocess.check_output(['/usr/bin/safaridriver','--version'],text=True).strip(),
         bowser=(stage/'runtime/VERSION').read_text().strip(),timestamp=time.time())
     try:
+        safari_bounds, bowser_frame = window_bounds()
+        environment.update(safari_bounds=safari_bounds, bowser_frame=bowser_frame)
         # ABBA batches reduce browser-order/thermal bias. Each has one unmeasured warmup.
         for batch,browser in enumerate(('safari','bowser','bowser','safari')):
             print(f'Batch {batch+1}: {browser}',flush=True)
-            with (Safari(output) if browser=='safari' else Bowser(stage,output)) as client:
+            with (Safari(output, safari_bounds) if browser=='safari' else Bowser(stage,output,bowser_frame)) as client:
                 for index in range(args.runs_per_batch+1):
                     token=uuid.uuid4().hex
                     client.navigate(server.url(token))
                     result=server.wait(token)
                     result.update(browser=browser,batch=batch,warmup=index==0)
                     with (output/'raw.jsonl').open('a') as file: file.write(json.dumps(result)+'\n')
-                    if result.get('error'): raise RuntimeError(result['error'])
+                    if result.get('error'):
+                        raise RuntimeError(f"{browser} batch {batch+1}, run {index}: {result['error']} "
+                                           f"(viewport {result.get('viewport')}, fixture {result.get('fixture')})")
                     if index: runs.append(result)
     except Exception: failures.append(traceback.format_exc())
     finally: server.close()

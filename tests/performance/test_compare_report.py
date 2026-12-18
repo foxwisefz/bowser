@@ -3,7 +3,7 @@ from compare_report import EXPECTED, summarize, gate, assess
 
 class ComparisonTests(unittest.TestCase):
     def runs(self):
-        return [dict(browser=browser, fixture=[1000,650], visibility='visible', scrollTop=3840,
+        return [dict(browser=browser, fixture=[1000,650], viewport=[1000,650], visibility='visible', scrollTop=3840,
                      devicePixelRatio=2, client=[983,650], samples=[dict(metric=name,value=value) for name,count in EXPECTED.items() for _ in range(count)])
                 for browser,value in [('bowser',10),('safari',5)]]
     def test_complete_over_budget_is_failure_not_incomplete(self):
@@ -40,6 +40,13 @@ class ComparisonTests(unittest.TestCase):
         for key,value in [('visibility','hidden'),('fixture',[100,100]),('error','timeout'),('devicePixelRatio',1),('scrollTop',0),('client',[1000,650])]:
             runs=self.runs(); runs[0][key]=value
             with self.assertRaises(ValueError): summarize(runs,1)
+    def test_clipped_viewport_fails_even_without_page_error(self):
+        for viewport in ([1024,637], [999,900], None, [1000]):
+            runs = self.runs()
+            runs[0]['viewport'] = viewport
+            with self.assertRaisesRegex(ValueError, 'bowser: viewport'):
+                summarize(runs, 1)
+
     def test_invalid_numbers_fail(self):
         for value in (float('nan'),float('inf'),-1,True):
             runs=self.runs(); runs[0]['samples'][0]['value']=value

@@ -168,6 +168,11 @@ when testing finishes. Safari uses its isolated WebDriver windows; Bowser uses
 a uniquely identified disposable app and home with the shipped backend. Neither
 adapter closes personal browser windows or connects to the installed Bowser.
 
+Both windows use the primary display’s available desktop area, up to 1200×900
+points. CI auto-hides the Dock on its disposable runner. Local runs leave the
+Dock alone. If the page reports clipping, make room for a 1000×650 CSS-pixel
+viewport plus browser controls before retrying.
+
 The default order is Safari, Bowser, Bowser, Safari, with one unmeasured warmup
 and five measured navigations per batch: ten runs per browser. Both load the
 same no-store HTML from one loopback server. All compared intervals come from

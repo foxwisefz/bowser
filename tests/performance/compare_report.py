@@ -15,6 +15,10 @@ def summarize(runs, expected_runs):
         aggregate = {name: [] for name in EXPECTED}
         for run in selected:
             if run.get('error'): raise ValueError(run['error'])
+            viewport = run.get('viewport')
+            if (not isinstance(viewport, list) or len(viewport) != 2 or
+                    not all(type(n) is int for n in viewport) or viewport[0] < 1000 or viewport[1] < 650):
+                raise ValueError(f'{browser}: viewport {viewport} does not fit 1000×650')
             if run.get('visibility') != 'visible' or run.get('fixture') != [1000, 650] or run.get('scrollTop') != 3840:
                 raise ValueError('Invalid viewport, visibility or scroll distance')
             samples = {name: [] for name in EXPECTED}
