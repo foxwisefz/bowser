@@ -55,6 +55,7 @@ jobs:
           BOWSER_STAGE_FILE: ${{ runner.temp }}/performance-base-stage
         run: bin/install --stage-only
       - name: Build candidate release stage
+        id: stage
         env:
           BOWSER_SIGN_IDENTITY: '-'
         run: bin/install --stage-only
@@ -86,10 +87,17 @@ jobs:
         run: |
           echo 'Reference measurement failed; comparison is incomplete.' >&2
           exit 1
-      - name: Enable Safari testing on the disposable runner
-        run: sudo /usr/bin/safaridriver --enable
+      - name: Prepare disposable desktop for the fixed Safari comparison
+        id: desktop
+        if: "!cancelled() && steps.stage.outcome == 'success'"
+        run: |
+          # A visible Dock leaves only 637 CSS pixels in Bowser on 1024×768 runners.
+          defaults write com.apple.dock autohide -bool true
+          if pgrep -x Dock >/dev/null; then killall Dock; fi
+          sudo /usr/bin/safaridriver --enable
       - name: Compare identical rendering workloads with Safari
-        run: bin/compare-safari --stage "$(cat "$BOWSER_STAGE_FILE")" --output "$RUNNER_TEMP/safari-comparison"
+        if: "!cancelled() && steps.desktop.outcome == 'success'"
+        run: bin/compare-safari --reference-stage "$(cat "$RUNNER_TEMP/performance-base-stage")" --stage "$(cat "$BOWSER_STAGE_FILE")" --output "$RUNNER_TEMP/safari-comparison"
       - name: Upload timings and diagnostics
         if: always()
         uses: actions/upload-artifact@v4

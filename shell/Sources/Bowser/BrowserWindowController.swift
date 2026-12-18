@@ -24,6 +24,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private(set) var activeTab: EngineView! {
         didSet {
             if oldValue !== activeTab {
+                pendingLoadingIndicator?.cancel()
+                pendingLoadingIndicator = nil
                 oldValue?.cancelWebsiteDialog?()
                 restoreAsk()
                 if learningHost != nil { refreshLearning() }
@@ -653,7 +655,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private func wire(_ view: EngineView) {
         view.onNavigationChange = { [weak self, weak view] in
             guard let self, let view, self.activeTab === view else { return }
-            if self.loadingLine.loading != view.webView.isLoading { self.refreshToolbarLoading() }
+            self.refreshToolbarLoading(for: view)
             if self.navigationState != self.lastToolbarInputs?.navigation { self.syncModButtons() }
             self.headerFit.refresh()
         }
@@ -739,13 +741,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private func adoptChrome(from view: EngineView) {
         // An inactive tab may have received a replacement file at the same path.
         locationIcon = nil
+        loadingLine.loading = view.webView.isLoading
         applyTitle(view.currentTitle)
         applyThemeColor(view.themeColor)
         headerFit.refresh()
     }
 
     private func refreshToolbarFavicon() {
-        refreshToolbarLoading()
         guard let browserToolbar else { return }
         if let path = activeTab?.faviconPath, !path.isEmpty,
            let attributes = try? FileManager.default.attributesOfItem(atPath: path),
@@ -759,13 +761,31 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         browserToolbar.updateLocation(url: activeTab?.currentURLString, title: activeTab?.currentTitle ?? "", icon: locationIcon?.image)
     }
 
-    func refreshToolbarLoading() {
-        loadingLine.loading = activeTab?.webView.isLoading == true
+    // Avoid flashing Stop and animating the line for brief navigations.
+    // Keep address, permissions and back/forward updates synchronous.
+    private var pendingLoadingIndicator: Task<Void, Never>?
+    private func refreshToolbarLoading(for view: EngineView) {
+        guard view.webView.isLoading else {
+            pendingLoadingIndicator?.cancel()
+            pendingLoadingIndicator = nil
+            if loadingLine.loading { loadingLine.loading = false }
+            return
+        }
+        guard !loadingLine.loading, pendingLoadingIndicator == nil else { return }
+        pendingLoadingIndicator = Task { [weak self, weak view] in
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard let self, let view, self.activeTab === view else { return }
+            self.pendingLoadingIndicator = nil
+            guard view.webView.isLoading else { return }
+            self.loadingLine.loading = true
+            self.syncModButtons()
+        }
     }
 
     private func applyTitle(_ title: String) {
         let shown = title.isEmpty ? "Bowser" : title
-        window?.title = profile.icon.map { "\($0) \(shown)" } ?? shown
+        let caption = profile.icon.map { "\($0) \(shown)" } ?? shown
+        if window?.title != caption { window?.title = caption }
         refreshToolbarFavicon()
     }
 
@@ -792,7 +812,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         return ToolbarNavigationState(canGoBack: page?.canGoBack == true,
                                       canGoForward: page?.canGoForward == true,
                                       canReload: activeTab?.currentURLString != nil,
-                                      isLoading: page?.isLoading == true)
+                                      isLoading: page?.isLoading == true && loadingLine.loading)
     }
 
     private func clusterView() -> some View {

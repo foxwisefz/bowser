@@ -1,0 +1,5 @@
+## The desktop backend sees bursts of events around navigation. Park idle
+## schedulers immediately so WebKit can use the cores between those events.
++sbwt none
++sbwtdcpu none
++sbwtdio none

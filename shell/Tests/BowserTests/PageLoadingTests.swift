@@ -9,6 +9,23 @@ import XCTest
         override var occlusionState: NSWindow.OcclusionState { visibleForTest ? [.visible] : [] }
     }
 
+    func testComputedPageTintDoesNotMutateTheDocument() async throws {
+        try await withPage { view, _ in
+            view.webView.loadHTMLString("""
+                <body style="background:rgb(12,34,56)">
+                <script>
+                window.insertions = 0;
+                new MutationObserver(list => window.insertions += list.length)
+                  .observe(document.body, { childList: true });
+                </script>
+                """, baseURL: nil)
+            try await wait { view.themeColor != nil }
+            XCTAssertEqual(view.themeColor, EngineView.parseCSSColor("rgb(12, 34, 56)"))
+            let count = try await view.webView.evaluateJavaScript("window.insertions")
+            XCTAssertEqual(count as? Int, 0)
+        }
+    }
+
     func testShiftCommandRRevalidatesCachedSubresources() async throws {
         _ = NSApplication.shared
         let server = try BrowserFixtureServer()
@@ -40,6 +57,23 @@ import XCTest
         XCTAssertEqual(version, before + 1)
         XCTAssertEqual(tab.webView.url?.absoluteString, url)
         XCTAssertFalse(tab.webView.canGoBack)
+    }
+
+    func testSwitchBeforeIndicatorDelayDoesNotFlashOnEitherTab() async throws {
+        let server = try BrowserFixtureServer()
+        defer { server.stop() }
+        try await wait { server.origin != nil }
+        let controller = BrowserWindowController(profile: .defaultProfile)
+        defer { controller.window?.close() }
+        let tab = try XCTUnwrap(controller.activeTab)
+        tab.load(urlString: try XCTUnwrap(server.origin) + "/slow-image")
+        try await wait { tab.webView.isLoading }
+        XCTAssertFalse(controller.loadingLine.loading)
+        let second = controller.openTab()
+        XCTAssertTrue(controller.activeTab === second)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertFalse(controller.loadingLine.loading)
+        XCTAssertTrue(controller.loadingLine.isHidden)
     }
 
     func testLineFollowsActiveTabAndStopsWhenNavigationStops() async throws {

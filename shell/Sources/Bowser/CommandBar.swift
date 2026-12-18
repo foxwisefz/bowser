@@ -17,6 +17,7 @@ import BowserSurfaceKit
     private var panel: CommandBarPanel?
     private weak var target: BrowserWindowController?
     private weak var destinationTab: EngineView?
+    private weak var blankTabPrompt: EngineView?
     private var targetURL = ""
     private var previewedList: (recipe: LearnedList, check: ListInsights.Check?, host: String?)?
     private var briefingSources = [ListBriefing.Source]()
@@ -84,6 +85,7 @@ import BowserSurfaceKit
         target = controller
         panel.browserOwner = controller
         let source: EngineView?
+        blankTabPrompt = nil
         switch invocation {
         case .commands:
             source = controller.activeTab
@@ -95,6 +97,9 @@ import BowserSurfaceKit
             let location = source?.currentURLString ?? ""
             state.query = location == "about:blank" ? "" : location
         case .newTab(let tab):
+            if tab.currentURLString == nil || tab.currentURLString == "about:blank" {
+                blankTabPrompt = tab
+            }
             source = tab
             destinationTab = tab
             state.query = ""
@@ -154,7 +159,23 @@ import BowserSurfaceKit
         return true
     }
 
+    /// A restored or externally navigated blank tab no longer needs the
+    /// initial prompt. Never dismiss a command search or a draft in progress.
+    func pageCommitted(in tab: EngineView) {
+        guard blankTabPrompt === tab else { return }
+        blankTabPrompt = nil
+        guard isVisible, let target, target.activeTab === tab, let window = target.window,
+              state.query.isEmpty, state.scope == .all, state.selected == 0, state.liveResults == nil else { return }
+        if let editor = panel?.firstResponder as? NSTextView,
+           editor.hasMarkedText() || !editor.string.isEmpty { return }
+        let returnFocus = panel?.isKeyWindow == true
+        hide()
+        if returnFocus { window.makeKey() }
+        window.makeFirstResponder(tab.webView)
+    }
+
     func hide() {
+        blankTabPrompt = nil
         recommendationsTask?.cancel()
         dismissOffer()
         intentTask?.cancel()
