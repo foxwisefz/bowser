@@ -47,6 +47,7 @@ final class CommandBarTests: XCTestCase {
       try await writeWindowPreview(window, to: URL(fileURLWithPath: directory).appendingPathComponent(name + ".png"))
     }
     window.appearance = NSAppearance(named: .aqua)
+    XCTAssertTrue(filters.isHidden)
     try await preview("all")
     let direct = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
       timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r",
@@ -90,10 +91,29 @@ final class CommandBarTests: XCTestCase {
     state.historyResults = []
     state.results = []
     state.refresh()
+    state.commands = { ["briefing": "Catch me up — Check 2 lists", "list-next": "Open PRs — Often checked here"] }
+    state.suggestedCommand = "list-next"
+    state.refresh()
+    XCTAssertEqual(state.results.prefix(2).map(\.query), [":list-next", ":briefing"])
+    XCTAssertEqual(state.results[state.selected].tab?.id, 1)
     try await preview("start")
+    XCTAssertTrue(view.control(field, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:))))
+    state.suggestedCommand = nil
+    state.refresh()
+    XCTAssertEqual(state.results[state.selected].tab?.id, 2)
     state.scope = .commands
     state.refresh()
     try await preview("commands")
+  }
+
+  @MainActor func testPageAndRecallIntentsStayOutOfAddressEntry() {
+    let state = CommandPaletteState()
+    for (query, action) in [("summarize this", ":ask-page"), ("that tweet about hardware", "recall: hardware")] {
+      XCTAssertEqual(PaletteSuggestions.ranked(state, query: query, commands: [:]).first?.query, action)
+      state.opensInCurrentTab = true
+      XCTAssertEqual(PaletteSuggestions.ranked(state, query: query, commands: [:]).first?.query, query)
+      state.opensInCurrentTab = false
+    }
   }
 
   @MainActor func testCommandDirectoryAndTabFilterExposeMatchesBeyondQuickResults() {
@@ -645,11 +665,14 @@ final class CommandBarTests: XCTestCase {
     // An unrelated tab change must not redirect the pending request.
     controller.openTab().restore(urlString: "https://other.test/")
     let panel = try XCTUnwrap(NSApp.windows.first { $0 is NSPanel && ($0 as? BrowserOwnedPanel)?.browserOwner === controller })
-    func findButton(_ view: NSView) -> NSButton? {
-      if let button = view as? NSButton, button.accessibilityIdentifier() == "palette-run-task" { return button }
-      return view.subviews.lazy.compactMap(findButton).first
+    func editor(_ view: NSView) -> NSTextField? {
+      if let field = view as? NSTextField, field.isEditable { return field }
+      return view.subviews.lazy.compactMap(editor).first
     }
-    try XCTUnwrap(findButton(try XCTUnwrap(panel.contentView))).performClick(nil)
+    let field = try XCTUnwrap(editor(try XCTUnwrap(panel.contentView)))
+    field.stringValue = "ask"
+    field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+    XCTAssertTrue(field.sendAction(field.action, to: field.target))
     XCTAssertTrue(target.ask?.visible == true)
     XCTAssertEqual(target.ask?.host, "example.com")
     XCTAssertTrue(controller.activeTab === target)

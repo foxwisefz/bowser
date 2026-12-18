@@ -970,6 +970,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) { browserToolbar?.setPointerInside(false) }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        CommandBar.shared.prepareWhenIdle(for: self)
         headerFit.refresh()
         if let window, window.toolbar != nil { browserToolbar?.trackTitlebar(in: window) }
         (NSApp.delegate as? AppDelegate)?.rebuildModMenuItems()

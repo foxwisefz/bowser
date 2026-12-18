@@ -33,6 +33,10 @@ extension BrowserWindowController {
             if let self { CommandBar.shared.runList(list, owner: self) }
         }, runBriefing: { [weak self] sources in
             if let self { CommandBar.shared.runBriefing(sources, owner: self) }
+        }, manageLearning: { [weak self] action in
+            guard let self else { return }
+            if action == "suggestions" { ListSuggestions.shared.manage(self.profile) }
+            else { ListLearning.shared.command(action, owner: self) }
         }, windowID: resourceID)
         learningHost?.removeFromSuperview()
         let host = NSHostingView(rootView: panel)
@@ -61,6 +65,7 @@ struct LearningPanel: View {
     var runWorkflow: (String) -> Void = { _ in }
     var runList: (LearnedList) -> Void = { _ in }
     var runBriefing: ([ListBriefing.Source]) -> Void = { _ in }
+    var manageLearning: (String) -> Void = { _ in }
     var windowID: String = ""
     @State private var page: URL?
     @State private var workflowError = false
@@ -86,7 +91,14 @@ struct LearningPanel: View {
             RankingActivity(account: profile.siteAccount).id(profile.siteAccount)
             Divider()
             HStack {
-                Button("Learned lists…", action: manage).buttonStyle(.link)
+                Menu("Manage") {
+                    Button("Learn this list…") { manageLearning("learn") }
+                    Button("Teach a filter…") { manageLearning("teach") }
+                    Button("Stop teaching") { manageLearning("stop-learning") }
+                    Divider()
+                    Button("Saved lists…", action: manage)
+                    Button("Auto-learn sites and suggestions…") { manageLearning("suggestions") }
+                }.menuStyle(.borderlessButton).fixedSize()
                 Spacer()
                 Text(profile.name).foregroundStyle(.secondary).lineLimit(1)
             }.font(.callout).padding(14)

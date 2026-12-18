@@ -35,13 +35,53 @@ import BowserSurfaceKit
     private var variants = [ListVariant]()
     private var historyQuery: String?
     private var historyTask: Task<Void, Never>?
+    private var recommendationsTask: Task<Void, Never>?
+    private var recommendationsReady = false
+    private var preparing = false
+
+    func prepareWhenIdle(for owner: BrowserWindowController) {
+        guard panel == nil, !preparing, SiteAppConfiguration.current == nil else { return }
+        preparing = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak owner] in
+            guard let self else { return }
+            self.preparing = false
+            guard self.panel == nil, owner?.window?.isVisible == true else { return }
+            let hidden = self.ensurePanel()
+            hidden.contentView?.layoutSubtreeIfNeeded()
+            self.state.focus()
+        }
+    }
+
+    private func prepareRecommendations(_ controller: BrowserWindowController) {
+        guard !recommendationsReady else { return }
+        recommendationsReady = true
+        let source = controller.activeTab
+        state.suggestedCommand = !state.opensInCurrentTab && source?.usesPersistentDataStore == true &&
+            BitbucketReads.service.accepts(source?.webView.url, host: BitbucketReads.service.website) ? "prs" : nil
+        if !state.opensInCurrentTab, source?.usesPersistentDataStore == true {
+            let suggestions = ListSuggestions.shared.suggestions(controller.profile.siteAccount)
+            if let flow = ListSuggestions.shared.routines(controller.profile.siteAccount).first(where: {
+                $0.first.page.host == source?.webView.url?.host || $0.second.page.host == source?.webView.url?.host
+            }) { state.suggestedCommand = flow.id }
+            let local = suggestions.first { $0.recipe.page.host == source?.webView.url?.host }
+            if let item = local ?? suggestions.first { state.suggestedCommand = item.command }
+            prediction = ListSuggestions.shared.prediction(controller.profile.siteAccount,
+                host: source?.webView.url?.host, window: controller.resourceID)
+            briefingSources = ListSuggestions.shared.briefing(controller.profile.siteAccount,
+                host: source?.webView.url?.host, predicted: prediction?.list.id)
+            if briefingSources.count > 1, state.suggestedCommand == nil { state.suggestedCommand = "briefing" }
+            if let prediction { state.suggestedCommand = prediction.command }
+        }
+        if !state.opensInCurrentTab, ListLearning.shared.teaching(source) { state.suggestedCommand = "learn" }
+    }
+
     func show(for controller: BrowserWindowController, invocation: Invocation = .commands) {
-        guard SiteAppConfiguration.current == nil, let window = controller.window else { return }
+        guard SiteAppConfiguration.current == nil, controller.window != nil else { return }
         previewedList = nil
         prediction = nil
         briefingSources = []
-        target = controller
         let panel = ensurePanel()
+        target = controller
         panel.browserOwner = controller
         let source: EngineView?
         switch invocation {
@@ -68,23 +108,9 @@ import BowserSurfaceKit
         state.profile = controller.profile.id; state.active = source?.webviewId
         historyQuery = nil
         state.liveResults = nil
-        state.suggestedCommand = !state.opensInCurrentTab && source?.usesPersistentDataStore == true &&
-            BitbucketReads.service.accepts(source?.webView.url, host: BitbucketReads.service.website) ? "prs" : nil
-        if !state.opensInCurrentTab, source?.usesPersistentDataStore == true {
-            let suggestions = ListSuggestions.shared.suggestions(controller.profile.siteAccount)
-            if let flow = ListSuggestions.shared.routines(controller.profile.siteAccount).first(where: {
-                $0.first.page.host == source?.webView.url?.host || $0.second.page.host == source?.webView.url?.host
-            }) { state.suggestedCommand = flow.id }
-            let local = suggestions.first { $0.recipe.page.host == source?.webView.url?.host }
-            if let item = local ?? suggestions.first { state.suggestedCommand = item.command }
-            prediction = ListSuggestions.shared.prediction(controller.profile.siteAccount,
-                host: source?.webView.url?.host, window: controller.resourceID)
-            briefingSources = ListSuggestions.shared.briefing(controller.profile.siteAccount,
-                host: source?.webView.url?.host, predicted: prediction?.list.id)
-            if briefingSources.count > 1, state.suggestedCommand == nil { state.suggestedCommand = "briefing" }
-            if let prediction { state.suggestedCommand = prediction.command }
-        }
-        if !state.opensInCurrentTab, ListLearning.shared.teaching(source) { state.suggestedCommand = "learn" }
+        state.suggestedCommand = nil
+        recommendationsReady = false
+        recommendationsTask?.cancel()
         intentTask?.cancel()
         intentLists = []
         variants = []
@@ -93,11 +119,20 @@ import BowserSurfaceKit
         state.historyLoading = false
         state.historyMessage = nil
         historyTask?.cancel()
-        state.placeholder = state.opensInCurrentTab ? "Search or enter an address" : "Search tabs, history, commands, or the web"
-        panel.fit(to: window, height: panel.frame.height)
+        state.placeholder = state.opensInCurrentTab ? "Search or enter an address" : "Search, go somewhere, or ask a question"
         state.refresh()
         panel.makeKeyAndOrderFront(nil)
         state.focus()
+        guard !state.opensInCurrentTab, source?.usesPersistentDataStore == true else { return }
+        recommendationsTask = Task { [weak self, weak controller, weak source] in
+            // Let AppKit paint and take input before consulting learned lists.
+            do { try await Task.sleep(for: .milliseconds(20)) } catch { return }
+            guard let self, !self.recommendationsReady, let controller, self.target === controller,
+                  self.isVisible, controller.activeTab === source, self.state.profile == controller.profile.id,
+                  self.state.query.isEmpty, self.state.scope == .all, self.state.liveResults == nil else { return }
+            self.prepareRecommendations(controller)
+            if self.state.suggestedCommand != nil { self.state.refresh() }
+        }
     }
     var isVisible: Bool { panel?.isVisible == true }
 
@@ -120,6 +155,7 @@ import BowserSurfaceKit
     }
 
     func hide() {
+        recommendationsTask?.cancel()
         dismissOffer()
         intentTask?.cancel()
         historyTask?.cancel()
@@ -208,7 +244,12 @@ import BowserSurfaceKit
                 SurfaceManager.shared.pulseDock()
                 return
             }
-            if let request = PaletteRequest(command: text) {
+            if text == "history", let owner = self?.target {
+                (NSApp.delegate as? AppDelegate)?.openHistory(forProfile: owner.profile.id)
+                return
+            }
+            let requestText = text == "ask-page" ? "ask " + (self?.state.query ?? "") : text
+            if let request = PaletteRequest(command: requestText) {
                 if request.kind == "task" {
                     guard let id = self?.state.active, let owner = BrowserWindowController.host(of: id) else { return }
                     if owner.activeTab?.webviewId != id { owner.activateTab(id: id) }
@@ -232,7 +273,26 @@ import BowserSurfaceKit
         }
         state.commands = { [weak self] in
             guard let owner = self?.target else { return [:] }
+            if let self, self.state.scope == .all, self.state.query.isEmpty {
+                var home = ["ask": "Ask about this page — ⌘J", "history": "History — Search pages and posts"]
+                guard self.recommendationsReady, owner.activeTab?.usesPersistentDataStore == true else { return home }
+                let account = owner.profile.siteAccount
+                if !self.briefingSources.isEmpty { home["briefing"] = ListBriefing.label(self.briefingSources) }
+                if let next = self.prediction {
+                    home[next.command] = next.list.name + " — " + next.reason
+                } else if let key = self.state.suggestedCommand {
+                    if key == "learn" { home[key] = "Learn this list" }
+                    else if key == "prs" { home[key] = "Open pull requests — Bitbucket" }
+                    else if let flow = ListSuggestions.shared.routines(account).first(where: { $0.id == key }) {
+                        home[key] = flow.title + " — " + flow.sources
+                    } else if let item = ListSuggestions.shared.suggestions(account).first(where: { $0.command == key }) {
+                        home[key] = item.recipe.name + " — Verify and save"
+                    }
+                }
+                return home
+            }
             var commands = ChromeSurface.commands(for: owner.profile.id)
+            commands["history"] = "History — Search pages and saved posts"
             commands["passwords"] = "Passwords & Passkeys — 1Password and AutoFill settings"
             commands["print"] = "Print page… — ⌘P"
             if owner.activeTab?.usesPersistentDataStore == true {
@@ -241,7 +301,7 @@ import BowserSurfaceKit
                     let enabled = ListSuggestions.shared.enabled(host, account: account)
                     commands["auto-learn"] = (enabled ? "Stop auto-learning" : "Auto-learn") + " — " + host
                 }
-                commands["learning"] = (owner.learningHost == nil ? "Show" : "Hide") + " Learning Activity — Auto-learn side panel"
+                commands["learning"] = "Learning — " + (owner.learningHost == nil ? "Learn lists and manage workflows" : "Close Learning Activity")
                 commands["suggestions"] = "Suggestions — Manage automatic list learning"
                 if self?.state.opensInCurrentTab == false {
                     if let sources = self?.briefingSources, !sources.isEmpty {
@@ -288,15 +348,19 @@ import BowserSurfaceKit
         state.tabs = { [weak self] in
             guard let owner = self?.target else { return [] }
             let windows = [owner] + BrowserWindowController.all.filter { $0 !== owner && $0.profile.id == owner.profile.id }
-            return windows.flatMap { window in
+            let quick = self?.state.scope == .all && self?.state.query.isEmpty == true
+            var result = [TabCandidate]()
+            for window in windows {
                 let tabs = Dictionary(uniqueKeysWithValues: window.tabs.map { ($0.webviewId, $0) })
                 let recent = window.focusedTabIDs.compactMap { tabs[$0] }
                 let seen = Set(window.focusedTabIDs)
-                return (recent + window.tabs.filter { !seen.contains($0.webviewId) }).map {
-                    TabCandidate(id: $0.webviewId, title: $0.currentTitle, url: $0.currentURLString ?? "",
-                                 profile: window.profile.id, favicon: $0.faviconPath)
+                for tab in recent + window.tabs.filter({ !seen.contains($0.webviewId) }) {
+                    result.append(TabCandidate(id: tab.webviewId, title: tab.currentTitle, url: tab.currentURLString ?? "",
+                                               profile: window.profile.id, favicon: tab.faviconPath))
+                    if quick && result.count == 7 { return result }
                 }
             }
+            return result
         }
         state.resize = { [weak panel] height in
             guard let panel, let window = panel.browserOwner?.window else { return }
@@ -654,6 +718,13 @@ import BowserSurfaceKit
         state.historyMessage = nil
         state.historyLoading = false
         state.liveResults = nil
+        if scope == .all && (query.isEmpty || query.hasPrefix(":") && !BitbucketReads.matches(query)) { return }
+        if scope == .all && !state.opensInCurrentTab && PaletteSuggestions.asksAboutPage(query) { return }
+        let recall = state.opensInCurrentTab ? nil : PaletteSuggestions.recallText(query)
+        let historyText = recall.map { "recall: " + $0 } ?? query
+        if let owner = target, !state.opensInCurrentTab, (scope == .commands || PaletteSuggestions.isBriefing(query)) {
+            prepareRecommendations(owner)
+        }
         if scope == .all, !state.opensInCurrentTab, target?.activeTab?.usesPersistentDataStore == true,
            PaletteSuggestions.isBriefing(query) { return }
         if scope == .all, !state.opensInCurrentTab, let owner = target, owner.activeTab?.usesPersistentDataStore == true,
@@ -676,13 +747,13 @@ import BowserSurfaceKit
             loadPRs(owner.profile, key: key)
             return
         }
-        if scope == .all, !state.opensInCurrentTab, !query.hasPrefix(":"), let owner = target,
+        if scope == .all, recall == nil, !state.opensInCurrentTab, !query.hasPrefix(":"), let owner = target,
            let source = owner.activeTab, source.usesPersistentDataStore,
            let recipe = ListLibrary.shared.lists(owner.profile.siteAccount).first(where: { $0.matches(query) }) {
             loadSaved(recipe, owner: owner, key: key)
             return
         }
-        if scope == .all, !state.opensInCurrentTab, !query.hasPrefix(":"), let owner = target,
+        if scope == .all, recall == nil, !state.opensInCurrentTab, !query.hasPrefix(":"), let owner = target,
            owner.activeTab?.usesPersistentDataStore == true {
             variants = ListVariant.resolve(query, lists: ListLibrary.shared.lists(owner.profile.siteAccount))
             if variants.count == 1 {
@@ -702,7 +773,7 @@ import BowserSurfaceKit
         let personalize = target?.activeTab?.usesPersistentDataStore == true
         state.historyLoading = true
         historyTask = Task { [weak self] in
-            if scope == .all && !query.lowercased().hasPrefix("recall:") {
+            if scope == .all && recall == nil {
                 let sites = await HistoryController.shared.sites(profile: profile, query: query)
                 guard !Task.isCancelled, self?.historyQuery == key else { return }
                 if !sites.isEmpty {
@@ -714,7 +785,7 @@ import BowserSurfaceKit
                 do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
             }
             guard let self, !Task.isCancelled else { return }
-            let found = await HistoryController.shared.search(profile: profile, query: query, personalize: personalize) { matches in
+            let found = await HistoryController.shared.search(profile: profile, query: historyText, personalize: personalize) { matches in
                 guard !Task.isCancelled, self.historyQuery == key, !matches.isEmpty else { return }
                 self.state.historyResults = matches
                 self.state.refresh()
@@ -741,7 +812,8 @@ private final class CommandBarPanel: NSPanel, BrowserOwnedPanel {
     let height = min(height, area.height)
     let x = min(max(area.minX, owner.frame.midX - width / 2), area.maxX - width)
     let top = min(area.maxY, owner.frame.maxY - min(90, owner.frame.height * 0.14))
-    setFrame(NSRect(x: x, y: max(area.minY, top - height), width: width, height: height), display: true)
+    let next = NSRect(x: x, y: max(area.minY, top - height), width: width, height: height)
+    if frame != next { setFrame(next, display: false) }
   }
   override func resignKey() {
     super.resignKey()
