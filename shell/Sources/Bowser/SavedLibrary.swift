@@ -5,7 +5,7 @@ import HistoryCore
 @MainActor final class SavedLibrary: ObservableObject {
     static let command = "Saved — Search likes and bookmarks"
     private static var libraries = [String: SavedLibrary]()
-    private static var scheduler: Task<Void, Never>?
+    private static var checking = false
     private static func key(_ profile: Profile) -> String {
         HistoryRecord.digest(BowserPaths.home.path + "/" + profile.id + "/" + (profile.uuid ?? ""))
     }
@@ -17,20 +17,19 @@ import HistoryCore
         return library
     }
 
-    static func resume() {
-        guard SiteAppConfiguration.current == nil, scheduler == nil else { return }
-        scheduler = Task {
-            try? await Task.sleep(for: .seconds(30))
-            while !Task.isCancelled {
-                if NSApp.isActive && !ProcessInfo.processInfo.isLowPowerModeEnabled {
-                    for profile in Profile.all where UserDefaults.standard.string(forKey: "saved.x." + key(profile)) != nil {
-                        let source = library(profile)
-                        if !source.paused && Date().timeIntervalSince(source.lastAttempt) >= 900 {
-                            await source.refresh()
-                        }
-                    }
-                }
-                try? await Task.sleep(for: .seconds(60))
+    // Reuse periodic browser maintenance. No extra task or timer at launch,
+    // and never start a WebKit session in response to memory pressure.
+    static func checkDueProfiles() async {
+        guard !checking, NSApp.isActive, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+        checking = true
+        defer { checking = false }
+        for profile in Profile.all {
+            let preference = "saved.x." + key(profile)
+            guard UserDefaults.standard.string(forKey: preference) != nil,
+                  !UserDefaults.standard.bool(forKey: preference + ".paused") else { continue }
+            let source = library(profile)
+            if NSApp.isActive && Date().timeIntervalSince(source.lastAttempt) >= 900 {
+                await source.refresh()
             }
         }
     }
