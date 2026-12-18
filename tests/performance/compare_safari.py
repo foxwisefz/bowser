@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Same-machine, same-page Safari/Bowser rendering comparison (not native UI latency)."""
 import argparse
+import base64
 import http.server
 import json
 from pathlib import Path
@@ -120,7 +121,8 @@ class Safari:
 
 
 class Bowser:
-    def __init__(self, stage, output, frame):
+    def __init__(self, stage, output, frame, restore_url=None):
+        self.restore_url = restore_url
         self.frame = frame
         self.stage=stage; self.output=output; self.process=None
     def launch_args(self, bundle):
@@ -158,6 +160,13 @@ class Bowser:
     def __enter__(self):
         self.temp=tempfile.TemporaryDirectory(prefix='sc.',dir='/tmp'); self.root=Path(self.temp.name)
         self.home=self.root/'home'; self.home.mkdir()
+        if self.restore_url:
+            # Older builds open a key-stealing palette unless restoring a
+            # session with a recent frame. Use a 1px placeholder in both.
+            (self.home/'resurrect.jpg').write_bytes(base64.b64decode(
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='))
+            (self.home/'session.json').write_text(json.dumps(
+                dict(tabs=[dict(url=self.restore_url, profile='default')], active=0)))
         bundle=self.root/'BowserCompare.app'; shutil.copytree(self.stage/'bundle',bundle)
         path=bundle/'Contents/Info.plist'; plist=plistlib.loads(path.read_bytes())
         plist['CFBundleIdentifier']='com.foxwiseai.bowser.compare.'+uuid.uuid4().hex
@@ -198,9 +207,23 @@ class Bowser:
             self.temp.cleanup()
 
 
+def assess_batches(runs, measured, budgets, errors, with_base):
+    failures = list(errors)
+    base = None
+    if with_base:
+        base = assess([dict(r, browser='bowser') if r['browser']=='base' else r
+                       for r in runs if r['browser']!='bowser'], measured, budgets, failures)
+        if base['status']=='INCOMPLETE':
+            failures.append('Base measurement incomplete: ' + ', '.join(base['failures']))
+    runs = [r for r in runs if r['browser']!='base']
+    assessment=assess(runs,measured,budgets,failures)
+    return assessment, base
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stage',required=True,type=Path,help='bin/install --stage-only output')
+    parser.add_argument('--reference-stage',type=Path,help='Measure the pinned base against the same Safari samples')
     parser.add_argument('--output',required=True,type=Path,help='New artifact directory')
     parser.add_argument('--runs-per-batch',type=int,default=5)
     args=parser.parse_args()
@@ -214,13 +237,25 @@ def main():
     try:
         safari_bounds, bowser_frame = window_bounds()
         environment.update(safari_bounds=safari_bounds, bowser_frame=bowser_frame)
-        # ABBA batches reduce browser-order/thermal bias. Each has one unmeasured warmup.
-        for batch,browser in enumerate(('safari','bowser','bowser','safari')):
+        # Mirror the order around the midpoint to balance drift.
+        order = ['safari','bowser']
+        stages = {'bowser':stage}
+        if args.reference_stage:
+            order.append('base')
+            stages['base'] = args.reference_stage.resolve()
+            environment['base'] = (stages['base']/'runtime/VERSION').read_text().strip()
+        for batch,browser in enumerate(order + order[::-1]):
             print(f'Batch {batch+1}: {browser}',flush=True)
-            with (Safari(output, safari_bounds) if browser=='safari' else Bowser(stage,output,bowser_frame)) as client:
+            token = uuid.uuid4().hex
+            warmup = server.url(token)
+            with (Safari(output, safari_bounds) if browser=='safari' else
+                  Bowser(stages[browser],output,bowser_frame,warmup)) as client:
+                if browser=='safari':
+                    client.navigate(warmup)
                 for index in range(args.runs_per_batch+1):
-                    token=uuid.uuid4().hex
-                    client.navigate(server.url(token))
+                    if index:
+                        token=uuid.uuid4().hex
+                        client.navigate(server.url(token))
                     result=server.wait(token)
                     result.update(browser=browser,batch=batch,warmup=index==0)
                     with (output/'raw.jsonl').open('a') as file: file.write(json.dumps(result)+'\n')
@@ -231,10 +266,12 @@ def main():
     except Exception: failures.append(traceback.format_exc())
     finally: server.close()
     budgets=json.loads(Path(__file__).with_name('safari-budgets.json').read_text())
-    assessment=assess(runs,args.runs_per_batch*2,budgets,failures)
+    measured = args.runs_per_batch*2
+    assessment, base = assess_batches(runs, measured, budgets, failures, bool(args.reference_stage))
+    runs = [r for r in runs if r['browser']!='base']
     summary=assessment['summary']; comparison=assessment['comparison']; failures=assessment['failures']
     phases = navigation_phases(runs) if comparison else {}
-    report=dict(environment=environment,navigation_phases_ms=phases,**assessment,
+    report=dict(base_vs_safari=base,environment=environment,navigation_phases_ms=phases,**assessment,
         scope='Identical local-page rendering only. Native cold startup, tab switching and omnibar input latency are not measured.')
     (output/'report.json').write_text(json.dumps(report,indent=2)+'\n')
     lines=['# Safari / Bowser comparison','',report['scope'],'',
@@ -249,6 +286,14 @@ def main():
                   '| Phase | Bowser | Safari |', '|---|---:|---:|']
         for label, values in phases.items():
             lines.append(f"| {label} | {values['bowser']:.2f} | {values['safari']:.2f} |")
+    if base and base['comparison'] and comparison:
+        lines += ['', 'Pinned base against the same Safari samples (diagnostic only)', '',
+                  '| Metric | Candidate | Base | Candidate minus base | Safari limit |',
+                  '|---|---:|---:|---:|---:|']
+        for name, row in base['comparison'].items():
+            current = comparison[name]['bowser']
+            prior = row['bowser']
+            lines.append(f"| {name} | {current:.2f} | {prior:.2f} | {current-prior:+.2f} | {row['limit']:.2f} |")
     lines+=['',report['status'],*failures]
     text='\n'.join(lines)+'\n'; (output/'summary.md').write_text(text); print(text)
     return bool(failures)

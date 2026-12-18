@@ -1,4 +1,5 @@
 import unittest
+from compare_safari import assess_batches
 from compare_report import EXPECTED, summarize, gate, assess, navigation_phases
 
 class ComparisonTests(unittest.TestCase):
@@ -6,6 +7,19 @@ class ComparisonTests(unittest.TestCase):
         return [dict(browser=browser, rendering=dict(focused=True), fixture=[1000,650], viewport=[1000,650], visibility='visible', scrollTop=3840,
                      devicePixelRatio=2, client=[983,650], samples=[dict(metric=name,value=value) for name,count in EXPECTED.items() for _ in range(count)])
                 for browser,value in [('bowser',10),('safari',5)]]
+    def test_base_never_masks_safari_failure(self):
+        candidate, safari = self.runs()
+        base = dict(candidate, browser='base')
+        budgets = {name: dict(max_ratio=1, noise_floor=0) for name in EXPECTED}
+        result, reference = assess_batches([candidate, safari, base], 1, budgets, [], True)
+        self.assertEqual(reference['status'], 'FAIL')
+        self.assertEqual(result['status'], 'FAIL')
+        self.assertEqual(result['comparison'], reference['comparison'])
+        base['rendering'] = dict(focused=False)
+        result, reference = assess_batches([candidate, safari, base], 1, budgets, [], True)
+        self.assertEqual(reference['status'], 'INCOMPLETE')
+        self.assertEqual(result['status'], 'INCOMPLETE')
+
     def test_unfocused_or_unverified_pages_cannot_pass(self):
         for browser in (0, 1):
             for evidence in ({}, dict(focused=False)):
