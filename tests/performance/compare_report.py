@@ -7,6 +7,31 @@ EXPECTED = {'navigation_two_frames_ms': 1, 'dom_content_loaded_ms': 1,
             'scroll_long_frames_percent': 1}
 
 
+def navigation_phases(runs):
+    """Diagnostic medians of paired timestamps, independent of the performance gate."""
+    phases = {}
+    for run in runs:
+        timing = run.get('timing')
+        if not timing or run.get('warmup') or run.get('error'):
+            continue
+        frames = next(sample['value'] for sample in run['samples']
+                      if sample['metric'] == 'navigation_two_frames_ms')
+        points = [
+            ('Receive response', timing['responseEnd']),
+            ('Start script', timing['scriptStart']),
+            ('Build rows', timing['rowsBuilt']),
+            ('Initial layout', timing['layoutReady']),
+            ('Finish DOMContentLoaded', timing['domContentLoadedEventEnd']),
+            ('Reach second frame', frames),
+        ]
+        previous = 0
+        for label, timestamp in points:
+            phases.setdefault(label, {}).setdefault(run['browser'], []).append(timestamp - previous)
+            previous = timestamp
+    return {label: {browser: statistics.median(values) for browser, values in groups.items()}
+            for label, groups in phases.items()}
+
+
 def summarize(runs, expected_runs):
     summary = {}
     for browser in ('bowser', 'safari'):

@@ -16,7 +16,7 @@ import traceback
 import urllib.error
 import urllib.request
 import uuid
-from compare_report import assess
+from compare_report import assess, navigation_phases
 from run import ROOT, ENV, command, stop
 
 
@@ -212,7 +212,8 @@ def main():
     budgets=json.loads(Path(__file__).with_name('safari-budgets.json').read_text())
     assessment=assess(runs,args.runs_per_batch*2,budgets,failures)
     summary=assessment['summary']; comparison=assessment['comparison']; failures=assessment['failures']
-    report=dict(environment=environment,**assessment,
+    phases = navigation_phases(runs) if comparison else {}
+    report=dict(environment=environment,navigation_phases_ms=phases,**assessment,
         scope='Identical local-page rendering only. Native cold startup, tab switching and omnibar input latency are not measured.')
     (output/'report.json').write_text(json.dumps(report,indent=2)+'\n')
     lines=['# Safari / Bowser comparison','',report['scope'],'',
@@ -222,6 +223,11 @@ def main():
         ratio=f"{value['ratio']:.2f}×" if value['ratio'] is not None else '—'
         ranges = [f"{summary[browser][name]['min_run_p95']:.2f}–{summary[browser][name]['max_run_p95']:.2f}" for browser in ('bowser','safari')]
         lines.append(f"| {name} | {value['bowser']:.2f} | {value['safari']:.2f} | {ratio} | {value['limit']:.2f} | {ranges[0]} | {ranges[1]} |")
+    if phases:
+        lines += ['', 'Median time per navigation phase in ms (diagnostic only).', '',
+                  '| Phase | Bowser | Safari |', '|---|---:|---:|']
+        for label, values in phases.items():
+            lines.append(f"| {label} | {values['bowser']:.2f} | {values['safari']:.2f} |")
     lines+=['',report['status'],*failures]
     text='\n'.join(lines)+'\n'; (output/'summary.md').write_text(text); print(text)
     return bool(failures)

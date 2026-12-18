@@ -11,12 +11,14 @@
 <div id="stage"></div>
 <script>
 'use strict';
+const scriptStart = performance.now();
 const stage = document.querySelector('#stage');
 for (let index = 0; index < 1000; index++) {
   const row = document.createElement('article');
   row.innerHTML = `<span>Item ${index}</span><span>Fixed local fixture</span>`;
   stage.append(row);
 }
+const rowsBuilt = performance.now();
 const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
 const token = new URL(location).searchParams.get('token');
 (async () => {
@@ -24,6 +26,7 @@ const token = new URL(location).searchParams.get('token');
     viewport: [innerWidth, innerHeight], fixture: [stage.getBoundingClientRect().width, stage.getBoundingClientRect().height],
     client: [stage.clientWidth, stage.clientHeight],
     devicePixelRatio, visibility: document.visibilityState};
+  const layoutReady = performance.now();
   const sample = (metric, value) => result.samples.push({metric, value});
   try {
     if (document.visibilityState !== 'visible') throw new Error('Benchmark page is hidden');
@@ -53,6 +56,12 @@ const token = new URL(location).searchParams.get('token');
     sample('scroll_long_frames_percent', intervals.filter(v => v > 50).length / intervals.length * 100);
     if (hidden) throw new Error('Page became hidden during measurement');
     document.removeEventListener('visibilitychange', visibility);
+    // Collect diagnostics after the timed work. Keep the two main metrics
+    // on their original clocks and separate the server wait from parsing.
+    result.timing = Object.fromEntries(['fetchStart', 'requestStart', 'responseStart',
+      'responseEnd', 'domInteractive', 'domContentLoadedEventStart', 'domContentLoadedEventEnd',
+      'loadEventEnd'].map(name => [name, navigation[name]]));
+    Object.assign(result.timing, {scriptStart, rowsBuilt, layoutReady});
     result.scrollTop = stage.scrollTop;
     if (stage.scrollTop !== 3840) throw new Error('Fixture did not scroll the expected distance');
   } catch (error) { result.error = String(error); }

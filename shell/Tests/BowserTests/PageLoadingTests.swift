@@ -42,6 +42,23 @@ import XCTest
         XCTAssertFalse(tab.webView.canGoBack)
     }
 
+    func testSwitchBeforeIndicatorDelayDoesNotFlashOnEitherTab() async throws {
+        let server = try BrowserFixtureServer()
+        defer { server.stop() }
+        try await wait { server.origin != nil }
+        let controller = BrowserWindowController(profile: .defaultProfile)
+        defer { controller.window?.close() }
+        let tab = try XCTUnwrap(controller.activeTab)
+        tab.load(urlString: try XCTUnwrap(server.origin) + "/slow-image")
+        try await wait { tab.webView.isLoading }
+        XCTAssertFalse(controller.loadingLine.loading)
+        let second = controller.openTab()
+        XCTAssertTrue(controller.activeTab === second)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertFalse(controller.loadingLine.loading)
+        XCTAssertTrue(controller.loadingLine.isHidden)
+    }
+
     func testLineFollowsActiveTabAndStopsWhenNavigationStops() async throws {
         let server = try BrowserFixtureServer()
         defer { server.stop() }

@@ -1,11 +1,23 @@
 import unittest
-from compare_report import EXPECTED, summarize, gate, assess
+from compare_report import EXPECTED, summarize, gate, assess, navigation_phases
 
 class ComparisonTests(unittest.TestCase):
     def runs(self):
         return [dict(browser=browser, fixture=[1000,650], viewport=[1000,650], visibility='visible', scrollTop=3840,
                      devicePixelRatio=2, client=[983,650], samples=[dict(metric=name,value=value) for name,count in EXPECTED.items() for _ in range(count)])
                 for browser,value in [('bowser',10),('safari',5)]]
+    def test_phase_durations_are_paired_before_taking_medians(self):
+        runs = []
+        for start, built in [(1, 9), (5, 6), (7, 9)]:
+            run = self.runs()[0]
+            run['timing'] = dict(responseEnd=1, scriptStart=start, rowsBuilt=built,
+                                 layoutReady=9, domContentLoadedEventEnd=10)
+            runs.append(run)
+        phases = navigation_phases([*runs, dict(runs[0], warmup=True), dict(runs[0], error='failed')])
+        self.assertEqual(phases['Build rows']['bowser'], 2)
+        self.assertEqual(phases['Reach second frame']['bowser'], 0)
+        self.assertEqual(navigation_phases(self.runs()), {})
+
     def test_complete_over_budget_is_failure_not_incomplete(self):
         budgets = {name: dict(max_ratio=1.25, noise_floor=0) for name in EXPECTED}
         report = assess(self.runs(), 1, budgets)
