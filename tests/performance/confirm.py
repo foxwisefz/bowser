@@ -9,6 +9,7 @@ import sys
 
 from baseline import reference_metrics
 from report import evaluate
+from workloads import groups_for, select
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,6 +18,10 @@ BUDGETS = json.loads((Path(__file__).with_name('budgets.json')).read_text())
 
 def read(path):
     return json.loads(path.read_text())
+
+
+def measured(result):
+    return result[result.get('stat', 'p95')]
 
 
 def relative_failures(report):
@@ -31,17 +36,17 @@ def relative_failures(report):
     for name, result in metrics.items():
         if result['p95'] > BUDGETS[name]['max_p95']:
             raise ValueError(f'{name} exceeds its absolute budget')
-    failed = {name for name, result in metrics.items() if result['p95'] > result['limit']}
+    failed = {name for name, result in metrics.items() if measured(result) > result['limit']}
     if len(report.get('failures', [])) != len(failed):
         raise ValueError('candidate has a failure outside relative budgets')
     return failed
 
 
 def confirmed_regressions(initial, metrics):
-    return initial & {name for name, result in metrics.items() if result['p95'] > result['limit']}
+    return initial & {name for name, result in metrics.items() if measured(result) > result['limit']}
 
 
-def run(source, stage, output, *, root=ROOT, reference=False, base=None):
+def run(source, stage, output, *, root=ROOT, reference=False, base=None, groups=()):
     root = root.resolve()
     actual = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
     if actual != source:
@@ -49,6 +54,8 @@ def run(source, stage, output, *, root=ROOT, reference=False, base=None):
     environment = {**os.environ, 'BOWSER_PERF_SOURCE': source}
     command = [sys.executable, str(root / 'tests/performance/run.py'),
                '--stage', str(stage), '--output', str(output)]
+    for group in groups:
+        command += ['--workload', group]
     if reference:
         command.append('--reference')
     if base:
@@ -75,16 +82,18 @@ def main():
         print(f'Confirmation unavailable: {error}', file=sys.stderr)
         return 1
 
+    groups = groups_for(initial)
+    budgets = select(BUDGETS, groups)
     candidate_output = args.output_root / 'performance-confirm'
     base_output = args.output_root / 'performance-base-confirm'
     # The first pair measures base then candidate. Reverse that order to
     # distinguish a revision effect from runner warming and background load.
-    candidate_status = run(primary['environment']['source'], args.candidate_stage, candidate_output)
+    candidate_status = run(primary['environment']['source'], args.candidate_stage, candidate_output, groups=groups)
     if candidate_status:
         print('Confirmation candidate missed an absolute budget or measurement.', file=sys.stderr)
         return 1
     base_status = run(args.base_source, args.base_stage, base_output,
-                      root=args.base_root, reference=True)
+                      root=args.base_root, reference=True, groups=groups)
     if base_status:
         print('Confirmation reference measurements were incomplete.', file=sys.stderr)
         return 1
@@ -92,11 +101,13 @@ def main():
     candidate = read(candidate_output / 'report.json')
     base = read(base_output / 'report.json')
     try:
-        reference = reference_metrics(base, candidate['environment'], BUDGETS)
+        reference = reference_metrics(base, candidate['environment'], budgets)
         rows = [json.loads(line) for line in (candidate_output / 'samples.jsonl').read_text().splitlines()]
-        metrics, failures = evaluate(rows, BUDGETS, reference)
+        metrics, _ = evaluate(rows, budgets, reference)
         repeated = confirmed_regressions(initial, metrics)
-        if candidate.get('measurement_failures') or not metrics:
+        if candidate.get('measurement_failures') != [] or set(metrics) != set(budgets) or any(
+                result['samples'] < budgets[name]['min_samples'] or result['p95'] > budgets[name]['max_p95']
+                for name, result in metrics.items()):
             raise ValueError('confirmation candidate measurements were incomplete')
     except (ValueError, KeyError) as error:
         print(f'Confirmation invalid: {error}', file=sys.stderr)
@@ -106,10 +117,10 @@ def main():
              'Both pairs use the same runner and unchanged limits. The second pair measures candidate before base.', '',
              '| Metric | First pair candidate / limit | Second pair candidate / limit |',
              '|---|---:|---:|']
-    for name in sorted(initial | {n for n, value in metrics.items() if value['p95'] > value['limit']}):
+    for name in sorted(initial | {n for n, value in metrics.items() if measured(value) > value['limit']}):
         first = primary['metrics'][name]
         second = metrics[name]
-        lines.append(f'| {name} | {first["p95"]:.2f} / {first["limit"]:.2f} | {second["p95"]:.2f} / {second["limit"]:.2f} |')
+        lines.append(f'| {name} ({second["stat"]}) | {measured(first):.2f} / {first["limit"]:.2f} | {measured(second):.2f} / {second["limit"]:.2f} |')
     lines += ['', 'FAIL' if repeated else 'PASS',
               'Repeated regressions: ' + (', '.join(sorted(repeated)) if repeated else 'none')]
     summary = '\n'.join(lines) + '\n'

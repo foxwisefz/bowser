@@ -17,10 +17,10 @@ unlocked; visible WebKit windows are required for paint and animation callbacks.
 
 | Workload | What the interval measures |
 |---|---|
-| Native startup, 3 fresh processes | Spawn the release app to a valid native protocol hello. Includes window/tab creation; excludes backend startup. |
-| Complete browser startup, 3 each | Spawn the app through normal backend bootstrap until 1 or 100 restored tabs are registered. Pages use a refused loopback destination; page paint is measured separately. |
-| Backend startup, 3 fresh processes | Spawn the shipped backend helper to agent socket and initialized fixture mod. Uses a synthetic native peer. |
-| Live backend upgrade, 3 | Candidate preparation to update acknowledgment, with a separate freeze/handoff pause measurement. Checks mod state and native connection survive. |
+| Native startup, 7 fresh processes | Spawn the release app to a valid native protocol hello. Includes window/tab creation; excludes backend startup. |
+| Complete browser startup, 7 each | Spawn the app through normal backend bootstrap until 1 or 100 restored tabs are registered. Pages use a refused loopback destination; page paint is measured separately. |
+| Backend startup, 7 fresh processes | Spawn the shipped backend helper to agent socket and initialized fixture mod. Uses a synthetic native peer. |
+| Live backend upgrade, 7 | Candidate preparation to update acknowledgment, with a separate freeze/handoff pause measurement. Checks mod state and native connection survive. |
 | Offline upgrade, 3 | Verified backup and activation with 32 MiB in 128 persistent files; checks backup, completion and preserved previous pair. Uses minimal bundle/runtime contents; download and app relaunch are excluded. |
 | Live toolbar upgrade, 31 | Verify/load/adopt alternate signed native modules into a visible slot. First adoption of the replacement generation has its own budget; the next 30 alternate already-used generations with a separate main-thread adoption budget. Signature verification normally runs off the main thread. |
 | New tab, 5 | Create, activate and lay out a blank tab. |
@@ -53,7 +53,9 @@ tab restoration and slow readiness replies. Probe files are saved after timing
 ends, including when startup fails.
 
 CI confirms a candidate that fails only a browser revision-relative baseline
-with a second pair on the same runner, measuring candidate before base. The
+with a second pair on the same runner, measuring candidate before base.
+Only groups containing a failed relative metric run again. For example, a
+backend startup miss reruns backend startup and live upgrade on each revision. The
 same relative limit must fail in both pairs to block the change. Absolute
 budget violations, incomplete measurements, and incompatible references fail
 without confirmation. Both pairs and their phase traces are uploaded.
@@ -81,7 +83,7 @@ unchanged 750 ms uncached-navigation and 16.67 ms repeat-adoption caps. First-us
 measurements are required single samples, not discarded warmups; their reported
 p50 and p95 both equal that observation. This separation does not make a 50 ms
 main-thread adoption frame-smooth. All 31 toolbar upgrades also retain the
-750 ms total-upgrade gate. Report schema version 3 identifies these workloads and sample counts.
+750 ms total-upgrade gate. Report schema version 4 identifies these workloads and sample counts.
 For 30 repeat adoptions, nearest-rank p95 is the second-slowest observation.
 The maximum is also reported for every metric; no samples are discarded.
 
@@ -89,12 +91,22 @@ The evaluator uses nearest-rank percentiles. Missing workloads, short runs,
 invalid values, failed behavioral assertions, and exceeded limits all fail.
 Tests are opt-in (`BOWSER_PERF=1`) and run serially in the release configuration.
 
-The Browser performance workflow runs on pull requests, main pushes, and manual
-requests on `macos-26`. It builds the candidate and a pinned base revision,
-then measures both serially in the same job, using identical benchmark fixtures.
-Pull requests use their base SHA, main pushes use the previous main SHA, and
-manual runs use the selected commit's first parent. A missing base commit fails
-explicitly. No timing baseline is restored from another runner's cache.
+Three GitHub workflows use hosted macOS 26 runners. All support manual runs.
+
+* **Correctness** runs the harness tests and browser contract suite on PRs,
+  including drafts.
+* **Native performance** runs when a PR opens ready for review, leaves draft
+  status or receives changes while ready. It measures both revisions serially
+  on one Mac. A merge to main does not trigger a duplicate benchmark.
+* **Safari rendering** runs daily at 02:23 UTC. It reports failures separately
+  from the two PR checks.
+
+PRs pin the base SHA. Scheduled and manual comparisons use the selected
+commit's first parent. A missing base commit fails the job. The nightly job
+warms the main build cache for PRs. The cache key includes the revision, OS,
+architecture, toolchain, build recipe and Swift benchmark sources. Only ad hoc
+stages and their matching test binaries are reused. Measurements are always
+fresh. The desktop release workflow builds independently.
 
 The candidate's performance harness is copied into the disposable CI base source
 checkout; production code and build tools remain at the base revision. Reports
@@ -104,8 +116,10 @@ they never silently disable relative comparisons. A complete reference may
 exceed an absolute budget: its measurements remain usable, but the candidate
 must still pass every absolute cap. Both reports and diagnostics are uploaded.
 
-A regression fails if p95 exceeds both 125% of the base measurement and that
-measurement plus the metric's noise allowance. Absolute budgets always apply.
+A relative regression exceeds both 125% of the base measurement and that
+measurement plus the metric's noise allowance. Startup and live backend upgrade
+compare seven-sample medians. Other metrics compare p95. Absolute p95 limits
+apply to every candidate, including a single slow launch in seven samples.
 Same-runner measurement reduces differences between machines; sequential runs
 can still experience different load, so raw samples remain essential evidence.
 
@@ -205,9 +219,8 @@ metric. The report retains the original limit and records each allowed overage.
 Standalone runs without a base and long-frame percentages have no such margin.
 Incomplete evidence always fails.
 
-The CI performance job runs the comparison on the same hosted Mac after the
-Bowser-only gates, enabling WebDriver on that disposable runner and uploading
-both reports. Raw data, browser/build/OS/CPU details and logs stay in the output
+The nightly workflow enables WebDriver on a disposable hosted Mac and uploads
+the comparison even when a rendering limit fails. Raw data, browser/build/OS/CPU details and logs stay in the output
 directory.
 
 This is a **page-rendering comparison**. It does not compare native cold launch,

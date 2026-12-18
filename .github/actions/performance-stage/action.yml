@@ -1,0 +1,69 @@
+name: Prepare disposable benchmark build
+description: Reuse an exact ad hoc build, never a previous measurement
+inputs:
+  checkout:
+    description: Source directory
+    required: true
+  revision:
+    description: Expected commit
+    required: true
+  destination:
+    description: Stage path under runner temp
+    required: true
+  save:
+    description: Warm this revision for later runs
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - id: key
+      shell: bash
+      working-directory: ${{ inputs.checkout }}
+      env:
+        REVISION: ${{ inputs.revision }}
+        RECIPE: ${{ hashFiles('.github/actions/performance-stage/action.yml', 'shell/Tests/BowserTests/BrowserPerformanceTests.swift', 'shell/Tests/BowserTests/BrowserFixtureServer.swift') }}
+      run: |
+        set -euo pipefail
+        test "$(git rev-parse HEAD)" = "$REVISION"
+        tools=$({ sw_vers; uname -m; xcodebuild -version; swift --version; elixir --version; echo "${ImageVersion:-unknown}"; } | shasum -a 256 | cut -d' ' -f1)
+        echo "key=bowser-perf-$REVISION-$tools-$RECIPE" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@v5
+      id: cache
+      with:
+        path: ${{ runner.temp }}/benchmark-build
+        key: ${{ steps.key.outputs.key }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ inputs.checkout }}
+      env:
+        BOWSER_STAGE_FILE: ${{ runner.temp }}/stage-path
+        BOWSER_SIGN_IDENTITY: '-'
+      run: |
+        set -euo pipefail
+        bin/install --stage-only
+        stage="$RUNNER_TEMP/benchmark-build"
+        mv "$(cat "$BOWSER_STAGE_FILE")" "$stage"
+        mkdir "$stage/benchmarks"
+        for name in A B; do
+          bin/build-native-toolbar "$stage/benchmarks/$name.bundle"
+        done
+        # Compile with SwiftPM's test flags before either revision is timed.
+        swift test --package-path shell -c release list > "$stage/benchmarks/tests.txt"
+        grep -q BrowserPerformanceTests "$stage/benchmarks/tests.txt"
+        rsync -a --exclude='*.dSYM' shell/.build/release/{BowserPackageTests.xctest,libBowserSurfaceKit.dylib,Bowser_Bowser.bundle} "$stage/benchmarks/"
+    - shell: bash
+      run: |
+        set -euo pipefail
+        stage="$RUNNER_TEMP/benchmark-build"
+        codesign --verify --deep --strict "$stage/bundle"
+        test -s "$stage/runtime/VERSION"
+        test -x "$stage/benchmarks/BowserPackageTests.xctest/Contents/MacOS/BowserPackageTests"
+    - uses: actions/cache/save@v5
+      if: inputs.save == 'true' && steps.cache.outputs.cache-hit != 'true'
+      with:
+        path: ${{ runner.temp }}/benchmark-build
+        key: ${{ steps.key.outputs.key }}
+    - shell: bash
+      env:
+        DESTINATION: ${{ inputs.destination }}
+      run: mv "$RUNNER_TEMP/benchmark-build" "$DESTINATION"

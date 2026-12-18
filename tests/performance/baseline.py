@@ -19,6 +19,10 @@ def reference_metrics(previous, environment, budgets):
             raise ValueError(f'Baseline lacks required samples: {name}')
         if type(p95) not in (int, float) or not math.isfinite(p95) or p95 < 0:
             raise ValueError(f'Invalid baseline p95: {name}')
+        if budget.get('relative_stat') == 'p50':
+            median = value.get('p50')
+            if type(median) not in (int, float) or not math.isfinite(median) or not 0 <= median <= p95:
+                raise ValueError(f'Invalid baseline p50: {name}')
     # Reference budget violations do not erase measurements. Candidate absolute
     # caps still apply, even when the base is already slower than the cap.
     return metrics

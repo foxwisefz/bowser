@@ -1,0 +1,72 @@
+name: Safari comparison
+
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: safari-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  safari:
+    name: Safari rendering
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      BOWSER_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm/artifacts
+          key: swift-artifacts-${{ runner.arch }}-${{ hashFiles('shell/Package.swift', 'shell/Package.resolved') }}
+      - name: Install Elixir
+        run: brew install elixir
+      - name: Select pinned base revision
+        id: base
+        run: python3 tests/performance/ci_reference.py
+      - name: Check out base source for measurement
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.base.outputs.sha }}
+          path: .performance-base
+          persist-credentials: false
+      - name: Use identical benchmark workloads for both revisions
+        run: python3 tests/performance/ci_reference.py .performance-base
+      - name: Prepare pinned base
+        uses: ./.github/actions/performance-stage
+        with:
+          checkout: .performance-base
+          revision: ${{ steps.base.outputs.sha }}
+          destination: ${{ runner.temp }}/base-stage
+          save: 'true'
+      - name: Prepare candidate
+        uses: ./.github/actions/performance-stage
+        with:
+          checkout: .
+          revision: ${{ github.sha }}
+          destination: ${{ runner.temp }}/candidate-stage
+          save: 'true'
+      - name: Prepare disposable desktop for the fixed Safari comparison
+        run: |
+          # A visible Dock leaves only 637 CSS pixels in Bowser on 1024×768 runners.
+          defaults write com.apple.dock autohide -bool true
+          if pgrep -x Dock >/dev/null; then killall Dock; fi
+          sudo /usr/bin/safaridriver --enable
+      - name: Compare identical rendering workloads with Safari
+        run: bin/compare-safari --reference-stage "$RUNNER_TEMP/base-stage" --stage "$RUNNER_TEMP/candidate-stage" --output "$RUNNER_TEMP/safari-comparison"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: safari-comparison-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/safari-comparison/
+          retention-days: 14

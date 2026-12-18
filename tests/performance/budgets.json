@@ -1,23 +1,27 @@
 {
   "startup_shell_ready_ms": {
-    "min_samples": 3,
+    "min_samples": 7,
     "max_p95": 3000,
-    "noise_floor": 100
+    "noise_floor": 100,
+    "relative_stat": "p50"
   },
   "startup_backend_ready_ms": {
-    "min_samples": 3,
+    "min_samples": 7,
     "max_p95": 5000,
-    "noise_floor": 200
+    "noise_floor": 200,
+    "relative_stat": "p50"
   },
   "backend_upgrade_total_ms": {
-    "min_samples": 3,
+    "min_samples": 7,
     "max_p95": 4000,
-    "noise_floor": 200
+    "noise_floor": 200,
+    "relative_stat": "p50"
   },
   "backend_upgrade_pause_ms": {
-    "min_samples": 3,
+    "min_samples": 7,
     "max_p95": 800,
-    "noise_floor": 50
+    "noise_floor": 50,
+    "relative_stat": "p50"
   },
   "offline_upgrade_backup_apply_ms": {
     "min_samples": 3,
@@ -80,14 +84,16 @@
     "noise_floor": 50
   },
   "startup_browser_1_tabs_ms": {
-    "min_samples": 3,
+    "min_samples": 7,
     "max_p95": 8000,
-    "noise_floor": 300
+    "noise_floor": 300,
+    "relative_stat": "p50"
   },
   "startup_browser_100_tabs_ms": {
-    "min_samples": 3,
+    "min_samples": 7,
     "max_p95": 10000,
-    "noise_floor": 400
+    "noise_floor": 400,
+    "relative_stat": "p50"
   },
   "native_toolbar_adopt_ms": {
     "min_samples": 30,

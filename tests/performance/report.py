@@ -18,13 +18,17 @@ def evaluate(rows, budgets, baseline=None):
             continue
         p95 = values[math.ceil(len(values) * .95) - 1]
         metrics[name] = dict(samples=len(values), p50=values[math.ceil(len(values) * .5)-1], p95=p95, max=values[-1])
+        stat = budget.get('relative_stat', 'p95') if baseline else 'p95'
         limit = budget['max_p95']
         if baseline and name in baseline:
-            old = baseline[name]['p95']
+            old = baseline[name][stat]
             if not isinstance(old, (int, float)) or not math.isfinite(old) or old < 0:
                 raise ValueError(f'Invalid baseline: {name}')
             limit = min(limit, max(old * 1.25, old + budget['noise_floor']))
-        metrics[name]['limit'] = limit
-        if p95 > limit:
-            failures.append(f'{name}: p95 {p95:.2f} exceeds {limit:.2f}; samples in collection order: ' + ', '.join(f'{value:.2f}' for value in samples[name]))
+        if p95 > budget['max_p95']:
+            stat, limit = 'p95', budget['max_p95']
+        value = metrics[name][stat]
+        metrics[name].update(stat=stat, limit=limit)
+        if value > limit:
+            failures.append(f'{name}: {stat} {value:.2f} exceeds {limit:.2f}; samples in collection order: ' + ', '.join(f'{value:.2f}' for value in samples[name]))
     return metrics, failures
