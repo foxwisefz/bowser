@@ -9,6 +9,23 @@ import XCTest
         override var occlusionState: NSWindow.OcclusionState { visibleForTest ? [.visible] : [] }
     }
 
+    func testComputedPageTintDoesNotMutateTheDocument() async throws {
+        try await withPage { view, _ in
+            view.webView.loadHTMLString("""
+                <body style="background:rgb(12,34,56)">
+                <script>
+                window.insertions = 0;
+                new MutationObserver(list => window.insertions += list.length)
+                  .observe(document.body, { childList: true });
+                </script>
+                """, baseURL: nil)
+            try await wait { view.themeColor != nil }
+            XCTAssertEqual(view.themeColor, EngineView.parseCSSColor("rgb(12, 34, 56)"))
+            let count = try await view.webView.evaluateJavaScript("window.insertions")
+            XCTAssertEqual(count as? Int, 0)
+        }
+    }
+
     func testShiftCommandRRevalidatesCachedSubresources() async throws {
         _ = NSApplication.shared
         let server = try BrowserFixtureServer()

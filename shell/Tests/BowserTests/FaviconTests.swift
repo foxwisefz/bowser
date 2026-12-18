@@ -23,7 +23,11 @@ final class FaviconTests: XCTestCase {
         XCTAssertEqual(view.faviconPath, png.path)
         XCTAssertEqual(view.appIconData, Data([2]))
         XCTAssertNil(view.webView.url)
+        var changes = 0
+        view.onFaviconChange = { changes += 1 }
         view.showCachedFavicon(for: URL(string: "https://uncached.example/"), root: root)
+        view.showCachedFavicon(for: URL(string: "https://uncached.example/next"), root: root)
+        XCTAssertEqual(changes, 1)
         XCTAssertEqual(view.faviconPath, "")
         XCTAssertNil(view.appIconData)
     }

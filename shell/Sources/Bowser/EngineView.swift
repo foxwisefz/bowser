@@ -124,6 +124,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private(set) var webviewId: UInt64 = 0
     var onFaviconChange: (() -> Void)?
     private(set) var faviconPath: String?
+    private var pendingFavicon: Task<Void, Never>?
     private var faviconGeneration = UUID()
     private var iconCandidates: [[String: Any]] = []
     private(set) var faviconICNSPath: String?
@@ -930,6 +931,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func tearDown(archived: Bool = false) {
+        pendingFavicon?.cancel()
+        faviconGeneration = UUID()
         audioObservation?.invalidate()
         audioObservation = nil
         navigationDiagnosticWatchdog?.cancel()
@@ -1292,6 +1295,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
         cancelWebsiteDialog?()
         cancelMediaPermission?()
+        pendingFavicon?.cancel()
         faviconGeneration = UUID()
         iconCandidates = []
         guard failedNavigationURL == nil else { return }
@@ -1355,7 +1359,14 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
             "op": "event", "event": "load_status", "webview": webviewId, "status": 2,
         ])
         sampleThemeColor()
-        captureFavicon()
+        // Cached icons are already visible at commit. Let the page paint
+        // before starting manifest requests, image decoding and canvas work.
+        pendingFavicon?.cancel()
+        pendingFavicon = Task { [weak self, weak webView] in
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            guard let self, let webView, self.webView === webView, !self.isHistoryPage else { return }
+            self.captureFavicon()
+        }
         SiteAppRuntime.shared.pageFinished(self)
         LearnGuideProgress.shared.replay(to: self)
     }
@@ -1528,6 +1539,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func announceFavicon(_ path: String) {
+        // A nonempty file may have been replaced in place.
+        if path.isEmpty && faviconPath == path { return }
         faviconPath = path
         onFaviconChange?()
         BrainBridge.shared.send([
@@ -1543,7 +1556,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     (function () {
       // The chrome band sits directly above the page top — match what's
       // actually rendered there: the topmost element's effective background.
-      var c = "";
+      var c = "", fromMeta = false;
       var el = document.elementFromPoint(window.innerWidth / 2, 2);
       while (el && el !== document.documentElement) {
         var bg = getComputedStyle(el).backgroundColor;
@@ -1553,12 +1566,15 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
       if (!c) {
         var m = document.querySelector('meta[name="theme-color"]');
         c = (m && m.content) || "";
+        fromMeta = !!c;
       }
       if (!c) {
         c = getComputedStyle(document.body).backgroundColor;
         if (!c || c === "rgba(0, 0, 0, 0)")
           c = getComputedStyle(document.documentElement).backgroundColor;
       }
+      // Computed sRGB backgrounds already have the native parser's format.
+      if (!fromMeta && /^rgba?\\(/.test(c)) return c;
       var d = document.createElement("div");
       d.style.color = c;
       document.body.appendChild(d);
@@ -1569,10 +1585,13 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     """
 
     private func sampleThemeColor() {
-        webView.evaluateJavaScript(Self.themeProbe) { [weak self] value, _ in
+        let generation = resourceNavigation
+        webView.evaluateJavaScript(Self.themeProbe, in: nil, in: .defaultClient) { [weak self] result in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                self.themeColor = Self.parseCSSColor(value as? String)
+                guard let self, self.resourceNavigation == generation else { return }
+                let color = Self.parseCSSColor((try? result.get()) as? String)
+                guard color != self.themeColor else { return }
+                self.themeColor = color
                 self.onThemeColor?(self.themeColor)
             }
         }
