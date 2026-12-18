@@ -93,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             controller.restoreFullscreen()
             SiteAppRuntime.shared.start(configuration, controller: controller)
         } else if pendingExternalURLs.isEmpty {
-            openWindow()
+            openWindow(showBlankPrompt: !Self.hasSavedTabs(in: BowserPaths.home))
         } else {
             let urls = pendingExternalURLs
             pendingExternalURLs.removeAll()
@@ -329,8 +329,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// The webview the user is looking at — the opener for anything they open.
     var currentWebviewId: UInt64? { currentController?.activeTab?.webviewId }
 
+    // Only the initial window can be filled by Session.rebuild. Avoid building
+    // and focusing the command palette just to tear it down at first commit.
+    static func hasSavedTabs(in home: URL) -> Bool {
+        let file = home.appendingPathComponent("session.json")
+        guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size <= 2_000_000, let data = try? Data(contentsOf: file),
+              let session = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let tabs = session["tabs"] as? [[String: Any]] else { return false }
+        return tabs.contains { tab in
+            guard let url = tab["url"] as? String else { return false }
+            return url.hasPrefix("https://") || url.hasPrefix("http://") || url.hasPrefix("file:")
+        }
+    }
+
     @discardableResult
-    func openWindow(profile requested: Profile? = nil) -> BrowserWindowController {
+    func openWindow(profile requested: Profile? = nil, showBlankPrompt: Bool = true) -> BrowserWindowController {
         let profile = SiteAppConfiguration.current.map { Profile.find($0.profile) } ?? requested ?? Profile.main
         let isFirstWindowForProfile = !BrowserWindowController.all.contains { $0.profile.id == profile.id }
         // The controller brings its own first tab and emits tab_opened.
@@ -341,7 +355,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // resurrecting window is about to display the restored session and
         // the palette popping over the freeze-frame breaks the illusion
         // (bowser-browser-xl8).
-        if !controller.isResurrecting, let tab = controller.activeTab {
+        if showBlankPrompt, !controller.isResurrecting, let tab = controller.activeTab {
             CommandBar.shared.show(for: controller, invocation: .newTab(tab))
         }
         if isFirstWindowForProfile { controller.restoreFullscreen() }

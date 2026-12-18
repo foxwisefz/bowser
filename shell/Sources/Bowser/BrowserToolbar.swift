@@ -26,6 +26,7 @@ import AppKit
     private var capturing = false
     private var theme = ShellTheme.native
     private var blankAddress = true
+    private var locationSymbol: String?
     private(set) var revealed = false
 
     func trackTitlebar(in window: NSWindow) {
@@ -109,6 +110,14 @@ import AppKit
     }
 
     private func setRevealed(_ show: Bool) {
+        // A theme can reinsert the controls while the toolbar is detached.
+        // Pinned controls must be visible even if AppKit skips the animation.
+        if show && theme.showNavigation {
+            revealed = true
+            controls.alphaValue = 1
+            location.backdrop.alphaValue = 1
+            return
+        }
         guard revealed != show else { return }
         revealed = show
         NSAnimationContext.runAnimationGroup { context in
@@ -199,29 +208,38 @@ import AppKit
         let parsed = url.flatMap(URL.init(string:))
         let blank = (url ?? "").isEmpty || url == "about:blank"
         let symbol: String
+        let display: String
         if blank {
             symbol = "magnifyingglass"
-            location.title = "Search or enter an address"
+            display = "Search or enter an address"
         } else if url == EngineView.historyURL {
             symbol = "clock"
-            location.title = "History"
+            display = "History"
         } else if let parsed, parsed.isFileURL {
             symbol = "doc"
-            location.title = parsed.lastPathComponent.isEmpty ? parsed.path : parsed.lastPathComponent
+            display = parsed.lastPathComponent.isEmpty ? parsed.path : parsed.lastPathComponent
         } else if let host = parsed?.host {
             symbol = "globe"
             let scheme = parsed?.scheme?.lowercased()
             let prefix = scheme == "https" ? "" : scheme.map { $0 + "://" } ?? ""
-            location.title = prefix + host + (parsed?.port.map { ":\($0)" } ?? "")
+            display = prefix + host + (parsed?.port.map { ":\($0)" } ?? "")
         } else {
             symbol = "doc"
-            location.title = parsed?.scheme == "data" ? "Data URL" : (url ?? title)
+            display = parsed?.scheme == "data" ? "Data URL" : (url ?? title)
         }
-        blankAddress = blank
-        updateTint()
-        location.toolTip = blank ? "Search or enter an address (⌘L)"
+        if display != location.title { location.title = display }
+        if blankAddress != blank || locationSymbol == nil {
+            blankAddress = blank
+            updateTint()
+        }
+        let tooltip = blank ? "Search or enter an address (⌘L)"
             : [title, url].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+        if location.toolTip != tooltip { location.toolTip = tooltip }
         location.setAccessibilityValue(blank ? "" : url)
+        // A path or title change doesn't need a fresh symbol and toolbar layout.
+        let nextSymbol = symbol == "globe" && icon != nil ? nil : symbol
+        if let nextSymbol, locationSymbol == nextSymbol { return }
+        locationSymbol = nextSymbol
         let favicon = symbol == "globe" ? icon?.copy() as? NSImage : nil
         let image = favicon ?? NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 12, weight: .medium))

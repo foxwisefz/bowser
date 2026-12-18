@@ -199,10 +199,31 @@ import XCTest
                 "layout_ms": (layoutEnd - activationEnd) * 1000,
                 "phases_ms": diagnostic(controller, key: "lastActivationTimings")])
         }
-        for target in tabs.prefix(samples) {
+        // Five observations make nearest-rank p95 identical to the maximum.
+        // Cycle the loaded tabs, leaving the last tab as a stable switch origin.
+        for index in 0..<30 {
+            let target = tabs[index % (tabs.count - 1)]
+            weak var oldPage = target.webView
+            let expectedURL = try XCTUnwrap(target.webView.url)
             controller.activate(tabs.last!)
-            let slept = await target.sleepIfSafe()
-            XCTAssertTrue(slept)
+            // A restored WebKit process may still be settling when detached.
+            // Poll only the untimed sleep precondition. A failed setup must
+            // never contribute an already-loaded switch to the wake samples.
+            let deadline = ProcessInfo.processInfo.systemUptime + 5
+            var attempts = 0
+            while !target.isSleeping {
+                attempts += 1
+                if await target.sleepIfSafe() { break }
+                guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            guard target.isSleeping, target.currentURLString == expectedURL.absoluteString else {
+                XCTFail("Wake sample \(index): tab \(target.webviewId) failed sleep setup after \(attempts) checks")
+                return
+            }
+            // A sleeping tab must actually release the original WKWebView.
+            // Otherwise this measures concurrent teardown and resurrection.
+            try await wait { oldPage == nil }
             let start = ProcessInfo.processInfo.systemUptime
             try await timed("sleeping_tab_mount_ms") {
                 controller.activate(target)
@@ -211,7 +232,10 @@ import XCTest
             }
             try await wait { target.hasRenderedContent }
             try record("sleeping_tab_first_content_ms", (ProcessInfo.processInfo.systemUptime - start) * 1000)
-            try trace("Sleeping tab phases", ["webview": target.webviewId,
+            // Keep completion checks outside the time to first visible content.
+            try await wait { !target.webView.isLoading }
+            XCTAssertEqual(target.webView.url, expectedURL)
+            try trace("Sleeping tab phases", ["sample": index, "sleep_checks": attempts, "webview": target.webviewId,
                 "activation_ms": diagnostic(controller, key: "lastActivationTimings"),
                 "navigation_ms": diagnostic(target, key: "navigationTimings")])
         }

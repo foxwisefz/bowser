@@ -124,6 +124,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     private(set) var webviewId: UInt64 = 0
     var onFaviconChange: (() -> Void)?
     private(set) var faviconPath: String?
+    private var pendingPageMetadata: Task<Void, Never>?
     private var faviconGeneration = UUID()
     private var iconCandidates: [[String: Any]] = []
     private(set) var faviconICNSPath: String?
@@ -244,7 +245,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         // Element fullscreen reparents the web view into WebKit's own window.
         // Only size it while this container owns it; otherwise a background
         // layout pass overwrites the fullscreen viewport with the inline size.
-        guard webView.superview === self else { return }
+        guard webView.superview === self, webView.frame != bounds else { return }
         webView.frame = bounds
     }
 
@@ -295,7 +296,6 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         webviewId = Self.nextId
         Self.nextId += 1
         Self.live[webviewId] = self
-        audioObservation = TabAudioObservation(webView, id: webviewId)
 
         pageRelay.view = self
         registerRelay()
@@ -305,6 +305,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func bindWebView() {
+        audioObservation = TabAudioObservation(webView, id: webviewId)
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
@@ -658,6 +659,11 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         requestedURL = currentURLString
         let configuration = original.configuration
         let zoom = original.pageZoom
+        // Retire document-bound work before the replacement view can receive it.
+        pendingPageMetadata?.cancel()
+        faviconGeneration = UUID()
+        resourceNavigation = UUID()
+        audioObservation?.invalidate()
         urlObservation = nil; titleObservation = nil; mediaObservations = []
         original.navigationDelegate = nil; original.uiDelegate = nil
         original.stopLoading()
@@ -930,6 +936,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func tearDown(archived: Bool = false) {
+        pendingPageMetadata?.cancel()
+        faviconGeneration = UUID()
         audioObservation?.invalidate()
         audioObservation = nil
         navigationDiagnosticWatchdog?.cancel()
@@ -1292,6 +1300,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
         cancelWebsiteDialog?()
         cancelMediaPermission?()
+        pendingPageMetadata?.cancel()
         faviconGeneration = UUID()
         iconCandidates = []
         guard failedNavigationURL == nil else { return }
@@ -1315,6 +1324,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         navigationDiagnosticTrace.commit(navigation)
         if isKept { keptPage.update(webView, kept: true) }
         historyNavigationCommitted = true
+        if let url = webView.url, url.absoluteString != "about:blank" {
+            CommandBar.shared.pageCommitted(in: self)
+        }
         let typedHost = typedNavigation?.navigation === navigation ? typedNavigation?.host : nil
         typedNavigation = nil
         historyController.navigationChanged(self, typedHost: typedHost)
@@ -1343,19 +1355,21 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         revealPageContent()
         historyController.recordVisit(self)
         guard failedNavigationURL == nil else { return }
-        if downloadableResource == nil {
-            let generation = resourceNavigation
-            webView.evaluateJavaScript(ResourceDownload.embeddedPDFScript, in: nil, in: .defaultClient) { [weak self] result in
-                guard let self, self.resourceNavigation == generation,
-                      case .success(let source as String) = result else { return }
-                self.downloadableResource = ResourceDownload(embeddedURL: source)
-            }
-        }
         BrainBridge.shared.send([
             "op": "event", "event": "load_status", "webview": webviewId, "status": 2,
         ])
-        sampleThemeColor()
-        captureFavicon()
+        // Paint the page before probing its DOM and starting icon fetches.
+        // Cached icons and direct downloads are already available at commit.
+        pendingPageMetadata?.cancel()
+        pendingPageMetadata = Task { [weak self, weak webView] in
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard let self, let webView, self.webView === webView, !self.isHistoryPage else { return }
+            self.sampleThemeColor()
+            self.detectEmbeddedPDF()
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard self.webView === webView, !self.isHistoryPage else { return }
+            self.captureFavicon()
+        }
         SiteAppRuntime.shared.pageFinished(self)
         LearnGuideProgress.shared.replay(to: self)
     }
@@ -1528,6 +1542,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func announceFavicon(_ path: String) {
+        // A nonempty file may have been replaced in place.
+        if path.isEmpty && faviconPath == path { return }
         faviconPath = path
         onFaviconChange?()
         BrainBridge.shared.send([
@@ -1543,7 +1559,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     (function () {
       // The chrome band sits directly above the page top — match what's
       // actually rendered there: the topmost element's effective background.
-      var c = "";
+      var c = "", fromMeta = false;
       var el = document.elementFromPoint(window.innerWidth / 2, 2);
       while (el && el !== document.documentElement) {
         var bg = getComputedStyle(el).backgroundColor;
@@ -1553,12 +1569,15 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
       if (!c) {
         var m = document.querySelector('meta[name="theme-color"]');
         c = (m && m.content) || "";
+        fromMeta = !!c;
       }
       if (!c) {
         c = getComputedStyle(document.body).backgroundColor;
         if (!c || c === "rgba(0, 0, 0, 0)")
           c = getComputedStyle(document.documentElement).backgroundColor;
       }
+      // Computed sRGB backgrounds already have the native parser's format.
+      if (!fromMeta && /^rgba?\\(/.test(c)) return c;
       var d = document.createElement("div");
       d.style.color = c;
       document.body.appendChild(d);
@@ -1568,11 +1587,25 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     })()
     """
 
+    private func detectEmbeddedPDF() {
+        if downloadableResource == nil {
+            let generation = resourceNavigation
+            webView.evaluateJavaScript(ResourceDownload.embeddedPDFScript, in: nil, in: .defaultClient) { [weak self] result in
+                guard let self, self.resourceNavigation == generation,
+                      case .success(let source as String) = result else { return }
+                self.downloadableResource = ResourceDownload(embeddedURL: source)
+            }
+        }
+    }
+
     private func sampleThemeColor() {
-        webView.evaluateJavaScript(Self.themeProbe) { [weak self] value, _ in
+        let generation = resourceNavigation
+        webView.evaluateJavaScript(Self.themeProbe, in: nil, in: .defaultClient) { [weak self] result in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                self.themeColor = Self.parseCSSColor(value as? String)
+                guard let self, self.resourceNavigation == generation else { return }
+                let color = Self.parseCSSColor((try? result.get()) as? String)
+                guard color != self.themeColor else { return }
+                self.themeColor = color
                 self.onThemeColor?(self.themeColor)
             }
         }

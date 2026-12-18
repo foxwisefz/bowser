@@ -168,6 +168,11 @@ import XCTest
         presentation.updateLocation(url: "https://example.com/a?b=2", title: "An example", icon: nil)
         XCTAssertEqual(presentation.location.title, "example.com")
         XCTAssertEqual(presentation.location.accessibilityValue() as? String, "https://example.com/a?b=2")
+        let globe = try XCTUnwrap(presentation.location.image)
+        presentation.updateLocation(url: "https://example.com/next", title: "Next", icon: nil)
+        XCTAssertTrue(presentation.location.image === globe)
+        XCTAssertEqual(presentation.location.toolTip, "Next\nhttps://example.com/next")
+        XCTAssertEqual(presentation.location.accessibilityValue() as? String, "https://example.com/next")
         presentation.location.performClick(nil)
         XCTAssertEqual(clicks, 1)
         for (address, expected) in [

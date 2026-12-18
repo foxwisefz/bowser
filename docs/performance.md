@@ -29,7 +29,7 @@ unlocked; visible WebKit windows are required for paint and animation callbacks.
 | Cold navigation, 5 | Fresh webview in the initialized store and uncached loopback URL to native page reveal (visible layout, with load-finish fallback). |
 | Cached tab, 5 | Mount a deferred fresh webview to native page reveal; assert no extra HTTP request. |
 | Loaded tab switch, 30 | Activate and lay out tabs in an eight-tab loaded session. |
-| Sleeping tab, 5 | Mount with cached preview/loading cover, then separately wait for native page reveal. |
+| Sleeping tab, 30 | Cycle through seven tabs from a fixed eighth tab. Measure mount and native page reveal separately, then verify the restored URL after loading finishes. |
 | Omnibar, 30 | Query 1,000 tab candidates and produce suggestions. |
 | Scroll, 120 frames | Animation-frame intervals during programmatic scrolling of a local page. |
 
@@ -168,6 +168,11 @@ when testing finishes. Safari uses its isolated WebDriver windows; Bowser uses
 a uniquely identified disposable app and home with the shipped backend. Neither
 adapter closes personal browser windows or connects to the installed Bowser.
 
+Both windows use the primary display’s available desktop area, up to 1200×900
+points. CI auto-hides the Dock on its disposable runner. Local runs leave the
+Dock alone. If the page reports clipping, make room for a 1000×650 CSS-pixel
+viewport plus browser controls before retrying.
+
 The default order is Safari, Bowser, Bowser, Safari, with one unmeasured warmup
 and five measured navigations per batch: ten runs per browser. Both load the
 same no-store HTML from one loopback server. All compared intervals come from
@@ -175,7 +180,9 @@ same no-store HTML from one loopback server. All compared intervals come from
 round-trip latency is excluded. The scrolling/layout surface has identical
 1000×650 CSS-pixel bounds; the report also checks matching inner content sizes
 (scrollbars may consume space), display scale, visibility, and scroll distance.
-A hidden page, clipped viewport, missing result, or incomplete sample set fails.
+Both pages must have keyboard focus throughout every measured run. An overlay
+can leave a page visible while taking its focus. A hidden or unfocused page,
+clipped viewport, missing result, or incomplete sample set fails.
 
 The report compares:
 
@@ -190,8 +197,13 @@ p95s, retaining each run and its range in the artifacts. Adjacent frames are not
 treated as independent benchmark runs. `safari-budgets.json` enforces a 25%
 Safari-relative allowance plus a metric-specific absolute noise allowance;
 long-frame rate may exceed Safari by at most two percentage points. Both
-thresholds must be exceeded to fail a timing metric. These initial allowances
-are explicit reviewable budgets, not statistical confidence intervals.
+thresholds must be exceeded to fail a timing metric. CI adds two pinned base batches
+at the midpoint with `--reference-stage`, using the same Safari samples for both
+revisions. A timing up to 1 ms above its limit can pass only when the base
+also exceeds that limit and the candidate matches or beats the base on that
+metric. The report retains the original limit and records each allowed overage.
+Standalone runs without a base and long-frame percentages have no such margin.
+Incomplete evidence always fails.
 
 The CI performance job runs the comparison on the same hosted Mac after the
 Bowser-only gates, enabling WebDriver on that disposable runner and uploading
