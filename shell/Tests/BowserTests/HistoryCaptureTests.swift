@@ -208,8 +208,19 @@ import XCTest
         XCTAssertEqual(post["appearance"] as? String, "X post")
         XCTAssertEqual((post["image"] as? [String: Any])?["width"] as? Int, 40)
         XCTAssertEqual(recorder.records.count, 1)
-        _ = try await web.evaluateJavaScript("scrollTo(0,960)")
+        // A warning should switch off crops without stopping dwell on recycled rows.
+        _ = try await run(web, "__bowserHistory.setImages(false)")
+        _ = try await web.evaluateJavaScript("document.querySelector('a').href='/jane/status/4'")
         for _ in 0..<100 where recorder.records.count < 2 { try await Task.sleep(for: .milliseconds(40)) }
+        XCTAssertEqual(recorder.records.last?["url"] as? String, "https://x.com/jane/status/4")
+        XCTAssertTrue(recorder.records.last?["image"] is NSNull)
+        _ = try await run(web, "__bowserHistory.setImages(true)")
+        _ = try await web.evaluateJavaScript("document.querySelector('a').href='/jane/status/5'")
+        for _ in 0..<100 where recorder.records.count < 3 { try await Task.sleep(for: .milliseconds(40)) }
+        XCTAssertEqual(recorder.records.last?["url"] as? String, "https://x.com/jane/status/5")
+        XCTAssertEqual((recorder.records.last?["image"] as? [String: Any])?["width"] as? Int, 40)
+        _ = try await web.evaluateJavaScript("scrollTo(0,960)")
+        for _ in 0..<200 where recorder.records.count < 4 { try await Task.sleep(for: .milliseconds(40)) }
         XCTAssertEqual(recorder.records.last?["url"] as? String, "https://x.com/test/status/3")
         _ = try await run(web, "__bowserHistory.stop()")
     }

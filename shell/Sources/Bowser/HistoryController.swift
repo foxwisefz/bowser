@@ -39,7 +39,9 @@ fileprivate struct HistoryPreferences: Codable {
     private var timer: Timer?
     private var subscriptions: Set<AnyCancellable> = []
     private var pressure: DispatchSourceMemoryPressure?
-    private var memoryLimited = false
+    private var memoryPressure: DispatchSource.MemoryPressureEvent = .normal
+    private var captureErrors: [String: String] = [:]
+    private var captureRetry = Date.distantPast
     private var wasResourceLimited = false
     private var retryAfter = Date.distantPast
     private var workerError: String?
@@ -93,8 +95,7 @@ fileprivate struct HistoryPreferences: Codable {
         let source = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
         source.setEventHandler { [weak self] in
             guard let self, let source = self.pressure else { return }
-            self.memoryLimited = !source.data.contains(.normal)
-            self.refresh()
+            self.updatePressure(source.data)
         }
         source.resume(); pressure = source
         startTimerIfNeeded()
@@ -134,11 +135,19 @@ fileprivate struct HistoryPreferences: Codable {
     func downloadModel() { HistoryModelDownload.shared.download() }
     func showSettings() { SettingsWindow.shared.show(select: "history") }
     func showBrowser() { (NSApp.delegate as? AppDelegate)?.openHistory(forProfile: selectedProfile) }
-    var isResourceLimited: Bool {
-        memoryLimited || ProcessInfo.processInfo.thermalState == .serious || ProcessInfo.processInfo.thermalState == .critical
-        || CaptureMode.shared.isEnabled || EngineView.live.values.contains {
-            $0.webView.cameraCaptureState != .none || $0.webView.microphoneCaptureState != .none
-        }
+    func updatePressure(_ event: DispatchSource.MemoryPressureEvent) {
+        memoryPressure = event.contains(.normal) ? .normal : event
+        refresh()
+    }
+    var isResourceLimited: Bool { memoryPressure.contains(.warning) || pauseReason != nil }
+    var canCaptureText: Bool { pauseReason == nil }
+    fileprivate func captureNotice(profile: String?, recalling: Bool) -> String? {
+        if let profile, preferences[profile]?.enabled != true { return "Visit recording is off" }
+        if recalling, let profile, preferences[profile]?.recall == false { return "Recall is off" }
+        if let error = profile.flatMap({ captureErrors[$0] }) { return error }
+        if let reason = pauseReason { return "Capture paused because " + reason }
+        if memoryPressure.contains(.warning) { return "Text only · Low memory" }
+        return nil
     }
     func permits(profile: String, url: String) -> Bool {
         guard let pref = preferences[profile], pref.enabled else { return false }
@@ -211,7 +220,7 @@ fileprivate struct HistoryPreferences: Codable {
     private var pauseReason: String? {
         if EngineView.live.values.contains(where: { $0.webView.cameraCaptureState != .none || $0.webView.microphoneCaptureState != .none }) { return "a camera or microphone is in use" }
         if CaptureMode.shared.isEnabled { return "screen capture mode is on" }
-        if memoryLimited { return "memory pressure is high" }
+        if memoryPressure.contains(.critical) { return "memory pressure is critical" }
         if ProcessInfo.processInfo.thermalState == .serious || ProcessInfo.processInfo.thermalState == .critical { return "the Mac is under thermal pressure" }
         return nil
     }
@@ -226,6 +235,8 @@ fileprivate struct HistoryPreferences: Codable {
         if let recordingIssue { message = recordingIssue }
         else if !enabled { message = "Visit recording is off for this profile. Saved history is still available." }
         else if let reason = pauseReason { message = "Visits keep saving. Content capture and visual search are paused because \(reason)." }
+        else if let error = captureErrors[profile] { message = error }
+        else if memoryPressure.contains(.warning) { message = "Saving text only. Images and AI indexing will resume when memory pressure drops." }
         else if isDownloading { message = "Visits keep saving. Downloading the visual search model." }
         else if let error = HistoryModelDownload.shared.error { message = error }
         else if let workerError { message = workerError }
@@ -236,12 +247,25 @@ fileprivate struct HistoryPreferences: Codable {
         let anyEnabled = preferences.values.contains(where: \.enabled)
         if !anyEnabled { timer?.invalidate(); timer = nil }
         let limited = isResourceLimited
-        if limited { stopCapture(); pending.removeAll(); if !wasResourceLimited { worker.stop() } }
+        if !canCaptureText { stopCapture(); pending.removeAll() }
+        if limited && !wasResourceLimited {
+            worker.stop()
+            for index in pending.indices { pending[index].1.image = nil }
+        }
+        if limited != wasResourceLimited {
+            objectWillChange.send()
+            if let captureID, let view = EngineView.live[captureID] {
+                // Keep the same token and visibility timers across pressure changes.
+                view.webView.callAsyncJavaScript("globalThis.__bowserHistory?.setImages(images)",
+                    arguments: ["images": !limited && preferences[view.profileId]?.images == true],
+                    in: nil, in: HistoryCapture.world) { _ in }
+            }
+        }
         wasResourceLimited = limited
         let browser = anyEnabled ? BrowserWindowController.all.first { $0.window?.isKeyWindow == true && $0.window?.isMiniaturized != true } : nil
         let view = browser?.activeTab.flatMap { canRecordVisits($0) ? $0 : nil }
         if let view { recordVisit(view) }
-        if !limited, NSApp.isActive, let view, !view.isSleeping, !view.isHistoryPage,
+        if canCaptureText, NSApp.isActive, let view, !view.isSleeping, !view.isHistoryPage,
            suppressedPages[view.webviewId] != view.webView.url?.absoluteString,
            !view.webView.isLoading,
            let url = view.webView.url?.absoluteString, permits(profile: view.profileId, url: url) {
@@ -251,14 +275,14 @@ fileprivate struct HistoryPreferences: Codable {
                 view.webView.evaluateJavaScript(HistoryCapture.script, in: nil, in: HistoryCapture.world) { [weak self, weak view] result in
                     guard let self, let view, self.token == expectedToken, case .success = result else { return }
                     view.webView.callAsyncJavaScript("globalThis.__bowserHistory?.start(token,images,recall)",
-                        arguments: ["token": expectedToken, "images": self.preferences[view.profileId]?.images ?? true,
+                        arguments: ["token": expectedToken, "images": !self.isResourceLimited && self.preferences[view.profileId]?.images == true,
                                     "recall": self.preferences[view.profileId]?.recall != false && view.webView.url.map { HistoryPolicy.allowsFeed($0, gmail: self.preferences[view.profileId]?.gmail == true) } == true], in: nil, in: HistoryCapture.world) { _ in }
                 }
             }
         } else { stopCapture() }
         if !limited, let view { capturePreview(view) }
         refreshStatus()
-        if !limited { drain() }
+        if canCaptureText { drain() }
         if Date().timeIntervalSince(lastWork) > 30 && !processing { worker.stop() }
     }
     /// One bounded preview per committed page, only after it settles in the foreground.
@@ -297,7 +321,7 @@ fileprivate struct HistoryPreferences: Codable {
         captureID = nil; captureURL = ""; token = ""
     }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame, !isResourceLimited,
+        guard message.frameInfo.isMainFrame, canCaptureText,
               let id = captureID, let view = EngineView.live[id], message.webView === view.webView,
               NSApp.isActive, view.usesPersistentDataStore, !view.isSleeping, !view.isHistoryPage,
               BrowserWindowController.host(of: id)?.window?.isKeyWindow == true,
@@ -321,7 +345,7 @@ fileprivate struct HistoryPreferences: Codable {
             let record = HistoryRecord(url: url, title: raw["title"] as? String ?? "", text: text, appearance: raw["appearance"] as? String ?? "")
             // An image without alt text has content only after its crop finishes.
             guard record.validated(requireContent: !(raw["image"] is [String: Any])) != nil else { continue }
-            if !local, preferences[profile]?.images == true, let rect = raw["image"] as? [String: Any], let src = rect["src"] as? String,
+            if !isResourceLimited, !local, preferences[profile]?.images == true, let rect = raw["image"] as? [String: Any], let src = rect["src"] as? String,
                let x = rect["x"] as? Double, let y = rect["y"] as? Double, let width = rect["width"] as? Double, let height = rect["height"] as? Double,
                [x,y,width,height].allSatisfy(\.isFinite), width >= (post ? 24 : 100), height >= (post ? 24 : 80), x >= 0, y >= 0,
                x+width <= view.webView.bounds.width, y+height <= view.webView.bounds.height {
@@ -329,17 +353,17 @@ fileprivate struct HistoryPreferences: Codable {
                 configuration.rect = CGRect(x: x, y: y, width: width, height: height)
                 configuration.snapshotWidth = post ? 96 : 384; configuration.afterScreenUpdates = false
                 view.webView.callAsyncJavaScript(HistoryCapture.validateImage, arguments: ["rect": ["x": x, "y": y, "width": width, "height": height], "src": src], in: nil, in: HistoryCapture.world) { [weak self, weak view] validation in
-                    guard let self, let view, self.token == expected, !self.isResourceLimited,
+                    guard let self, let view, self.token == expected, self.canCaptureText,
                           NSApp.isActive, view.webView.url?.absoluteString == self.captureURL,
                           BrowserWindowController.host(of: id)?.window?.isKeyWindow == true,
                           BrowserWindowController.host(of: id)?.activeTab === view else { return }
-                    guard case .success(let valid as Bool) = validation, valid else { self.enqueue(record, profile: profile); return }
+                    guard !self.isResourceLimited, case .success(let valid as Bool) = validation, valid else { self.enqueue(record, profile: profile); return }
                     view.webView.takeSnapshot(with: configuration) { [weak self, weak view] image, _ in
                     guard let self, let view, self.token == expected, view.webView.url?.absoluteString == self.captureURL,
                           NSApp.isActive, BrowserWindowController.host(of: id)?.window?.isKeyWindow == true,
-                          BrowserWindowController.host(of: id)?.activeTab === view, !self.isResourceLimited, self.permits(profile: profile, url: record.url) else { return }
+                          BrowserWindowController.host(of: id)?.activeTab === view, self.canCaptureText, self.permits(profile: profile, url: record.url) else { return }
                     var captured = record
-                    if let cgImage = image?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                    if !self.isResourceLimited, let cgImage = image?.cgImage(forProposedRect: nil, context: nil, hints: nil),
                        let bytes = NSBitmapImageRep(cgImage: cgImage).representation(using: .jpeg, properties: [.compressionFactor: 0.65]), bytes.count <= 128_000 { captured.image = bytes }
                     self.enqueue(captured, profile: profile)
                     }
@@ -347,22 +371,48 @@ fileprivate struct HistoryPreferences: Codable {
             } else { enqueue(record, profile: profile) }
         }
     }
-    private func enqueue(_ record: HistoryRecord, profile: String) {
-        guard record.validated() != nil, permits(profile: profile, url: record.url) else { return }
+    func enqueue(_ record: HistoryRecord, profile: String) {
+        guard canCaptureText, record.validated() != nil, permits(profile: profile, url: record.url) else { return }
         if pending.count >= 48 { pending.removeFirst() }
         pending.append((profile, record)); drain()
     }
     private func drain() {
-        guard !processing, !isResourceLimited, Date() >= retryAfter else { return }
-        let next = pending.isEmpty ? nil : pending.removeFirst()
-        let profile = next?.0 ?? indexCounts.first(where: { $0.value > 0 && preferences[$0.key]?.enabled == true })?.key
-        guard let profile, preferences[profile]?.enabled == true, next != nil || modelReady else { return }
-        let request = next.map { HistoryRequest("capture", profile: profile, record: $0.1, days: preferences[profile]?.days ?? 90) }
-            ?? HistoryRequest("index", profile: profile, days: preferences[profile]?.days ?? 90)
+        guard !processing, canCaptureText else { return }
+        if !pending.isEmpty {
+            guard Date() >= captureRetry else { return }
+            let (profile, value) = pending.removeFirst()
+            let generation = revision
+            processing = true
+            Task {
+                defer { processing = false; if !pending.isEmpty { drain() } }
+                guard revision == generation, canCaptureText, permits(profile: profile, url: value.url) else { return }
+                var record = value
+                if isResourceLimited { record.image = nil }
+                guard record.validated() != nil else { return }
+                do {
+                    let stats = try await repository.capture(profile: profile, value: record,
+                        days: preferences[profile]?.days ?? 90, generation: generation)
+                    guard revision == generation else { return }
+                    captureErrors.removeValue(forKey: profile)
+                    updateStats(stats, profile: profile)
+                } catch {
+                    guard revision == generation, canCaptureText else { return }
+                    captureErrors[profile] = "Content couldn’t be saved. Retrying…"
+                    captureRetry = Date().addingTimeInterval(10)
+                    if pending.count < 48 { pending.insert((profile, record), at: 0) }
+                    refreshStatus()
+                }
+            }
+            return
+        }
+        guard !isResourceLimited, Date() >= retryAfter, modelReady,
+              let profile = indexCounts.first(where: { $0.value > 0 && preferences[$0.key]?.enabled == true })?.key else { return }
+        let request = HistoryRequest("index", profile: profile, days: preferences[profile]?.days ?? 90)
         processing = true; lastWork = Date()
         let generation = revision
         Task {
             defer { processing = false; if !pending.isEmpty { drain() } }
+            guard revision == generation, !isResourceLimited else { return }
             do {
                 let response = try await worker.send(request)
                 guard revision == generation else { return }
@@ -584,8 +634,12 @@ fileprivate struct HistoryPreferences: Codable {
     var status: String { source.status(for: selectedProfile) }
     var storageText: String { source.storage(for: selectedProfile).0 }
     var storageWarning: String? { source.storage(for: selectedProfile).1 }
+    var captureNotice: String? {
+        source.captureNotice(profile: allProfiles ? nil : selectedProfile, recalling: recalling)
+    }
     var lastSaved: Date? {
-        allProfiles ? source.profileStats.values.compactMap(\.lastVisit).max() : source.profileStats[selectedProfile]?.lastVisit
+        let date: KeyPath<HistoryStats, Date?> = recalling ? \.lastEncounter : \.lastVisit
+        return allProfiles ? source.profileStats.values.compactMap { $0[keyPath: date] }.max() : source.profileStats[selectedProfile]?[keyPath: date]
     }
     func open(_ item: HistorySearchItem) {
         if !allProfiles && nearby == nil {

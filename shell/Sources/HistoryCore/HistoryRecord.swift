@@ -58,8 +58,10 @@ public struct HistoryStats: Codable, Sendable {
     public var capacityCleanup: HistoryCapacityCleanup?
     public var visits: Int?
     public var lastVisit: Date?
-    public init(records: Int, bytes: Int64, pending: Int, capacityCleanup: HistoryCapacityCleanup? = nil, visits: Int? = nil, lastVisit: Date? = nil) {
+    public var lastEncounter: Date?
+    public init(records: Int, bytes: Int64, pending: Int, capacityCleanup: HistoryCapacityCleanup? = nil, visits: Int? = nil, lastVisit: Date? = nil, lastEncounter: Date? = nil) {
         self.records = records; self.bytes = bytes; self.pending = pending; self.capacityCleanup = capacityCleanup; self.visits = visits; self.lastVisit = lastVisit
+        self.lastEncounter = lastEncounter
     }
     public var capacityState: HistoryCapacityState {
         if let capacityCleanup, capacityCleanup.removedCount > 0 { return .trimmed(capacityCleanup) }

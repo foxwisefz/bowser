@@ -56,6 +56,7 @@ public protocol HistoryPresentation: HistoryDisplay {
     var siteFilter: String { get set }
     var hasMore: Bool { get }
     var lastSaved: Date? { get }
+    var captureNotice: String? { get }
     var results: [HistorySearchItem] { get }
     var isSearching: Bool { get }
     func open(_ item: HistorySearchItem)

@@ -28,6 +28,15 @@ public actor HistoryRepository {
         try store.visit(id: id, record: value, typedHost: typedHost); try store.prune(days: days)
         return try store.stats()
     }
+    /// Commit captures independently of the embedding process. Unindexed rows
+    /// are picked up by nextUnindexed when the model can run again.
+    public func capture(profile: String, value: HistoryRecord, days: Int, generation: Int) throws -> HistoryStats? {
+        guard accepts(profile, generation: generation) else { return nil }
+        let store = try store(profile)
+        try store.ingest(value)
+        try store.prune(days: days)
+        return try store.stats()
+    }
     public func preview(profile: String, id: String, data: Data, days: Int, generation: Int) throws -> HistoryStats? {
         guard accepts(profile, generation: generation) else { return nil }
         let store = try store(profile)

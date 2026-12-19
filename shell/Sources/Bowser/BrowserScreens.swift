@@ -1096,7 +1096,12 @@ struct HistoryScreen: View {
         let label: String = {
             if issue { return "Visits aren’t saving" }
             if !model.allProfiles && !model.enabled { return "Visit recording is off" }
-            if let saved = model.lastSaved { return "Last saved \(saved.formatted(.relative(presentation: .named)))" }
+            if let notice = model.captureNotice { return notice }
+            if let saved = model.lastSaved {
+                let kind = model.recalling ? "Last item" : "Last visit"
+                return "\(kind) saved \(saved.formatted(.relative(presentation: .named)))"
+            }
+            if model.recalling { return "No items saved yet" }
             return model.allProfiles ? "History on this Mac" : "Waiting for the first visit"
         }()
         return Button { showStatus.toggle() } label: {
@@ -1113,7 +1118,7 @@ struct HistoryScreen: View {
                     if model.allProfiles {
                         Text("Recording and storage are managed separately for each profile.")
                     } else { Text(model.status); Text(model.storageText).foregroundStyle(.secondary) }
-                    if let saved = model.lastSaved { Text("Last visit saved \(saved.formatted(date: .abbreviated, time: .standard))").foregroundStyle(.secondary) }
+                    if let saved = model.lastSaved { Text("\(model.recalling ? "Last item" : "Last visit") saved \(saved.formatted(date: .abbreviated, time: .standard))").foregroundStyle(.secondary) }
                 }.font(.callout).padding(16).frame(width: 310, alignment: .leading)
             }
     }

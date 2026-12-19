@@ -187,11 +187,12 @@ public final class HistoryStore {
         guard cleanupStep == SQLITE_ROW || cleanupStep == SQLITE_DONE else { throw Failure.database }
         let notice = cleanupStep == SQLITE_ROW ? HistoryCapacityCleanup(removedCount: Int(sqlite3_column_int64(cleanup, 0)), lastRemovedAt: Date(timeIntervalSince1970: sqlite3_column_double(cleanup, 1))) : nil
         let bytes = try fileSize()
-        let visits = try statement("SELECT (SELECT COUNT(*) FROM visits), (SELECT MAX(seen) FROM visits)")
+        let visits = try statement("SELECT (SELECT COUNT(*) FROM visits), (SELECT MAX(seen) FROM visits), (SELECT MAX(seen) FROM encounters)")
         defer { sqlite3_finalize(visits) }
         guard sqlite3_step(visits) == SQLITE_ROW else { throw Failure.database }
         let last = sqlite3_column_type(visits, 1) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(visits, 1))
-        return HistoryStats(records: Int(sqlite3_column_int(stmt, 0)), bytes: bytes, pending: Int(sqlite3_column_int(stmt, 1)), capacityCleanup: notice, visits: Int(sqlite3_column_int(visits, 0)), lastVisit: last)
+        let encounter = sqlite3_column_type(visits, 2) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(visits, 2))
+        return HistoryStats(records: Int(sqlite3_column_int(stmt, 0)), bytes: bytes, pending: Int(sqlite3_column_int(stmt, 1)), capacityCleanup: notice, visits: Int(sqlite3_column_int(visits, 0)), lastVisit: last, lastEncounter: encounter)
     }
     public func nextUnindexed() throws -> HistoryRecord? {
         let stmt = try statement("SELECT url,title,text,appearance,seen,image FROM records WHERE model IS NULL OR model != ? ORDER BY seen DESC LIMIT 1")
