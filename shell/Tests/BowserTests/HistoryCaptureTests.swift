@@ -163,7 +163,7 @@ import XCTest
         }
     }
 
-    func testRecallRequiresDwellAndTracksRecycledPosts() async throws {
+    private func feedFixture() async throws -> (WKWebView, NSWindow, HistoryRecorder) {
         _ = NSApplication.shared
         let recorder = HistoryRecorder(), config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -172,8 +172,9 @@ import XCTest
         let window = NSWindow(contentRect: web.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = web
-        window.orderFront(nil)
-        defer { window.orderOut(nil); window.contentView = nil }
+        // Keep WebKit rendering while XCTest is not the frontmost application.
+        window.center()
+        window.orderFrontRegardless()
         web.loadHTMLString("""
         <body style="height:2200px">
         <article data-testid="tweet" style="height:160px">
@@ -194,6 +195,12 @@ import XCTest
         _ = try await run(web, HistoryCapture.script)
         // XCTest windows are not foreground browser windows. Simulate a visible main frame in the isolated world.
         _ = try await run(web, "Object.defineProperty(document, 'visibilityState', {value:'visible'})")
+        return (web, window, recorder)
+    }
+
+    func testRecallRequiresDwellAndTracksRecycledPosts() async throws {
+        let (web, window, recorder) = try await feedFixture()
+        defer { window.orderOut(nil); window.contentView = nil }
         _ = try await run(web, "__bowserHistory.start('recall',true)")
         try await Task.sleep(for: .milliseconds(300))
         _ = try await web.evaluateJavaScript("""
@@ -208,6 +215,27 @@ import XCTest
         XCTAssertEqual(post["appearance"] as? String, "X post")
         XCTAssertEqual((post["image"] as? [String: Any])?["width"] as? Int, 40)
         XCTAssertEqual(recorder.records.count, 1)
+        let visible = try await web.evaluateJavaScript("""
+        (() => {
+          const next = document.querySelectorAll('article')[1];
+          next.scrollIntoView({block:'center',behavior:'instant'});
+          const rect = next.getBoundingClientRect();
+          return rect.top >= 0 && rect.bottom <= innerHeight &&
+            next.contains(document.elementFromPoint(innerWidth/2, rect.top + rect.height/2));
+        })()
+        """)
+        XCTAssertEqual(visible as? Bool, true)
+        for _ in 0..<100 where recorder.records.count < 2 { try await Task.sleep(for: .milliseconds(40)) }
+        XCTAssertEqual(recorder.records.last?["url"] as? String, "https://x.com/test/status/3")
+        _ = try await run(web, "__bowserHistory.stop()")
+    }
+
+    func testRecallSwitchesImageCaptureWithoutRestartingFeed() async throws {
+        let (web, window, recorder) = try await feedFixture()
+        defer { window.orderOut(nil); window.contentView = nil }
+        _ = try await run(web, "__bowserHistory.start('recall',true)")
+        for _ in 0..<100 where recorder.records.isEmpty { try await Task.sleep(for: .milliseconds(40)) }
+        XCTAssertEqual(recorder.records.first?["url"] as? String, "https://x.com/jane/status/1")
         // A warning should switch off crops without stopping dwell on recycled rows.
         _ = try await run(web, "__bowserHistory.setImages(false)")
         _ = try await web.evaluateJavaScript("document.querySelector('a').href='/jane/status/4'")
@@ -219,9 +247,6 @@ import XCTest
         for _ in 0..<100 where recorder.records.count < 3 { try await Task.sleep(for: .milliseconds(40)) }
         XCTAssertEqual(recorder.records.last?["url"] as? String, "https://x.com/jane/status/5")
         XCTAssertEqual((recorder.records.last?["image"] as? [String: Any])?["width"] as? Int, 40)
-        _ = try await web.evaluateJavaScript("scrollTo(0,960)")
-        for _ in 0..<200 where recorder.records.count < 4 { try await Task.sleep(for: .milliseconds(40)) }
-        XCTAssertEqual(recorder.records.last?["url"] as? String, "https://x.com/test/status/3")
         _ = try await run(web, "__bowserHistory.stop()")
     }
 
