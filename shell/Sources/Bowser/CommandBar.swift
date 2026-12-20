@@ -141,10 +141,13 @@ import BowserSurfaceKit
     }
     var isVisible: Bool { panel?.isVisible == true }
 
-    // Also handle File → Close Tab when the menu dispatches directly.
-    func handleCloseTab() -> Bool {
-        guard panel?.isKeyWindow == true else { return false }
-        state.closeSelectedTab()
+    var isKey: Bool { panel?.isKeyWindow == true }
+
+    // Intercept before WebKit and the File menu can target the underlying page.
+    func handleCloseShortcut(_ event: NSEvent) -> Bool {
+        guard isKey, event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+              event.charactersIgnoringModifiers?.lowercased() == "w" else { return false }
+        _ = panel?.performKeyEquivalent(with: event)
         return true
     }
 

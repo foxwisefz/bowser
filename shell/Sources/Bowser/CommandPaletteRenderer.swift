@@ -450,6 +450,7 @@ struct PaletteRequest {
   }
 
   func controlTextDidChange(_ obj: Notification) {
+    cancelClose()
     model.selected = 0
     model.results = []
     if let prompt = modPrompt { model.modScope.update(prompt) } else { model.modScope.cancel() }
@@ -508,12 +509,65 @@ struct PaletteRequest {
         return name
     }
 
+    // AppKit may consume the key-up of a Command equivalent. Check the
+    // physical chord for the duration of this gesture only.
+    var closeKeysDown: (UInt16) -> Bool = { code in
+        let flags = CGEventSource.flagsState(.combinedSessionState)
+        return flags.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl]) == .maskCommand
+            && CGEventSource.keyState(.combinedSessionState, key: code)
+    }
+    private var closeTask: Task<Void, Never>?
+    private weak var closingRow: CommandResultRow?
+
+    private func cancelClose() {
+        guard closeTask != nil else { return }
+        closeTask?.cancel()
+        closeTask = nil
+        closingRow?.closeProgress = 0
+        closingRow = nil
+        updateFooter()
+    }
+
+    private func beginClose(keyCode: UInt16) {
+        cancelClose()
+        let index = table.selectedRow
+        guard results.indices.contains(index), let tab = results[index].tab, !results[index].isLockedTab,
+              window?.isKeyWindow == true else { return }
+        let start = ProcessInfo.processInfo.systemUptime
+        closeTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                guard self.window?.isKeyWindow == true, self.closeKeysDown(keyCode),
+                      self.table.selectedRow == index, self.results.indices.contains(index),
+                      self.results[index].tab?.id == tab.id, !self.results[index].isLockedTab,
+                      let row = self.table.rowView(atRow: index, makeIfNecessary: true) as? CommandResultRow,
+                      !row.visibleRect.isEmpty else {
+                    self.cancelClose()
+                    return
+                }
+                if self.closingRow !== row {
+                    self.closingRow?.closeProgress = 0
+                    self.closingRow = row
+                }
+                let fraction = (ProcessInfo.processInfo.systemUptime - start) / 0.65
+                if fraction >= 1 {
+                    self.cancelClose()
+                    self.model.closeTab(tab.id)
+                    return
+                }
+                row.closeProgress = fraction
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+            }
+        }
+        updateFooter()
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
             // Never pass a repeat or a non-tab selection through to the window behind us.
             if !event.isARepeat, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true {
-                model.closeSelectedTab()
+                beginClose(keyCode: event.keyCode)
             }
             return true
         }
@@ -548,6 +602,7 @@ struct PaletteRequest {
     }
 
     private func changeScope(_ scope: CommandPaletteState.Scope) {
+        cancelClose()
         guard scope != model.scope else { return }
         model.scope = scope
         model.selected = 0
@@ -653,6 +708,7 @@ struct PaletteRequest {
         needsLayout = true
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
+        if !refreshing { cancelClose() }
         if results.indices.contains(table.selectedRow) {
             if !refreshing { userSelected = true }
             model.selected = table.selectedRow
@@ -664,6 +720,7 @@ struct PaletteRequest {
         if footer.stringValue != text { footer.stringValue = text }
     }
     private func footerText() -> String {
+        if closeTask != nil { return "Release to cancel" }
         let selected = results.indices.contains(table.selectedRow) ? results[table.selectedRow] : nil
         if predictionCommand(selected) != nil { return "↩  Check list    ⌥↩  Hide for 14 days" }
         if let live = selected?.live {
@@ -693,7 +750,7 @@ struct PaletteRequest {
         if !empty.isHidden { return "Esc  Close" }
         if let selected, selected.tab != nil {
             let keys = bounds.width >= 520 || createMod.isHidden ? "↑↓  Select     " : ""
-            return keys + "↩  Switch tab" + (selected.isLockedTab ? "     Locked" : "     ⌘W  Close tab")
+            return keys + "↩  Switch tab" + (selected.isLockedTab ? "     Locked" : "     Hold ⌘W to close")
         }
         if showsFilters && model.scope == .all && createMod.isHidden && bounds.width >= 480 {
             return "↑↓  Select     ↩  " + action + "     ⇥  Filter" + (!model.query.isEmpty && action != "Open in new tab" ? "     ⌘↩  Open typed text" : "")
@@ -825,7 +882,10 @@ struct PaletteRequest {
         cell.configure(title: title, detail: detail, badge: badge, image: image, symbol: symbol, color: color,
                        match: result.tab != nil || result.history != nil ? result.query : "")
         if let tab = result.tab, !result.isLockedTab {
-            cell.setCloseAction(title: title) { [weak model] in model?.closeTab(tab.id) }
+            cell.setCloseAction(title: title) { [weak self] in
+                self?.cancelClose()
+                self?.model.closeTab(tab.id)
+            }
         } else {
             cell.setCloseAction(title: "", action: nil)
         }
@@ -852,12 +912,20 @@ struct PaletteRequest {
 
 private final class CommandResultRow: NSTableRowView {
   var heading = false
+  var closeProgress: CGFloat = 0 { didSet { needsDisplay = true } }
   override func drawSelection(in dirtyRect: NSRect) {
     var row = bounds
     if heading { row.size.height -= 25; if isFlipped { row.origin.y += 25 } }
     let outline = NSBezierPath(roundedRect: row.insetBy(dx: 2, dy: 1), xRadius: 8, yRadius: 8)
     NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
     outline.fill()
+    if closeProgress > 0 {
+        let track = row.insetBy(dx: 10, dy: 3)
+        let y = isFlipped ? track.maxY - 3 : track.minY
+        let bar = NSRect(x: track.minX, y: y, width: track.width * closeProgress, height: 3)
+        NSColor.systemRed.setFill()
+        NSBezierPath(roundedRect: bar, xRadius: 1.5, yRadius: 1.5).fill()
+    }
     if NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
         NSColor.controlAccentColor.setStroke()
         outline.stroke()
@@ -931,7 +999,7 @@ private final class PaletteCell: NSTableCellView {
     func setCloseAction(title: String, action: (() -> Void)?) {
         closeAction = action
         closeButton.isHidden = action == nil
-        closeButton.toolTip = action == nil ? nil : "Close tab (⌘W)"
+        closeButton.toolTip = action == nil ? nil : "Close tab (hold ⌘W)"
         closeButton.setAccessibilityLabel("Close tab " + title)
         needsLayout = true
     }

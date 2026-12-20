@@ -33,7 +33,7 @@ final class CommandBarTests: XCTestCase {
       timestamp: 0, windowNumber: 0, context: nil, characters: "w", charactersIgnoringModifiers: "w",
       isARepeat: false, keyCode: 13))
     XCTAssertTrue(renderer.performKeyEquivalent(with: commandW))
-    XCTAssertEqual(closed, [99302, 99301])
+    XCTAssertEqual(closed, [99302])
     state.selected = 2
     XCTAssertTrue(try button(2).isHidden)
     XCTAssertTrue(renderer.performKeyEquivalent(with: commandW))
@@ -42,10 +42,10 @@ final class CommandBarTests: XCTestCase {
     state.refresh()
     XCTAssertTrue(try button(0).isHidden)
     XCTAssertTrue(renderer.performKeyEquivalent(with: commandW))
-    XCTAssertEqual(closed, [99302, 99301])
+    XCTAssertEqual(closed, [99302])
   }
 
-  @MainActor func testCommandWClosesOnlyHighlightedTabAndPreservesPaletteQuery() async throws {
+  @MainActor func testHoldingCommandWClosesOnlyHighlightedTabAndPreservesPaletteQuery() async throws {
     _ = NSApplication.shared
     let owner = BrowserWindowController(profile: .defaultProfile)
     let bar = CommandBar.shared
@@ -70,17 +70,37 @@ final class CommandBarTests: XCTestCase {
       let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
         timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: "w", charactersIgnoringModifiers: "w",
         isARepeat: repeating, keyCode: 13))
-      XCTAssertTrue(panel.performKeyEquivalent(with: event))
+      XCTAssertTrue(bar.handleCloseShortcut(event))
     }
-    try pressW(repeating: true)
-    XCTAssertEqual(owner.tabs.count, 2)
+    let renderer = try XCTUnwrap(field.delegate as? CommandPaletteRenderer)
+    var down = true
+    renderer.closeKeysDown = { _ in down }
+    func holdW() async throws {
+      down = true
+      try pressW()
+      try await Task.sleep(for: .milliseconds(100))
+      renderer.model.refresh() // Late results can redraw the same tab mid-gesture.
+      try await Task.sleep(for: .milliseconds(700))
+      down = false
+    }
+    panel.contentView?.layoutSubtreeIfNeeded()
     try pressW()
+    try await Task.sleep(for: .milliseconds(100))
+    XCTAssertEqual(owner.tabs.count, 2)
+    down = false
+    try await Task.sleep(for: .milliseconds(650))
+    XCTAssertEqual(owner.tabs.count, 2)
+    down = true
+    try pressW(repeating: true)
+    try await Task.sleep(for: .milliseconds(700))
+    XCTAssertEqual(owner.tabs.count, 2)
+    try await holdW()
     XCTAssertTrue(bar.isVisible)
     XCTAssertEqual(field.stringValue, "studio")
     XCTAssertFalse(bar.results.contains { $0.tab?.id == background.webviewId })
     XCTAssertTrue(owner.activeTab === active)
     XCTAssertEqual(owner.tabs.count, 1)
-    try pressW()
+    try await holdW()
     XCTAssertEqual(owner.tabs.count, 1)
 
     // Searching can also surface the current tab. Its replacement should
@@ -94,7 +114,7 @@ final class CommandBarTests: XCTestCase {
     field.stringValue = "current"
     field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
     XCTAssertEqual(bar.results.first?.tab?.id, current.webviewId)
-    try pressW()
+    try await holdW()
     XCTAssertTrue(owner.activeTab === replacement)
     XCTAssertTrue(bar.isVisible)
     XCTAssertEqual(field.stringValue, "current")
@@ -105,7 +125,7 @@ final class CommandBarTests: XCTestCase {
     field.stringValue = "final"
     field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
     XCTAssertEqual(bar.results.first?.tab?.id, replacement.webviewId)
-    try pressW()
+    try await holdW()
     XCTAssertTrue(owner.tabs.isEmpty)
     XCTAssertFalse(bar.isVisible)
   }
