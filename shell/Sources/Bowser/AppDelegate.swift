@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var browserStarting = false
     private(set) var isTerminating = false
     private var pendingExternalURLs: [URL] = []
+    private let whatsNew = WhatsNewWindow()
+    @objc private func showChanges(_ sender: Any?) { whatsNew.show() }
     private let archivedTabsWindow = ArchivedTabsWindow()
     private lazy var externalProfilePicker = ExternalProfilePicker { [weak self] urls, profile in
         guard let self else { return }
@@ -100,6 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             openExternalURLs(urls)
         }
         if SiteAppConfiguration.current == nil {
+            whatsNew.didLaunch()
             SiteAppHub.shared.start()
             TabAppBundle.upgradeSavedApps()
             siteTerminationObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -746,8 +749,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         profileMenu = menus.profiles; viewMenu = menus.mods
         rebuildProfileMenu(); rebuildModMenuItems()
         if SiteAppConfiguration.current == nil, let menu = menus.main.items.first?.submenu {
+            let notes = NSMenuItem(title: "What’s New in Bowser…", action: #selector(showChanges(_:)), keyEquivalent: "")
+            notes.target = self
+            menu.insertItem(notes, at: min(2, menu.items.count))
             let guide = NSMenuItem(title: "Your First Mod…", action: #selector(openFirstModGuide(_:)), keyEquivalent: "")
-            guide.target = self; menu.insertItem(guide, at: min(2, menu.items.count))
+            guide.target = self; menu.insertItem(guide, at: min(3, menu.items.count))
         }
         NSApp.windowsMenu = menus.windows; NSApp.mainMenu = menus.main
     }

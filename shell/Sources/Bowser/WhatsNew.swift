@@ -1,0 +1,131 @@
+import AppKit
+import SwiftUI
+
+enum ReleaseNotes {
+    struct Highlight: Identifiable {
+        let id: String
+        let title: String
+        let detail: String
+        // Last stable build without this change. Builds are UTC timestamps.
+        let after: UInt64
+    }
+
+    // Newest first. Keep older entries for users who skip a release.
+    static let highlights = [
+        Highlight(id: "sparkles", title: "Catch up after an update",
+                  detail: "See what changed the first time you open a new version. Revisit these notes anytime from the Bowser menu.",
+                  after: 20261220104725),
+        Highlight(id: "xmark.rectangle", title: "Close tabs right from ⌘K",
+                  detail: "Select a tab and hold ⌘W as the bar fills. Release early to cancel, or click × to close immediately.",
+                  after: 20261218174147)
+    ]
+
+    static func changes(since build: UInt64) -> [Highlight] {
+        highlights.filter { build <= $0.after }
+    }
+
+    // The updater keeps the replaced bundle next to the new one. This lets
+    // the first release with notes recognize upgrades from older versions.
+    static func previousBuild(for bundle: URL) -> UInt64? {
+        let url = bundle.appendingPathExtension("previous").appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: url),
+              let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              info["CFBundleIdentifier"] as? String == "com.foxwiseai.bowser",
+              info["BowserChannel"] as? String != "staging",
+              let number = info["CFBundleVersion"] as? String else { return nil }
+        return UInt64(number)
+    }
+
+    static func recordLaunch(build: UInt64, previous: @autoclosure () -> UInt64?,
+                             defaults: UserDefaults) -> UInt64? {
+        let key = "releaseNotes.highestStableBuild"
+        guard build > 0 else { return nil }
+        let last = defaults.string(forKey: key).flatMap(UInt64.init) ?? previous() ?? build
+        defaults.set(String(max(last, build)), forKey: key)
+        return last > 0 && last < build ? last : nil
+    }
+}
+
+@MainActor
+final class WhatsNewWindow {
+    private(set) var panel: NSPanel?
+    private var upgradedFrom: UInt64?
+
+    func didLaunch(info: [String: Any]? = Bundle.main.infoDictionary,
+                   siteApp: Bool = SiteAppConfiguration.current != nil,
+                   defaults: UserDefaults = .standard) {
+        guard !SourceBuildPolicy.community, !siteApp,
+              info?["BowserChannel"] as? String == "stable",
+              info?["BowserPreservedProduction"] as? Bool != true,
+              let number = info?["CFBundleVersion"] as? String, let build = UInt64(number) else { return }
+        upgradedFrom = ReleaseNotes.recordLaunch(build: build, previous: ReleaseNotes.previousBuild(for: Bundle.main.bundleURL),
+                                                defaults: defaults)
+        if upgradedFrom != nil { show(automatic: true) }
+    }
+
+    func show(automatic: Bool = false) {
+        if let panel, panel.isVisible { panel.makeKeyAndOrderFront(nil); return }
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        let changes = ReleaseNotes.changes(since: automatic ? (upgradedFrom ?? 0) : 0)
+        let panel = NSPanel(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView],
+                            backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.title = "What’s New in Bowser"
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isMovableByWindowBackground = true
+        panel.isFloatingPanel = false
+        let content = NSHostingView(rootView: WhatsNewView(version: version, automatic: automatic,
+            changes: Array((changes.isEmpty ? ReleaseNotes.highlights : changes).prefix(3)),
+            recent: changes.isEmpty, dismiss: { [weak panel] in panel?.close() }))
+        panel.contentView = content
+        panel.setContentSize(content.fittingSize)
+        panel.center()
+        self.panel = panel
+        if automatic { panel.orderFront(nil) } else { panel.makeKeyAndOrderFront(nil) }
+    }
+}
+
+private struct WhatsNewView: View {
+    let version: String
+    let automatic: Bool
+    let changes: [ReleaseNotes.Highlight]
+    let recent: Bool
+    let dismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(spacing: 12) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 52, height: 52)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(automatic ? "Bowser updated" : "What’s New in Bowser").font(.title.bold())
+                    Text("Version \(version)").foregroundStyle(.secondary)
+                }
+            }
+            Divider()
+            if recent { Text("Recent highlights").font(.headline) }
+            ForEach(changes) { change in
+                HStack(alignment: .top, spacing: 14) {
+                    Image(systemName: change.id).font(.title2).foregroundStyle(Color.accentColor)
+                        .frame(width: 26).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(change.title).font(.headline)
+                        Text(change.detail).foregroundStyle(.secondary).lineSpacing(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            Divider()
+            HStack {
+                Button("See all changes ↗") {
+                    dismiss()
+                    let url = BowserAPI.guide.deletingLastPathComponent().appendingPathComponent("changes")
+                    (NSApp.delegate as? AppDelegate)?.openTab(url: url.absoluteString)
+                }.buttonStyle(.link)
+                Spacer()
+                Button("Done", action: dismiss).keyboardShortcut(.defaultAction).controlSize(.large)
+            }
+        }
+        .padding(28).padding(.top, 8).frame(width: 440).fixedSize(horizontal: false, vertical: true)
+    }
+}

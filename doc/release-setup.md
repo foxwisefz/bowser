@@ -22,6 +22,13 @@ belong only in the private services repository.
 
 ## Publish
 
+Before releasing, add user-facing highlights to `ReleaseNotes.highlights` in
+`shell/Sources/Bowser/WhatsNew.swift`. Set each `after` to the build number of
+the last published stable release. Keep the list newest first. Bowser shows
+up to three changes since the previous launch, with a link to the full
+changelog. Builds without new entries label the existing notes as recent
+highlights.
+
 In Actions, select **Build desktop release**, then **Run workflow** on `main`.
 The workflow derives a version and build identity from the current UTC date and
 source commit, verifies release contracts, builds the application and runtime,
