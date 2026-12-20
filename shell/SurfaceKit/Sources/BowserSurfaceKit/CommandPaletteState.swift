@@ -65,6 +65,7 @@ public struct Result: Equatable {
     public var active: UInt64?
     public var tabs: () -> [TabCandidate] = { [] }
     public var commands: () -> [String: String] = { [:] }
+    public var closeTab: (UInt64) -> Void = { _ in }
     public var choose: (Result) -> Void = { _ in }
     public var command: (String) -> Void = { _ in }
     public var dismiss: () -> Void = {}

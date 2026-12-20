@@ -5,6 +5,131 @@ import BowserSurfaceKit
 @testable import Bowser
 
 final class CommandBarTests: XCTestCase {
+  @MainActor func testCloseTabButtonTargetsItsOwnRowAndCommandWProtectsLockedAndNonTabResults() throws {
+    _ = NSApplication.shared
+    let state = CommandPaletteState()
+    state.query = "studio"
+    state.scope = .tabs
+    let tabs = [UInt64(99301), 99302, 99303].map {
+      CommandBar.TabCandidate(id: $0, title: "Studio", url: "https://studio.test/", profile: "default")
+    }
+    SurfaceServices.shared.keptTabs.insert(tabs[2].id)
+    defer { SurfaceServices.shared.keptTabs.remove(tabs[2].id) }
+    state.tabs = { tabs }
+    var closed: [UInt64] = []
+    state.closeTab = { closed.append($0) }
+    state.choose = { _ in XCTFail("Close must not activate a result") }
+    let renderer = CommandPaletteRenderer(state: state)
+    renderer.activateScreen()
+    func button(_ row: Int) throws -> NSButton {
+      let cell = try XCTUnwrap(renderer.tableView(NSTableView(), viewFor: nil, row: row))
+      return try XCTUnwrap(cell.subviews.first { $0.identifier?.rawValue == "palette-close-tab" } as? NSButton)
+    }
+    let second = try button(1)
+    XCTAssertFalse(second.isHidden)
+    second.performClick(nil)
+    XCTAssertEqual(closed, [99302])
+    let commandW = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+      timestamp: 0, windowNumber: 0, context: nil, characters: "w", charactersIgnoringModifiers: "w",
+      isARepeat: false, keyCode: 13))
+    XCTAssertTrue(renderer.performKeyEquivalent(with: commandW))
+    XCTAssertEqual(closed, [99302])
+    state.selected = 2
+    XCTAssertTrue(try button(2).isHidden)
+    XCTAssertTrue(renderer.performKeyEquivalent(with: commandW))
+    state.scope = .history
+    state.historyResults = [.init(id: "visit", url: tabs[0].url, title: "Studio", snippet: "", seen: Date(), image: nil)]
+    state.refresh()
+    XCTAssertTrue(try button(0).isHidden)
+    XCTAssertTrue(renderer.performKeyEquivalent(with: commandW))
+    XCTAssertEqual(closed, [99302])
+  }
+
+  @MainActor func testHoldingCommandWClosesOnlyHighlightedTabAndPreservesPaletteQuery() async throws {
+    _ = NSApplication.shared
+    let owner = BrowserWindowController(profile: .defaultProfile)
+    let bar = CommandBar.shared
+    defer { bar.hide(); owner.window?.close() }
+    let active = try XCTUnwrap(owner.activeTab)
+    let background = owner.openTab(activate: false)
+    background.webView.loadHTMLString("<title>Studio fixture</title>", baseURL: URL(string: "https://studio.test"))
+    for _ in 0..<100 where background.webView.title != "Studio fixture" {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    bar.show(for: owner)
+    let panel = try XCTUnwrap(NSApp.windows.first { $0 is NSPanel && ($0 as? BrowserOwnedPanel)?.browserOwner === owner })
+    func editor(_ view: NSView) -> NSTextField? {
+      if let field = view as? NSTextField, field.isEditable { return field }
+      return view.subviews.lazy.compactMap(editor).first
+    }
+    let field = try XCTUnwrap(editor(try XCTUnwrap(panel.contentView)))
+    field.stringValue = "studio"
+    field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+    XCTAssertEqual(bar.results.first?.tab?.id, background.webviewId)
+    func pressW(repeating: Bool = false) throws {
+      let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+        timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: "w", charactersIgnoringModifiers: "w",
+        isARepeat: repeating, keyCode: 13))
+      XCTAssertTrue(bar.handleCloseShortcut(event))
+    }
+    let renderer = try XCTUnwrap(field.delegate as? CommandPaletteRenderer)
+    var down = true
+    renderer.closeKeysDown = { _ in down }
+    func holdW() async throws {
+      down = true
+      try pressW()
+      try await Task.sleep(for: .milliseconds(100))
+      renderer.model.refresh() // Late results can redraw the same tab mid-gesture.
+      try await Task.sleep(for: .milliseconds(700))
+      down = false
+    }
+    panel.contentView?.layoutSubtreeIfNeeded()
+    try pressW()
+    try await Task.sleep(for: .milliseconds(100))
+    XCTAssertEqual(owner.tabs.count, 2)
+    down = false
+    try await Task.sleep(for: .milliseconds(650))
+    XCTAssertEqual(owner.tabs.count, 2)
+    down = true
+    try pressW(repeating: true)
+    try await Task.sleep(for: .milliseconds(700))
+    XCTAssertEqual(owner.tabs.count, 2)
+    try await holdW()
+    XCTAssertTrue(bar.isVisible)
+    XCTAssertEqual(field.stringValue, "studio")
+    XCTAssertFalse(bar.results.contains { $0.tab?.id == background.webviewId })
+    XCTAssertTrue(owner.activeTab === active)
+    XCTAssertEqual(owner.tabs.count, 1)
+    try await holdW()
+    XCTAssertEqual(owner.tabs.count, 1)
+
+    // Searching can also surface the current tab. Its replacement should
+    // become the palette's target without resetting the search.
+    let replacement = owner.openTab(activate: false)
+    let current = try XCTUnwrap(owner.activeTab)
+    current.webView.loadHTMLString("<title>Current fixture</title>", baseURL: URL(string: "https://current.test"))
+    for _ in 0..<100 where current.webView.title != "Current fixture" {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    field.stringValue = "current"
+    field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+    XCTAssertEqual(bar.results.first?.tab?.id, current.webviewId)
+    try await holdW()
+    XCTAssertTrue(owner.activeTab === replacement)
+    XCTAssertTrue(bar.isVisible)
+    XCTAssertEqual(field.stringValue, "current")
+    replacement.webView.loadHTMLString("<title>Final fixture</title>", baseURL: URL(string: "https://final.test"))
+    for _ in 0..<100 where replacement.webView.title != "Final fixture" {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    field.stringValue = "final"
+    field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+    XCTAssertEqual(bar.results.first?.tab?.id, replacement.webviewId)
+    try await holdW()
+    XCTAssertTrue(owner.tabs.isEmpty)
+    XCTAssertFalse(bar.isVisible)
+  }
+
   @MainActor func testScopedNavigationKeepsDraftAndNeverSearchesWebOnAMiss() async throws {
     _ = NSApplication.shared
     let state = CommandPaletteState()

@@ -128,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func handleShortcut(_ event: NSEvent) -> NSEvent? {
+        if CommandBar.shared.handleCloseShortcut(event) { return nil }
         let controller = Self.browserController(eventWindow: event.window, keyWindow: NSApp.keyWindow,
                                                 mainWindow: NSApp.mainWindow)
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -506,6 +507,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc func closeTab(_ sender: Any?) {
+        if CommandBar.shared.isKey { return }
         if let key = NSApp.keyWindow, !(key.windowController is BrowserWindowController),
            !(key is NSPanel) || key.styleMask.contains(.closable) {
             key.performClose(nil)
