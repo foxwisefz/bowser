@@ -510,6 +510,13 @@ struct PaletteRequest {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
+            // Never pass a repeat or a non-tab selection through to the window behind us.
+            if !event.isARepeat, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true {
+                model.closeSelectedTab()
+            }
+            return true
+        }
         if modifiers == .option, [36, 76].contains(event.keyCode), results.indices.contains(table.selectedRow),
            let name = predictionCommand(results[table.selectedRow]) {
             model.command("mute-" + name)
@@ -684,6 +691,10 @@ struct PaletteRequest {
             return model.modScope.valid ? "Choose where it applies · ↵ Create mod" : "Choose Across Bowser, or open a website"
         }
         if !empty.isHidden { return "Esc  Close" }
+        if let selected, selected.tab != nil {
+            let keys = bounds.width >= 520 || createMod.isHidden ? "↑↓  Select     " : ""
+            return keys + "↩  Switch tab" + (selected.isLockedTab ? "     Locked" : "     ⌘W  Close tab")
+        }
         if showsFilters && model.scope == .all && createMod.isHidden && bounds.width >= 480 {
             return "↑↓  Select     ↩  " + action + "     ⇥  Filter" + (!model.query.isEmpty && action != "Open in new tab" ? "     ⌘↩  Open typed text" : "")
         }
@@ -813,6 +824,11 @@ struct PaletteRequest {
             ?? result.tab?.favicon.flatMap { NSImage(contentsOfFile: $0) }
         cell.configure(title: title, detail: detail, badge: badge, image: image, symbol: symbol, color: color,
                        match: result.tab != nil || result.history != nil ? result.query : "")
+        if let tab = result.tab, !result.isLockedTab {
+            cell.setCloseAction(title: title) { [weak model] in model?.closeTab(tab.id) }
+        } else {
+            cell.setCloseAction(title: "", action: nil)
+        }
         return cell
     }
   private static func displayAddress(_ url: String) -> String {
@@ -874,6 +890,8 @@ private final class PaletteCell: NSTableCellView {
     private let subtitle = NSTextField(labelWithString: "")
     private let badge = NSTextField(labelWithString: "")
     private let icon = NSImageView()
+    private let closeButton = NSButton()
+    private var closeAction: (() -> Void)?
     private var tint = NSColor.controlAccentColor
     private var hasImage = false
 
@@ -896,10 +914,29 @@ private final class PaletteCell: NSTableCellView {
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.symbolConfiguration = .init(pointSize: 16, weight: .medium)
         addSubview(icon)
+        closeButton.title = ""
+        closeButton.isBordered = false
+        closeButton.refusesFirstResponder = true
+        closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: nil)
+        closeButton.contentTintColor = .secondaryLabelColor
+        closeButton.identifier = .init("palette-close-tab")
+        closeButton.target = self
+        closeButton.action = #selector(closeClicked)
+        addSubview(closeButton)
         textField = titleLabel
         imageView = icon
     }
     required init?(coder: NSCoder) { fatalError("init()") }
+
+    func setCloseAction(title: String, action: (() -> Void)?) {
+        closeAction = action
+        closeButton.isHidden = action == nil
+        closeButton.toolTip = action == nil ? nil : "Close tab (⌘W)"
+        closeButton.setAccessibilityLabel("Close tab " + title)
+        needsLayout = true
+    }
+
+    @objc private func closeClicked() { closeAction?() }
 
     func configure(title: String, detail: String, badge: String, image: NSImage?, symbol: String, color: NSColor, match: String) {
         tint = color
@@ -928,7 +965,9 @@ private final class PaletteCell: NSTableCellView {
         let y = bounds.midY + (section.isHidden ? 0 : (isFlipped ? 12.5 : -12.5))
         let width = bounds.width
         let tagWidth = min(ceil(badge.attributedStringValue.size().width) + 10, width * 0.27)
-        badge.frame = NSRect(x: width - tagWidth - 16, y: y - 8, width: tagWidth, height: 16)
+        closeButton.frame = NSRect(x: width - 38, y: y - 14, width: 28, height: 28)
+        let trailing: CGFloat = closeButton.isHidden ? 16 : 42
+        badge.frame = NSRect(x: width - tagWidth - trailing, y: y - 8, width: tagWidth, height: 16)
         let textWidth = max(0, badge.frame.minX - 70)
         let top: CGFloat = isFlipped ? -1 : 1
         titleLabel.frame = NSRect(x: 56, y: y - 9 + (subtitle.stringValue.isEmpty ? 0 : 9 * top), width: textWidth, height: 19)

@@ -141,6 +141,37 @@ import BowserSurfaceKit
     }
     var isVisible: Bool { panel?.isVisible == true }
 
+    // Also handle File → Close Tab when the menu dispatches directly.
+    func handleCloseTab() -> Bool {
+        guard panel?.isKeyWindow == true else { return false }
+        state.closeSelectedTab()
+        return true
+    }
+
+    private func closeTab(_ id: UInt64) {
+        guard isVisible, let target, let host = BrowserWindowController.host(of: id),
+              host.profile.id == target.profile.id, host.profile.id == state.profile,
+              let tab = host.tabs.first(where: { $0.webviewId == id }), !tab.isKept,
+              state.results.contains(where: { $0.tab?.id == id }) else { return }
+        host.closeTab(tab)
+    }
+
+    // Wait for the actual removal. WebKit can veto a close and coordinated
+    // tabs may be removed on a later turn by the backend.
+    func tabRemoved(_ id: UInt64, from host: BrowserWindowController) {
+        guard isVisible, let target, host.profile.id == state.profile else { return }
+        if host === target && host.tabs.isEmpty { hide(); return }
+        if state.active == id {
+            let successor = target.activeTab
+            state.active = successor?.webviewId
+            targetURL = successor?.currentURLString ?? ""
+            state.modScope.reset(url: targetURL, faviconPath: successor?.faviconPath)
+            if state.opensInCurrentTab { destinationTab = successor }
+            blankTabPrompt = nil
+        }
+        state.refresh()
+    }
+
     /// Send the second physical shortcut straight to WebKit, bypassing Bowser's
     /// local event monitor and menu equivalents. Sites decide whether to handle it.
     @discardableResult
@@ -194,6 +225,7 @@ import BowserSurfaceKit
         panel.hasShadow = true; panel.isReleasedWhenClosed = false
         panel.onDismiss = { [weak self] in self?.hide() }
         state.dismiss = { [weak self] in self?.hide() }
+        state.closeTab = { [weak self] id in self?.closeTab(id) }
         state.choose = { [weak self] in self?.choose($0) }
         state.searchHistory = { [weak self] query in self?.searchHistory(query) }
         state.command = { [weak self] text in

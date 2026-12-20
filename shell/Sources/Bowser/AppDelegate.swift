@@ -506,6 +506,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     @objc func closeTab(_ sender: Any?) {
+        if CommandBar.shared.handleCloseTab() { return }
         if let key = NSApp.keyWindow, !(key.windowController is BrowserWindowController),
            !(key is NSPanel) || key.styleMask.contains(.closable) {
             key.performClose(nil)

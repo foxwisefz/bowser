@@ -102,7 +102,9 @@ they are not required for this source-build workflow.
 A browser window appears. Type an address or search term to start browsing in
 its first tab. `⌘T` opens a fresh tab with the address field focused.
 Press `⌘K` for recent tabs and quick actions. Type to search, then use `↑` and `↓`
-to select a result and Return to open it. Use `⌘Return` in **All** to open your
+to select a result and Return to open it. Press `⌘W` to close the highlighted
+tab or click **×** on a tab row. Your search stays in place. Kept tabs stay
+locked until you unkeep them. Use `⌘Return` in **All** to open your
 address or web search in a new tab even when a tab or command matches.
 Use Tab and Shift-Tab to cycle through **All**, **Tabs**, **History**, and
 **Commands** without losing your text. Type `:` to browse commands or go

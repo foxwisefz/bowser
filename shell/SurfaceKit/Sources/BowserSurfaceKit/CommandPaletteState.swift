@@ -65,6 +65,12 @@ public struct Result: Equatable {
     public var active: UInt64?
     public var tabs: () -> [TabCandidate] = { [] }
     public var commands: () -> [String: String] = { [:] }
+    public var closeTab: (UInt64) -> Void = { _ in }
+    public func closeSelectedTab() {
+        guard results.indices.contains(selected), let tab = results[selected].tab,
+              !SurfaceServices.shared.keptTabs.contains(tab.id) else { return }
+        closeTab(tab.id)
+    }
     public var choose: (Result) -> Void = { _ in }
     public var command: (String) -> Void = { _ in }
     public var dismiss: () -> Void = {}
