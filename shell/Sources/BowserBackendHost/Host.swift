@@ -236,9 +236,9 @@ final class Host {
         guard let event = message["event"] as? String else { return }
         if event == "tab_activated" {
             hello?["active"] = message["webview"] as? Int
-            return
         }
-        guard ["tab_opened", "webview_closed", "url_changed", "title_changed"].contains(event),
+        guard ["tab_opened", "webview_closed", "url_changed", "title_changed", "tab_kept",
+               "tab_inactive", "tab_activated"].contains(event),
               let id = message["webview"] as? Int, let state = hello else { return }
         var tabs = state["tabs"] as? [Message] ?? (state["webviews"] as? [Int] ?? []).map { ["id": $0] }
         switch event {
@@ -246,8 +246,18 @@ final class Host {
             let count = tabs.count
             let lastID = tabs.last?["id"] as? Int
             tabs.removeAll { $0["id"] as? Int == id }
-            var tab = message.filter { ["url", "profile", "title", "favicon"].contains($0.key) }; tab["id"] = id; tabs.append(tab)
+            var tab = message.filter { ["url", "profile", "title", "favicon", "kept", "keep_id", "last_active_at"].contains($0.key) }; tab["id"] = id; tabs.append(tab)
             if tabs.count == count && lastID == id { hello?["tabs"] = tabs; return }
+        case "tab_kept":
+            // A replacement BEAM gets this snapshot without a fresh native hello.
+            guard let index = tabs.firstIndex(where: { $0["id"] as? Int == id }),
+                  let kept = message["kept"] as? Bool else { return }
+            tabs[index]["kept"] = kept
+            tabs[index]["keep_id"] = kept ? message["keep_id"] : nil
+        case "tab_activated", "tab_inactive":
+            guard let timestamp = message["last_active_at"] as? Int,
+                  let index = tabs.firstIndex(where: { $0["id"] as? Int == id }) else { return }
+            tabs[index]["last_active_at"] = timestamp
         case "webview_closed":
             let count = tabs.count
             tabs.removeAll { $0["id"] as? Int == id }

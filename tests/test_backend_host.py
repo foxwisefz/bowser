@@ -437,6 +437,10 @@ class ReleaseTests(unittest.IsolatedAsyncioTestCase):
         for event in [dict(event='tab_opened', webview=3, profile='work'),
                       dict(event='url_changed', webview=3, url='https://fixture.invalid/replay'),
                       dict(event='title_changed', webview=3, title='Replay'),
+                      dict(event='tab_kept', webview=3, kept=True, keep_id='work-pin'),
+                      dict(event='tab_kept', webview=2, kept=True, keep_id='old-pin'),
+                      dict(event='tab_kept', webview=2, kept=False, keep_id='old-pin'),
+                      dict(event='tab_inactive', webview=2, last_active_at=123),
                       dict(event='webview_closed', webview=1), dict(event='tab_activated', webview=3),
                       dict(event='counter', profile='personal')]:
             send(self.native_writer, dict(op='event', **event))
@@ -453,6 +457,12 @@ class ReleaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(dock['active'], 3)
         self.assertEqual(dock['tabs']['3']['title'], 'Replay')
         self.assertEqual(dock['tabs']['3']['url'], 'https://fixture.invalid/replay')
+        await until(lambda: (self.home / 'session.json').exists())
+        tabs = json.loads((self.home / 'session.json').read_text())['tabs']
+        self.assertEqual(tabs[1]['keep_id'], 'work-pin')
+        self.assertTrue(tabs[1]['kept'])
+        self.assertNotIn('keep_id', tabs[0])
+        self.assertEqual(tabs[0]['last_active_at'], 123)
         self.event(); await self.count(1)
 
     async def test_beam_exits_when_host_is_killed(self):
