@@ -12,6 +12,9 @@ enum ReleaseNotes {
 
     // Newest first. Keep older entries for users who skip a release.
     static let highlights = [
+        Highlight(id: "text.magnifyingglass", title: "Recall keeps saving text when memory runs low",
+                  detail: "During a memory warning, Bowser pauses images and AI indexing while keeping text searchable. Recall now shows when it last saved a feed item.",
+                  after: 20261221111615),
         Highlight(id: "bell", title: "Jump from an alert to the right tab",
                   detail: "Mods can link notifications to a page. Click to switch to its tab or open it in the profile that sent the alert.",
                   after: 20261220104725),
