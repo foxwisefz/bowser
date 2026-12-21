@@ -303,7 +303,7 @@ enum HistoryCapture {
         observed.clear();visible.clear();pending.clear();scans=[];
         removeEventListener('scroll',onScroll,true);
       }
-      globalThis.__bowserHistory={stop,avatarLayer,start(nextToken,includeImages,allowRecall=true) {
+      globalThis.__bowserHistory={stop,avatarLayer,setImages(value) { images=value && !local; },start(nextToken,includeImages,allowRecall=true) {
         recall = allowRecall;
         if(active && token===nextToken) { images=includeImages && !local;return; }
         stop();if((mail||isX) && !recall)return;active=true;token=nextToken;images=includeImages && !local;fingerprints=new WeakMap();

@@ -34,6 +34,7 @@ import BowserSurfaceKit
     var isSearching = false
     var isDownloading = false
     var modelReady = true
+    var captureNotice: String?
     var lastSaved: Date? = Date()
     func downloadModel() {}
     func search() {}

@@ -71,14 +71,18 @@ Canvas content, cross-frame content, brief glimpses and unsupported page
 structures are not guaranteed to be captured. Permalinks are taken from generic
 article markup when available; otherwise the saved source URL is opened.
 
-An off-main-actor repository handles lightweight SQLite visit reads and writes.
+An off-main-actor repository saves visits and content directly to SQLite.
+The History timestamp tracks page visits. Recall tracks the last saved feed
+item, independently of visits and the current search filters.
 The signed `BowserHistoryWorker` helper handles content indexing and LiteRT with
 its own SQLite connection. It runs one CPU
 thread at low priority, handles bounded requests over private pipes, has a
 25-second request deadline and exits after 30 seconds idle. The browser does
-not load the model into its UI process. Capture/indexing pause during camera or
-microphone use, Bowser's capture mode, memory pressure and serious thermal
-pressure. Generic screen sharing without camera/microphone use is detectable
+not load the model into its UI process. During a memory warning, Bowser keeps saving
+text for keyword search. It skips new images and previews and resumes AI
+indexing from saved records when pressure drops. Content capture and indexing
+pause during camera or microphone use, Bowser's capture mode, critical memory
+pressure and serious or critical thermal pressure. Generic screen sharing without camera/microphone use is detectable
 only when AppKit reports a sharing session or capture mode is enabled.
 
 Each profile is limited to 10,000 visits and content records combined and a

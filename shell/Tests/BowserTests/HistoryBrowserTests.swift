@@ -155,6 +155,41 @@ import BowserSurfaceKit
         XCTAssertNotEqual(engine.currentURLString, EngineView.historyURL)
     }
 
+    func testMemoryWarningKeepsRecallTextSearchableWithoutImagesOrIndexing() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let prefs: [String: Any] = ["default": ["enabled": true, "images": true, "days": 90, "exclusions": []]]
+        try JSONSerialization.data(withJSONObject: prefs).write(to: root.appendingPathComponent("preferences.json"))
+        let controller = HistoryController(directory: root)
+        let browser = HistoryTabModel(source: controller, profile: "default")
+        browser.recalling = true
+        controller.updatePressure(.warning)
+        XCTAssertTrue(controller.canCaptureText)
+        XCTAssertTrue(controller.isResourceLimited)
+        XCTAssertNotNil(browser.captureNotice)
+        let post = HistoryRecord(url: "https://x.com/example/status/123", title: "Example",
+                                 text: "pocket telescope", appearance: "X post", image: Data([1,2,3]))
+        controller.enqueue(post, profile: "default")
+        for _ in 0..<100 where browser.lastSaved == nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(try XCTUnwrap(browser.lastSaved).timeIntervalSince1970, post.seen.timeIntervalSince1970, accuracy: 0.001)
+        let store = try HistoryStore(directory: root, profile: "default")
+        let hits = try store.recall(XCTUnwrap(RecallQuery("recall: telescope")))
+        XCTAssertEqual(hits.map(\.record.url), [post.url])
+        XCTAssertNil(hits.first?.record.image)
+        XCTAssertEqual(try store.nextUnindexed()?.url, post.url)
+        browser.recalling = false
+        XCTAssertNil(browser.lastSaved)
+        controller.updatePressure(.critical)
+        XCTAssertFalse(controller.canCaptureText)
+        controller.enqueue(HistoryRecord(url: "https://example.org", title: "Private", text: "excluded"), profile: "default")
+        controller.updatePressure(.normal)
+        XCTAssertFalse(controller.isResourceLimited)
+        XCTAssertNil(browser.captureNotice)
+        XCTAssertEqual(try store.stats().records, 1)
+    }
+
     func testVisitsAndSearchContinueWhileCapturePausedAndBulkDeleteStaysDeleted() async throws {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("history-controller-" + UUID().uuidString)
@@ -168,7 +203,9 @@ import BowserSurfaceKit
         let profile = Profile(id: id, name: "Fixture", tint: nil, icon: nil, uuid: id)
         if !CaptureMode.shared.isEnabled { CaptureMode.shared.toggleCaptureMode() }
         defer { if CaptureMode.shared.isEnabled { CaptureMode.shared.toggleCaptureMode() } }
+        controller.updatePressure(.warning)
         XCTAssertTrue(controller.isResourceLimited)
+        XCTAssertFalse(controller.canCaptureText)
         var engines: [EngineView] = []
         defer { engines.forEach { $0.tearDown() } }
         for (index, store) in [profile.dataStore, profile.dataStore, WKWebsiteDataStore.nonPersistent()].enumerated() {
