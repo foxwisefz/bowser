@@ -25,7 +25,7 @@ A URL or page can contain private messages, drafts or secrets. Your client may s
 
 ## How authorization works
 
-The client launches Bowser’s bundled `bowser-mcp-bridge --external` over standard input and output. It passes the key in `BOWSER_MCP_TOKEN` and the data directory in `BOWSER_HOME`. The bridge talks to a local Unix socket. It needs no ModSmith run or network listener. Leave `agent-mcp.json` to ModSmith.
+The client launches the installed browser runtime’s `bowser-mcp-bridge --external` over standard input and output. It passes the key in `BOWSER_MCP_TOKEN` and the data directory in `BOWSER_HOME`. The bridge talks to a local Unix socket. It needs no ModSmith run or network listener. Leave `agent-mcp.json` to ModSmith.
 
 Bowser keeps a hash of each key, the profile and store identifiers, permissions and approval state. The name is your label. **Anyone with the key on this Mac can use that grant after approval.** Each tool request is checked in Bowser. The connector has no cookie export, arbitrary script execution or mod editing tool. It does not sandbox other programs running under your Mac account.
 

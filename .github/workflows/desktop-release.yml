@@ -120,10 +120,12 @@ jobs:
             xcodebuild -version
             swift --version
           } > "$RUNNER_TEMP/bowser-test-diagnostics/toolchain.txt"
-          swift test --package-path shell --filter 'UpdateTests|TelemetryTests|MCPConnectionTests|ModSmithTests|OnboardingTests|ModScriptTests|WebsiteDialogTests|PopupCloseTests|SitePermissionTests' \
+          swift build --package-path shell --product BowserRuntimeTool
+          export BOWSER_TEST_MCP_BRIDGE="$RUNNER_TEMP/bowser-mcp-bridge"
+          cp -f shell/.build/debug/BowserRuntimeTool "$BOWSER_TEST_MCP_BRIDGE"
+          swift test --package-path shell --filter 'BackendLifecycleTests|UpdateTests|TelemetryTests|MCPConnectionTests|ModSmithTests|OnboardingTests|ModScriptTests|WebsiteDialogTests|PopupCloseTests|SitePermissionTests' \
             --xunit-output "$RUNNER_TEMP/bowser-test-diagnostics/results.xml" \
             2>&1 | tee "$RUNNER_TEMP/bowser-test-diagnostics/swift-test.log"
-          swift build --package-path shell --product BowserRuntimeTool
           python3 -m unittest discover -s tests -p test_apply_update.py
           python3 -m unittest discover -s tests -p test_update_host_identity.py
           python3 -m unittest discover -s tests -p test_browser_entitlements.py

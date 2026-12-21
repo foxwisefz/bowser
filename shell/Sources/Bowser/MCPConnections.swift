@@ -226,10 +226,15 @@ struct MCPSettingsPane: View {
         }
     }
 
+    static func bridge(for helper: URL?) -> URL? {
+        guard let bridge = helper?.deletingLastPathComponent().appendingPathComponent("bowser-mcp-bridge"),
+              FileManager.default.isExecutableFile(atPath: bridge.path) else { return nil }
+        return bridge
+    }
+
     private func copyConfig() {
         guard let owner = Profile.all.first(where: { $0.id == profile }) else { return }
-        let bridge = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/runtime/bin/bowser-mcp-bridge")
-        guard FileManager.default.isExecutableFile(atPath: bridge.path) else {
+        guard let bridge = Self.bridge(for: BackendLifecycle.helper()) else {
             manager.status = "Use an installed Bowser app with the MCP bridge."
             return
         }

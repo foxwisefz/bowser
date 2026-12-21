@@ -60,6 +60,54 @@ import XCTest
         XCTAssertTrue(MCPConnections(home: home).grants.isEmpty)
     }
 
+    func testLocalClientThroughInstalledBridge() async throws {
+        guard let path = ProcessInfo.processInfo.environment["BOWSER_TEST_MCP_BRIDGE"] else {
+            throw XCTSkip("Set BOWSER_TEST_MCP_BRIDGE to exercise a packaged bridge")
+        }
+        let saved = Profile.all
+        Profile.all = [work]
+        defer { Profile.all = saved; try? FileManager.default.removeItem(at: home) }
+        let manager = MCPConnections(home: home)
+        var prompts = 0
+        manager.approve = { _, _ in prompts += 1; return true }
+        let key = try manager.create(name: "Fixture", profile: work, interactive: false)
+        defer { if let grant = manager.grants.first { try? manager.revoke(grant) } }
+        let config = try MCPSettingsPane.configuration(bridge: URL(fileURLWithPath: path), home: home, token: key, toml: false)
+        let bytes = try await Task.detached {
+            let servers = try XCTUnwrap(try json(Data(config.utf8))["mcpServers"] as? [String: Message])
+            let server = try XCTUnwrap(servers["bowser"])
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: try XCTUnwrap(server["command"] as? String))
+            process.arguments = server["args"] as? [String]
+            process.environment = try XCTUnwrap(server["env"] as? [String:String])
+            let input = Pipe(), output = Pipe()
+            process.standardInput = input
+            process.standardOutput = output
+            try process.run()
+            let lines = """
+            {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
+            {"jsonrpc":"2.0","method":"notifications/initialized"}
+            {"jsonrpc":"2.0","id":2,"method":"tools/list"}
+            {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_tabs","arguments":{}}}
+            {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"activate_tab","arguments":{"tab":"1"}}}
+
+            """
+            try input.fileHandleForWriting.write(contentsOf: Data(lines.utf8))
+            try input.fileHandleForWriting.close()
+            let bytes = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+            return bytes
+        }.value
+        let results = try bytes.split(separator: 10).map { try XCTUnwrap(try json(Data($0))["result"] as? Message) }
+        guard results.count == 4 else { return XCTFail("Missing MCP replies") }
+        XCTAssertEqual(prompts, 1)
+        XCTAssertEqual((results[1]["tools"] as? [Message])?.compactMap { $0["name"] as? String }, ["list_tabs", "page_text"])
+        let body = try XCTUnwrap((results[2]["content"] as? [Message])?.first?["text"] as? String)
+        XCTAssertEqual(try json(Data(body.utf8))["ok"] as? Bool, true)
+        XCTAssertEqual(results[3]["isError"] as? Bool, true)
+    }
+
     func testDeniedPairingRemovesKey() async throws {
         let saved = Profile.all
         Profile.all = [work]
