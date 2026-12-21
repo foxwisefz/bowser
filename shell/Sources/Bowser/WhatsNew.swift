@@ -12,6 +12,9 @@ enum ReleaseNotes {
 
     // Newest first. Keep older entries for users who skip a release.
     static let highlights = [
+        Highlight(id: "rectangle.on.rectangle", title: "Keep the toolbar visible while sharing",
+                  detail: "Capture Mode now stays off by default during window sharing. Press ⇧⌘H to hide the toolbar and profile, or turn on automatic Capture Mode in the View menu.",
+                  after: 20261221201145),
         Highlight(id: "link", title: "Connect an AI client to one profile",
                   detail: "In Settings → MCP, let a local client read open tabs and page text. You can also let it open links and switch tabs. Revoke access anytime.",
                   after: 20261221154144),

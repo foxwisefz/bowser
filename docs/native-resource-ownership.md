@@ -206,7 +206,11 @@ The same command restores their previous visibility. Hover and toolbar refreshes
 cannot reveal them while capture mode is on. Page views, layout and navigation
 remain intact; capture mode resets when the application quits.
 
-Bowser also follows `NSWindow.hasActiveWindowSharingSession`, the public AppKit
+Automatic entry is off by default. View → Auto-Enable Capture Mode While Sharing
+remembers your preference across launches. History content capture still pauses
+during detected sharing even if the toolbar remains visible.
+
+Bowser follows `NSWindow.hasActiveWindowSharingSession`, the public AppKit
 SharePlay window-sharing signal. Ending sharing restores chrome unless manual
 capture mode is still on. Explicitly leaving capture mode suppresses automatic
 entry for the remainder of that sharing session. This signal is not universal

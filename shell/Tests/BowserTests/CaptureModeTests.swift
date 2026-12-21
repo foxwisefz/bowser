@@ -34,8 +34,37 @@ final class CaptureModeTests: XCTestCase {
         XCTAssertFalse(state.isEnabled)
     }
 
+    func testSharingLeavesChromeVisibleByDefaultAndStillPausesHistory() {
+        var state = CaptureModeState()
+        state.updateSharing(true)
+        XCTAssertFalse(state.isEnabled)
+        XCTAssertTrue(state.pausesHistoryCapture)
+        state.automatic = true
+        XCTAssertTrue(state.isEnabled)
+        state.automatic = false
+        XCTAssertFalse(state.isEnabled)
+        state.updateSharing(false)
+        XCTAssertFalse(state.pausesHistoryCapture)
+        state.toggle()
+        XCTAssertTrue(state.pausesHistoryCapture)
+    }
+
+    @MainActor func testOptInPersistsAndCanBeRemoved() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let item = NSMenuItem(title: "", action: #selector(CaptureMode.toggleAutomaticCaptureMode(_:)), keyEquivalent: "")
+        for expected: NSControl.StateValue in [.off, .on, .off] {
+            let mode = CaptureMode(defaults: defaults)
+            XCTAssertTrue(mode.validateMenuItem(item))
+            XCTAssertEqual(item.state, expected)
+            mode.toggleAutomaticCaptureMode()
+        }
+    }
+
     func testAutomaticSharingRestoresChromeAndCanBeOverridden() {
         var state = CaptureModeState()
+        state.automatic = true
         state.updateSharing(true)
         XCTAssertTrue(state.isEnabled)
         state.updateSharing(false)
@@ -93,6 +122,7 @@ final class CaptureModeTests: XCTestCase {
         let viewMenu = try XCTUnwrap(menus.main.items.first { $0.submenu?.title == "View" }?.submenu)
         let item = try XCTUnwrap(viewMenu.items.first { $0.action == #selector(CaptureMode.toggleCaptureMode(_:)) })
         XCTAssertTrue(item.target === mode)
+        XCTAssertTrue(viewMenu.items.contains { $0.action == #selector(CaptureMode.toggleAutomaticCaptureMode(_:)) && $0.target === mode })
         XCTAssertEqual(item.keyEquivalent, "h")
         XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .shift])
         XCTAssertTrue(mode.validateMenuItem(item))

@@ -81,7 +81,7 @@ thread at low priority, handles bounded requests over private pipes, has a
 not load the model into its UI process. During a memory warning, Bowser keeps saving
 text for keyword search. It skips new images and previews and resumes AI
 indexing from saved records when pressure drops. Content capture and indexing
-pause during camera or microphone use, Bowser's capture mode, critical memory
+pause during camera or microphone use, detected window sharing, Capture Mode, critical memory
 pressure and serious or critical thermal pressure. Generic screen sharing without camera/microphone use is detectable
 only when AppKit reports a sharing session or capture mode is enabled.
 
