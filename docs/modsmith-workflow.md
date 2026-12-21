@@ -214,7 +214,8 @@ defmodule BuildMonitor do
       previous = Store.get(__MODULE__, "latest")
       Store.put(__MODULE__, "latest", [id, status])
       if previous == [id, "running"] and status in ["passed", "failed"] do
-        Task.start(fn -> Chrome.notify("Build " <> id, status) end)
+        run_url = "https://build.example.org/runs/" <> id
+        Task.start(fn -> Chrome.notify("Build " <> id, status, url: run_url) end)
       end
     end
     state
@@ -227,8 +228,11 @@ end
 This short example tracks one run at a time and needs a running observation
 before the terminal update. For concurrent runs, key state by run and attempt.
 Seed it from the loaded page and use a scoped MutationObserver when the UI
-renders after the signal. Check the return from Chrome.notify/2 for OS
-acceptance. Focus settings can still silence banners.
+renders after the signal. Check the result of `Chrome.notify/3` for OS
+acceptance. Focus settings can still silence banners. Click the notification
+with the destination open and closed to verify reuse and creation in the
+mod’s profile. Use `Chrome.notify/2` for text only, or `Chrome.open_or_focus/1`
+to navigate immediately on a user action.
 
 - Page.watch_network/1 replaces up to 16 watches. Each needs a unique string
   id, a transport and an absolute endpoint without credentials, query or

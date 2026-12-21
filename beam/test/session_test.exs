@@ -106,6 +106,41 @@ defmodule BowserBrain.SessionTest do
     assert state.tabs == %{}
   end
 
+  test "legacy URL-only rewrites cannot erase pins or lock an ordinary duplicate", %{path: path} do
+    url = "https://example.test/same"
+    tabs = for {id, profile} <- [{1, "default"}, {2, "work"}, {3, "work"}] do
+      %{"id" => id, "profile" => profile, "url" => url, "kept" => true, "keep_id" => "pin-#{id}"}
+    end
+    state = event(base_state(), %{"event" => "hello", "tabs" => tabs})
+    legacy = JSON.encode!(%{tabs: [%{url: url, profile: "work"}], active: 0})
+    File.write!(path, legacy)
+    disk = Session.load_disk()
+    assert disk.active == 0
+    assert Enum.map(disk.tabs, &{&1.profile, &1[:keep_id]}) ==
+             [{"work", nil}, {"default", "pin-1"}, {"work", "pin-2"}, {"work", "pin-3"}]
+
+    # A subsequent rewrite that retained identities must not multiply them.
+    File.write!(path, JSON.encode!(%{tabs: disk.tabs, active: 0}))
+    assert Session.load_disk().tabs == disk.tabs
+    for_unkeep = fn id, acc ->
+      event(acc, %{"event" => "tab_kept", "webview" => id, "kept" => false})
+    end
+    Enum.reduce(1..3, state, for_unkeep)
+    refute File.exists?(path <> ".kept")
+    File.write!(path, legacy)
+    assert [%{profile: "work"}] = Session.load_disk().tabs
+  end
+
+  test "another engine restart during restore retains the pending pin" do
+    tabs = [%{url: "https://first.test", profile: "default"},
+            %{url: "https://pending.test", profile: "work", kept: true, keep_id: "pending"}]
+    disk = %{tabs: tabs, urls: Enum.map(tabs, & &1.url), active: 0}
+    hello = %{"event" => "hello", "tabs" => [%{"id" => 1}], "deferred_restore" => true}
+    state = base_state(%{disk: disk}) |> event(hello) |> event(hello)
+    assert [%{keep_id: "pending"}] = state.pending_restore
+    assert Session.load_disk().tabs == tabs
+  end
+
   test "keeping a tab survives restore without affecting duplicates or other profiles" do
     url = "https://same.example/"
     state = base_state() |> event(%{"event" => "hello", "tabs" => [

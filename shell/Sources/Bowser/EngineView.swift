@@ -622,7 +622,8 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     func restoreKeep(from message: [String: Any]) {
         guard message["kept"] as? Bool == true, !isKept else { return }
         if let id = message["keep_id"] as? String, !id.isEmpty { keepID = id }
-        setKept(true, restoring: true)
+        // The backend host also needs the restored identity in its replay snapshot.
+        setKept(true)
     }
 
     func setKept(_ kept: Bool, restoring: Bool = false) {

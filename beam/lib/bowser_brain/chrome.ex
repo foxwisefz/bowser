@@ -63,24 +63,59 @@ defmodule BowserBrain.Chrome do
   @doc """
   Send a macOS notification through Bowser. Returns :ok when accepted or
   {:error, reason}. First use can wait for the user's notification permission.
+  Pass url: to focus or open a web page in the mod profile on click.
   Title and body accept up to 256 and 4096 UTF-8 bytes respectively.
   """
-  def notify(title, body)
+  def notify(title, body), do: notify(title, body, [])
+
+  def notify(title, body, options)
       when is_binary(title) and byte_size(title) in 1..256 and
              is_binary(body) and byte_size(body) <= 4096 do
-    if String.valid?(title) and String.valid?(body) and String.trim(title) != "" do
-      case GenServer.call(Bridge, {:notify, title, body}, 120_000) do
+    with true <- String.valid?(title) and String.valid?(body) and String.trim(title) != "",
+         {:ok, request} <- notification_request(title, body, options) do
+      case GenServer.call(Bridge, request, 120_000) do
         {:ok, true} -> :ok
         {:error, _} = error -> error
       end
     else
-      {:error, :invalid_notification}
+      false -> {:error, :invalid_notification}
+      error -> error
     end
   catch
     :exit, {:timeout, _} -> {:error, :timeout}
   end
 
-  def notify(_, _), do: {:error, :invalid_notification}
+  def notify(_, _, _), do: {:error, :invalid_notification}
+
+  defp notification_request(title, body, []), do: {:ok, {:notify, title, body}}
+  defp notification_request(title, body, [url: url]) do
+    with {:ok, profile} <- destination_profile(url) do
+      {:ok, {:notify, title, body, url, profile}}
+    end
+  end
+  defp notification_request(_, _, _), do: {:error, :invalid_notification}
+
+  @doc "Focus an exact URL in this mod's profile or open a new foreground tab."
+  def open_or_focus(url) do
+    with {:ok, profile} <- destination_profile(url) do
+      Bridge.cast_msg(%{op: "chrome", chrome: "open_or_focus", profile: profile, url: url})
+    end
+  end
+
+  defp destination_profile(url) when is_binary(url) and byte_size(url) in 1..8192 do
+    with true <- String.valid?(url),
+         false <- String.contains?(url, "\\"),
+         {:ok, %URI{scheme: scheme, host: host, userinfo: nil}} when scheme in ["https", "http"] and
+           is_binary(host) and host != "" <- URI.new(url) do
+      case BowserBrain.ModScope.current() do
+        profile when is_binary(profile) and profile != "" -> {:ok, profile}
+        _ -> {:error, :missing_profile}
+      end
+    else
+      _ -> {:error, :invalid_url}
+    end
+  end
+  defp destination_profile(_), do: {:error, :invalid_url}
 
   @doc "Remove a toolbar button by id."
   def remove_button(id) do

@@ -16,7 +16,7 @@ final class SiteAppNotifications: NSObject, WKScriptMessageHandlerWithReply, UNU
 
     func start() { center.delegate = self }
 
-    func sendModNotification(title: String, body: String) async throws -> Bool {
+    func sendModNotification(title: String, body: String, destination: ModDestination? = nil) async throws -> Bool {
         guard Bundle.main.bundleURL.pathExtension == "app" else {
             throw NSError(domain: "Bowser.Notifications", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "Notifications require the Bowser app bundle."])
@@ -26,6 +26,7 @@ final class SiteAppNotifications: NSObject, WKScriptMessageHandlerWithReply, UNU
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
+        if let destination { content.userInfo = destination.userInfo }
         content.sound = .default
         try await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
         return true
@@ -132,13 +133,21 @@ final class SiteAppNotifications: NSObject, WKScriptMessageHandlerWithReply, UNU
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         let info = response.notification.request.content.userInfo
+        let modInfo = info as? [String: String]
         let origin = info["origin"] as? String
         let url = info["url"] as? String
         let document = info["document"] as? String ?? ""
         let id = info["pageID"] as? String ?? ""
         let clicked = response.actionIdentifier == UNNotificationDefaultActionIdentifier
         Task { @MainActor in
-            guard clicked, SiteAppConfiguration.current != nil,
+            guard clicked else { return }
+            if let modInfo, modInfo["modURL"] != nil {
+                if let destination = ModDestination(userInfo: modInfo) {
+                    (NSApp.delegate as? AppDelegate)?.openModDestination(destination)
+                }
+                return
+            }
+            guard SiteAppConfiguration.current != nil,
                   let url, let targetURL = URL(string: url), Self.origin(targetURL) == origin else { return }
             NSApp.activate()
             let windows = BrowserWindowController.all

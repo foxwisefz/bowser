@@ -147,7 +147,7 @@ defmodule BowserBrain.Session do
     engine_id = hello["engine_session_id"]
     previous_id = Map.get(state, :engine_session_id) || Map.get(state.disk, :engine_session_id)
     fresh_engine = is_binary(engine_id) and engine_id != previous_id
-    saved = if remembered == [], do: disk_entries(state.disk), else: entries(state)
+    saved = if remembered == [], do: disk_entries(state.disk), else: entries(state) ++ Map.get(state, :pending_restore, [])
     state = if is_binary(engine_id), do: Map.put(state, :engine_session_id, engine_id), else: state
 
     activity = for %{"id" => id, "last_active_at" => seconds} <- engine_tabs,
@@ -413,6 +413,7 @@ defmodule BowserBrain.Session do
       case decoded do
         %{"tabs" => tabs, "active" => active} = stored when is_list(tabs) ->
           tabs = for %{"url" => u} = t <- tabs, real_url?(u), do: normalize_entry(t)
+          tabs = recover_kept(tabs, stored)
           Map.put(disk(tabs, active), :engine_session_id, stored["engine_session_id"])
 
         _ ->
@@ -420,6 +421,51 @@ defmodule BowserBrain.Session do
       end
     else
       _ -> disk([], 0)
+    end
+  end
+
+  # Older builds share session.json and rewrite it with only URL/profile.
+  # Never turn a URL match into a lock. Recover missing identities as separate
+  # tabs, leaving ordinary duplicates and the selected index untouched.
+  defp recover_kept(tabs, %{"keep_version" => _}), do: tabs
+  defp recover_kept(tabs, _) do
+    with {:ok, raw} <- File.read(disk_path() <> ".kept"),
+         {:ok, saved} when is_list(saved) <- JSON.decode(raw) do
+      pins = for %{"url" => url, "kept" => true, "keep_id" => id} = tab <- saved,
+                 is_binary(id) and id != "", real_url?(url), do: normalize_entry(tab)
+      tabs ++ missing_entries(Enum.uniq_by(pins, &launch_key/1), tabs)
+    else
+      _ -> tabs
+    end
+  end
+
+  # Keep this independent of the session format. Update it only when the
+  # durable identities change, not on every activation or timestamp flush.
+  defp sync_kept(state, path, tabs) do
+    pins = for %{kept: true} = tab <- tabs, do: Map.take(tab, [:profile, :url, :kept, :keep_id])
+    if Map.get(state, :saved_pins) == pins do
+      state
+    else
+      file = path <> ".kept"
+      result =
+        if pins == [] do
+          case File.rm(file) do
+            {:error, :enoent} -> :ok
+            other -> other
+          end
+        else
+          with :ok <- File.write(file <> ".tmp", JSON.encode!(pins)),
+               :ok <- File.chmod(file <> ".tmp", 0o600) do
+            File.rename(file <> ".tmp", file)
+          end
+        end
+
+      case result do
+        :ok -> Map.put(state, :saved_pins, pins)
+        {:error, reason} ->
+          Logger.warning("session: failed to save kept tabs (#{inspect(reason)})")
+          state
+      end
     end
   end
 
@@ -436,7 +482,7 @@ defmodule BowserBrain.Session do
     tabs = opened ++ pending
     urls = Enum.map(tabs, & &1.url)
 
-    if urls != [] or allow_empty do
+    state = if urls != [] or allow_empty do
       # The selected tab can still be among the deferred restore commands.
       active = case state.restore do
         %{remaining: n} when n > 0 and n <= length(pending) -> length(opened) + n - 1
@@ -444,9 +490,12 @@ defmodule BowserBrain.Session do
       end
       path = disk_path()
       temporary = path <> ".tmp"
-      File.write!(temporary, JSON.encode!(%{tabs: tabs, active: active,
+      File.write!(temporary, JSON.encode!(%{tabs: tabs, active: active, keep_version: 1,
                                           engine_session_id: Map.get(state, :engine_session_id)}))
       File.rename!(temporary, path)
+      sync_kept(state, path, tabs)
+    else
+      state
     end
 
     if allow_empty and urls == [], do: %{state | disk: disk([], 0)}, else: state

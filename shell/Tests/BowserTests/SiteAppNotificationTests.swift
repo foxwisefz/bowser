@@ -1,8 +1,59 @@
+import AppKit
 import JavaScriptCore
 import XCTest
 @testable import Bowser
 
 final class SiteAppNotificationTests: XCTestCase {
+    @MainActor func testModLinkBindsToProfileStoreAndRejectsInvalidURLs() throws {
+        let saved = Profile.all
+        defer { Profile.all = saved }
+        var work = Profile(id: "work", name: "Work", tint: nil, icon: nil, uuid: UUID().uuidString)
+        Profile.all = [.defaultProfile, work]
+        let url = "https://build.example/run/42?attempt=2#step"
+        let link = try XCTUnwrap(ModDestination(url: url, profile: work.id))
+        XCTAssertEqual(ModDestination(userInfo: link.userInfo), link)
+        XCTAssertNil(ModDestination(url: url, profile: nil))
+        for invalid in ["javascript:alert(1)", "file:///tmp/file", "//host", "https://user:pw@host", "https://"] {
+            XCTAssertNil(ModDestination(url: invalid, profile: work.id))
+        }
+        Profile.all = [.defaultProfile]
+        XCTAssertNil(ModDestination(userInfo: link.userInfo))
+        work.uuid = UUID().uuidString
+        Profile.all.append(work)
+        XCTAssertNil(ModDestination(userInfo: link.userInfo))
+    }
+
+    @MainActor func testModLinkReusesOnlyExactProfileTabAndOpensMissingURL() async throws {
+        _ = NSApplication.shared
+        let saved = Profile.all
+        let work = Profile(id: "work", name: "Work", tint: nil, icon: nil, uuid: UUID().uuidString)
+        Profile.all = [.defaultProfile, work]
+        let personal = BrowserWindowController(profile: .defaultProfile)
+        let owner = BrowserWindowController(profile: work)
+        defer { owner.window?.close(); personal.window?.close(); Profile.all = saved }
+        let server = try BrowserFixtureServer()
+        defer { server.stop() }
+        for _ in 0..<100 where server.origin == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let url = try XCTUnwrap(server.origin) + "/run?attempt=2#step"
+        let app = AppDelegate()
+        let target = try XCTUnwrap(ModDestination(url: url, profile: work.id))
+        let other = personal.openTab(activate: false)
+        other.restore(urlString: url)
+        let original = owner.activeTab
+        target.open(in: app)
+        XCTAssertEqual(owner.tabs.count, 2)
+        XCTAssertEqual(personal.tabs.count, 2)
+        XCTAssertFalse(personal.activeTab === other)
+        let opened = try XCTUnwrap(owner.activeTab)
+        XCTAssertEqual(opened.currentURLString, url)
+        owner.activate(try XCTUnwrap(original))
+        target.open(in: app)
+        XCTAssertTrue(owner.activeTab === opened)
+        XCTAssertEqual(owner.tabs.count, 2)
+        try XCTUnwrap(ModDestination(url: url + "2", profile: work.id)).open(in: app)
+        XCTAssertEqual(owner.tabs.count, 3)
+    }
+
     @MainActor func testSecureOriginSeparatesPortsAndRejectsInsecurePages() {
         XCTAssertEqual(SiteAppNotifications.origin(URL(string: "https://example.com:443/path")), "https://example.com")
         XCTAssertEqual(SiteAppNotifications.origin(URL(string: "https://example.com:8443/path")), "https://example.com:8443")

@@ -186,6 +186,23 @@ Mods can send a macOS alert with `BowserBrain.Chrome.notify("Build finished", "T
 The first call may wait for permission. It returns `:ok` when macOS accepts the
 request or `{:error, reason}`, including `{:error, "permission_denied"}`.
 
+For a clickable alert, supply the exact destination from the verified event.
+Use the mod’s scoped `Task` so the request retains the originating profile.
+
+```elixir
+Task.start(fn -> Chrome.notify("Build finished", "Checks passed", url: run_url) end)
+```
+
+Clicking focuses an existing tab with the same URL, including query and fragment,
+or opens a foreground tab in the mod’s profile. A removed profile invalidates
+the link. Use `Chrome.open_or_focus(run_url)` for an immediate button or command
+action. Both forms accept credential-free absolute HTTP(S) URLs up to 8192 UTF-8
+bytes. Use trusted destinations without secrets. A notification stores the URL
+in macOS notification metadata. Invalid links and missing mod scope return
+`{:error, :invalid_url}` and `{:error, :missing_profile}` respectively.
+Keep titles within 256 UTF-8 bytes and bodies within 4096. Verify the click
+separately from notification acceptance.
+
 ## Native edge toolbars and window borders
 
 `Chrome.put_toolbar(id, view, edge: :bottom, size: 32, style: %{...})`

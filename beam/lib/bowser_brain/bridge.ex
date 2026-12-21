@@ -228,6 +228,10 @@ defmodule BowserBrain.Bridge do
     request(%{op: "mod_notification", title: title, body: body}, from, state)
   end
 
+  def handle_call({:notify, title, body, url, profile}, from, state) do
+    request(%{op: "mod_notification", title: title, body: body, url: url, profile: profile}, from, state)
+  end
+
   def handle_call({:native_verify, op, args}, from, state) do
     request(Map.put(args, "op", op), from, state)
   end

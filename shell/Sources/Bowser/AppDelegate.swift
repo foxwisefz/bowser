@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var browserStarting = false
     private(set) var isTerminating = false
     private var pendingExternalURLs: [URL] = []
+    private let whatsNew = WhatsNewWindow()
+    @objc private func showChanges(_ sender: Any?) { whatsNew.show() }
     private let archivedTabsWindow = ArchivedTabsWindow()
     private lazy var externalProfilePicker = ExternalProfilePicker { [weak self] urls, profile in
         guard let self else { return }
@@ -20,6 +22,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             window?.makeKeyAndOrderFront(nil)
         }
         CommandBar.shared.hide()
+    }
+
+    private var pendingModDestinations: [ModDestination] = []
+    private var modDestinationsReady = false
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if Bundle.main.bundleURL.pathExtension == "app" { SiteAppNotifications.shared.start() }
+    }
+
+    func openModDestination(_ destination: ModDestination) {
+        guard SiteAppConfiguration.current == nil, !isTerminating else { return }
+        if modDestinationsReady { destination.open(in: self) }
+        else if !pendingModDestinations.contains(destination) { pendingModDestinations.append(destination) }
+    }
+
+    func finishModDestinationRestore() {
+        guard browserStarted, !isTerminating, !modDestinationsReady else { return }
+        modDestinationsReady = true
+        let pending = pendingModDestinations
+        pendingModDestinations.removeAll()
+        for destination in pending { destination.open(in: self) }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -77,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func finishStartingBrowser() {
         browserStarting = false
         browserStarted = true
-        if SiteAppConfiguration.current != nil { SiteAppNotifications.shared.start() }
+        let restoringTabs = SiteAppConfiguration.current == nil && Self.hasSavedTabs(in: BowserPaths.home)
         buildMenu()
         TabMemory.shared.start()
         // Before any webview exists: embedded players need real third-party
@@ -93,13 +116,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             controller.restoreFullscreen()
             SiteAppRuntime.shared.start(configuration, controller: controller)
         } else if pendingExternalURLs.isEmpty {
-            openWindow(showBlankPrompt: !Self.hasSavedTabs(in: BowserPaths.home))
+            openWindow(showBlankPrompt: !restoringTabs && pendingModDestinations.isEmpty)
         } else {
             let urls = pendingExternalURLs
             pendingExternalURLs.removeAll()
             openExternalURLs(urls)
         }
         if SiteAppConfiguration.current == nil {
+            if restoringTabs {
+                // Give the session a chance to supply an existing tab even on
+                // cold notification launches. Bound the wait if restore fails.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                    self?.finishModDestinationRestore()
+                }
+            } else {
+                finishModDestinationRestore()
+            }
+            whatsNew.didLaunch()
             SiteAppHub.shared.start()
             TabAppBundle.upgradeSavedApps()
             siteTerminationObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -746,8 +779,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         profileMenu = menus.profiles; viewMenu = menus.mods
         rebuildProfileMenu(); rebuildModMenuItems()
         if SiteAppConfiguration.current == nil, let menu = menus.main.items.first?.submenu {
+            let notes = NSMenuItem(title: "What’s New in Bowser…", action: #selector(showChanges(_:)), keyEquivalent: "")
+            notes.target = self
+            menu.insertItem(notes, at: min(2, menu.items.count))
             let guide = NSMenuItem(title: "Your First Mod…", action: #selector(openFirstModGuide(_:)), keyEquivalent: "")
-            guide.target = self; menu.insertItem(guide, at: min(2, menu.items.count))
+            guide.target = self; menu.insertItem(guide, at: min(3, menu.items.count))
         }
         NSApp.windowsMenu = menus.windows; NSApp.mainMenu = menus.main
     }
