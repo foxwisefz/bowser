@@ -114,7 +114,7 @@ class ReleaseTests(unittest.IsolatedAsyncioTestCase):
             (self.home/'backend/active.json').write_text(json.dumps({'runtime': str(self.home/'missing-production-runtime')}))
         started = time.monotonic()
         self.process = await asyncio.create_subprocess_exec(str(HOST), str(self.home), str(self.runtime),
-            env={**os.environ, 'BOWSER_X_PORT': '0', 'BOWSER_UPDATE_CHANNEL': self.channel, 'BOWSER_RUNTIME_PINNED': '1' if pinned else '0', 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'}, stdout=self.log, stderr=self.log)
+            env={**os.environ, 'BOWSER_TEST_AGENT': '1', 'BOWSER_X_PORT': '0', 'BOWSER_UPDATE_CHANNEL': self.channel, 'BOWSER_RUNTIME_PINNED': '1' if pinned else '0', 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'}, stdout=self.log, stderr=self.log)
         await until(lambda: (self.home / 'agent.sock').exists() or self.process.returncode is not None)
         self.assertIsNone(self.process.returncode, (self.home / 'host.log').read_text())
         await until(lambda: (self.home / 'init-count').exists())
@@ -488,7 +488,7 @@ class ReleaseTests(unittest.IsolatedAsyncioTestCase):
         shutil.copy2(ROOT/'bin/bowser',binaries/'bowser')
         shutil.copy2(HOST,binaries/'backend-host')
         shutil.copy2(TOOL,binaries/'detach')
-        env={**os.environ,'BOWSER_HOME':str(self.home),'BOWSER_APP_DIR':str(self.runtime),'BOWSER_X_PORT':'0','PATH':'/usr/bin:/bin:/usr/sbin:/sbin'}
+        env={**os.environ,'BOWSER_TEST_AGENT':'1','BOWSER_HOME':str(self.home),'BOWSER_APP_DIR':str(self.runtime),'BOWSER_X_PORT':'0','PATH':'/usr/bin:/bin:/usr/sbin:/sbin'}
         try:
             launcher=await asyncio.create_subprocess_exec(str(binaries/'bowser'),'start-brain',env=env,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.PIPE)
             stdout,stderr=await asyncio.wait_for(launcher.communicate(),15)

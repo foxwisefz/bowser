@@ -12,11 +12,17 @@ enum ReleaseNotes {
 
     // Newest first. Keep older entries for users who skip a release.
     static let highlights = [
+        Highlight(id: "link", title: "Connect an AI client to one profile",
+                  detail: "In Settings → MCP, let a local client read open tabs and page text. You can also let it open links and switch tabs. Revoke access anytime.",
+                  after: 20261221154144),
         Highlight(id: "text.magnifyingglass", title: "Recall keeps saving text when memory runs low",
                   detail: "During a memory warning, Bowser pauses images and AI indexing while keeping text searchable. Recall now shows when it last saved a feed item.",
                   after: 20261221111615),
         Highlight(id: "bell", title: "Jump from an alert to the right tab",
                   detail: "Mods can link notifications to a page. Click to switch to its tab or open it in the profile that sent the alert.",
+                  after: 20261220104725),
+        Highlight(id: "pin", title: "Kept tabs stay put",
+                  detail: "Bowser remembers which tabs you kept when it restores a session, even if the last restore was interrupted.",
                   after: 20261220104725),
         Highlight(id: "sparkles", title: "Catch up after an update",
                   detail: "See what changed the first time you open a new version. Revisit these notes anytime from the Bowser menu.",

@@ -184,3 +184,19 @@ against the implementation, including existing primitives, valid arities,
 examples, and asset/rendering limits. Update them in the same change. Use
 behavioral tests for API contracts; do not assert prose wording to enforce
 this documentation workflow.
+
+## Keep What’s New and the website in sync
+
+For every user-visible desktop change, add a unique highlight to
+`ReleaseNotes.highlights` in `shell/Sources/Bowser/WhatsNew.swift`. Use the
+last published stable build without the change for `after`. Multiple highlights
+can share a cutoff. Preserve older entries for people who skip updates.
+
+For owner releases, use the same issue to prepare a matching
+`../bowser-services/website/changes.html` entry for each highlight. Read that
+repo’s instructions first. Copy the title and detail exactly, then add examples
+if useful. Run `python3 ../bowser-services/tests/check_release_notes.py` against
+the candidate before publishing. Merge the website update once the signed stable
+feed includes the build. Verify the public /changes page against the same notes.
+Report any missing access or deployment authorization. Public contributors only
+need the browser checkout.

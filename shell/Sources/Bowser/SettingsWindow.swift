@@ -15,7 +15,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
         lazy var defaultContext = BrowserScreenContext(kind: "default-browser", model: DefaultBrowserSettingsModel.shared)
         lazy var historyContext = BrowserScreenContext(kind: "history", model: HistoryController.shared)
 
-        @Published var sections: [Section] = [Section(id: "websites", title: "Websites", order: 30, tree: [:]), Section(id: "history", title: "History", order: 35, tree: [:])]
+        @Published var sections: [Section] = [Section(id: "websites", title: "Websites", order: 30, tree: [:]), Section(id: "history", title: "History", order: 35, tree: [:]), Section(id: "mcp", title: "MCP", order: 90, tree: [:])]
         @Published var selected: String?
         /// Bumped on every tree update so the detail re-renders (trees are
         /// [String: Any], not Equatable).
@@ -32,6 +32,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
     }
 
     func set(id: String, title: String, order: Int, tree: [String: Any]) {
+        guard id != "mcp" else { return }
         if id == "profiles" { ProfileSettingsModel.shared.notice = tree["status"] as? String }
         var sections = model.sections.filter { $0.id != id }
         sections.append(Section(id: id, title: title, order: order, tree: tree))
@@ -44,6 +45,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
     }
 
     func remove(id: String) {
+        guard id != "mcp" else { return }
         model.sections.removeAll { $0.id == id }
         if model.selected == id { model.selected = model.sections.first?.id }
         model.revision += 1
@@ -80,7 +82,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate, NSToolbarDelegate {
             w.minSize = NSSize(width: 760, height: 600)
             w.center()
             w.setFrameAutosaveName("BowserSettingsWindow")
-            let content = NSHostingView(rootView: LiveBrowserScreen(kind: "settings", model: model))
+            let content = NSHostingView(rootView: SettingsHostView(model: model))
             content.sizingOptions = []
             w.contentView = content
             w.delegate = self

@@ -636,10 +636,13 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
-    func archiveURL(for profile: Profile) -> URL? {
-        guard !isKept else { return nil }
+    func belongsToPersistentStore(of profile: Profile) -> Bool {
         let expectedStore = profile.id == "default" ? nil : Profile.storeUUID(id: profile.id, uuid: profile.uuid)
-        guard profile.id == profileId, usesPersistentDataStore, dataStoreIdentifier == expectedStore,
+        return profile.id == profileId && usesPersistentDataStore && dataStoreIdentifier == expectedStore
+    }
+
+    func archiveURL(for profile: Profile) -> URL? {
+        guard !isKept, belongsToPersistentStore(of: profile),
               !hasDocumentEdit, canReleaseInBackground,
               let raw = currentURLString, let url = URL(string: raw),
               TabArchiveStore.canReopen(url) else { return nil }

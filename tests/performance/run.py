@@ -23,7 +23,7 @@ from startup_probe import wait_for_tabs
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
-ENV = {**os.environ, 'BOWSER_TELEMETRY_DISABLED': '1', 'BOWSER_API_ENDPOINT': 'http://127.0.0.1:1', 'BOWSER_NO_SPAWN': '1'}
+ENV = {**os.environ, 'BOWSER_TEST_AGENT': '1', 'BOWSER_TELEMETRY_DISABLED': '1', 'BOWSER_API_ENDPOINT': 'http://127.0.0.1:1', 'BOWSER_NO_SPAWN': '1'}
 
 
 def command(args, log, env=None, timeout=1200):

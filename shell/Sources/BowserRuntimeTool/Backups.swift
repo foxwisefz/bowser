@@ -5,8 +5,8 @@ import BackendRuntime
 
 // Snapshots deliberately exclude ephemeral sockets, locks, logs and update
 // machinery. Website data keeps its existing macOS identity across channels.
-private let excludedState: Set<String> = ["app", "app.previous", "backend", "releases", "updates", "backups", "brain.log", "data-use.lock", "browser-instance.lock", "launch-waiting", "prod-runtime", "staging-runtime", "staging-runtime.previous", "native-modules", "favicons", "resurrect.jpg", "recovery", "recovery-38g2"]
-private let legacyExcludedState: Set<String> = ["app", "app.previous", "backend", "releases", "updates", "backups", "brain.log", "data-use.lock", "browser-instance.lock"]
+private let excludedState: Set<String> = ["mcp-grants.json", "external-mcp.lock", "app", "app.previous", "backend", "releases", "updates", "backups", "brain.log", "data-use.lock", "browser-instance.lock", "launch-waiting", "prod-runtime", "staging-runtime", "staging-runtime.previous", "native-modules", "favicons", "resurrect.jpg", "recovery", "recovery-38g2"]
+private let legacyExcludedState: Set<String> = ["mcp-grants.json", "external-mcp.lock", "app", "app.previous", "backend", "releases", "updates", "backups", "brain.log", "data-use.lock", "browser-instance.lock"]
 private let libraryAreas = ["WebKit", "HTTPStorages", "Application Support", "Preferences", "Preferences/ByHost"]
 private let bundleID = "com.foxwiseai.bowser"
 

@@ -257,7 +257,7 @@ import BowserSurfaceKit
     static func settingsItem(_ section: SettingsSection, _ target: NSObject) -> NSToolbarItem {
         let item = NSToolbarItem(itemIdentifier: NSToolbarItem.Identifier(section.id))
         item.label = section.title; item.paletteLabel = section.title
-        let symbol = ["websites": "globe", "settings": "gearshape", "profiles": "person.crop.rectangle", "mods": "puzzlepiece.extension", "history": "clock.arrow.circlepath"][section.id] ?? "slider.horizontal.3"
+        let symbol = ["websites": "globe", "settings": "gearshape", "profiles": "person.crop.rectangle", "mods": "puzzlepiece.extension", "history": "clock.arrow.circlepath", "mcp": "link"][section.id] ?? "slider.horizontal.3"
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: section.title)
         item.target = target; item.action = NSSelectorFromString("selectToolbarSection:")
         return item

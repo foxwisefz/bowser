@@ -132,6 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             } else {
                 finishModDestinationRestore()
             }
+            MCPConnections.shared.start()
             whatsNew.didLaunch()
             SiteAppHub.shared.start()
             TabAppBundle.upgradeSavedApps()
