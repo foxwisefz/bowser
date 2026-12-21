@@ -12,6 +12,9 @@ enum ReleaseNotes {
 
     // Newest first. Keep older entries for users who skip a release.
     static let highlights = [
+        Highlight(id: "bell", title: "Jump from an alert to the right tab",
+                  detail: "Mods can link notifications to a page. Click to switch to its tab or open it in the profile that sent the alert.",
+                  after: 20261220104725),
         Highlight(id: "sparkles", title: "Catch up after an update",
                   detail: "See what changed the first time you open a new version. Revisit these notes anytime from the Bowser menu.",
                   after: 20261220104725),

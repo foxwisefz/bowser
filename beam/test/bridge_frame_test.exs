@@ -51,6 +51,31 @@ defmodule BowserBrain.BridgeFrameTest do
     assert_receive {:result, {:ok, true}}
   end
 
+  test "clickable notifications carry the exact destination and profile", %{sock: sock, peer: peer} do
+    url = "https://build.example/runs/7?attempt=2#test"
+    state = %{sock: sock, pending: %{}, next_id: 1}
+    {:noreply, _} = Bridge.handle_call({:notify, "Build", "Ready", url, "work"}, {self(), :result}, state)
+    {:ok, <<size::32>>} = :gen_tcp.recv(peer, 4, 1_000)
+    {:ok, bytes} = :gen_tcp.recv(peer, size, 1_000)
+    assert %{"op" => "mod_notification", "url" => ^url, "profile" => "work"} = JSON.decode!(bytes)
+  end
+
+  test "mod destinations require an owning profile and reject unsafe targets and overrides" do
+    alias BowserBrain.Chrome
+    url = "https://build.example/runs/7"
+    assert Chrome.notify("Build", "", url: url) == {:error, :missing_profile}
+    assert Chrome.open_or_focus(url) == {:error, :missing_profile}
+    Process.put(:bowser_profile, "work")
+    assert Chrome.notify("Build", "", url: url, profile: "other") == {:error, :invalid_notification}
+    for bad <- [nil, 42, "", "file:///tmp/local", "javascript:alert(1)", "//host", "https://a@host",
+                "https://host/" <> String.duplicate("a", 8192), <<255>>] do
+      assert Chrome.notify("Build", "", url: bad) == {:error, :invalid_url}
+      assert Chrome.open_or_focus(bad) == {:error, :invalid_url}
+    end
+    assert Chrome.notify("Build", "", url: url) == {:error, :not_connected}
+    assert Chrome.open_or_focus(url) == :ok
+  end
+
   test "notification API validates text and reports a disconnected shell" do
     alias BowserBrain.Chrome
     assert Chrome.notify(" ", "hello") == {:error, :invalid_notification}

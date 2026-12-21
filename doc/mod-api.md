@@ -14,7 +14,9 @@
 | macOS notification | `Chrome.notify("Build finished", "The checks passed.")` | Returns `:ok` when macOS accepts the request, or `{:error, reason}`. First use can prompt for permission. |
 | Toolbar buttons | `Chrome.add_button(id, title, symbol: "book")` | shell inserts real NSToolbar items in every window |
 | Omnibar commands | type `:anything` in the omnibar | routed to mods, never to the web |
-| Open a tab | `Chrome.open_tab(url, activate: false)` | shell creates a detached webview in the current window |
+| Clickable macOS notification | `Chrome.notify(title, body, url: destination)` | On click, focus the exact URL in the mod’s profile or open a new foreground tab there. Same permission and result as the text form. |
+| Focus or open now | `Chrome.open_or_focus(destination)` | Dispatch the same action immediately. Returns `:ok` on dispatch, without waiting for page load. |
+| Open a tab | `Chrome.open_tab(url, activate: false)` | shell creates a detached webview in the mod’s profile |
 | Switch/close a tab | `Surface.activate_tab(wv)` / `Surface.close_tab(wv)` | mounts (or drops) that webview as the window's content |
 
 ## Events (all arrive as `handle_event(map, state)` in mods)

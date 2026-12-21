@@ -149,6 +149,11 @@ enum ChromeSurface {
             // (bowser-browser-cdd). Mods written against the old API — the
             // dock calls hide_tab_bar on every hello — must not break.
             return
+        case "open_or_focus":
+            if let target = ModDestination(url: object["url"] as? String, profile: profile) {
+                (NSApp.delegate as? AppDelegate)?.openModDestination(target)
+            }
+            return
         case "open_tab":
             guard let delegate = NSApp.delegate as? AppDelegate else { return }
             // Background by default: open_tab creates the webview, the dock

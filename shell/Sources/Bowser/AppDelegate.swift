@@ -24,6 +24,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         CommandBar.shared.hide()
     }
 
+    private var pendingModDestinations: [ModDestination] = []
+    private var modDestinationsReady = false
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if Bundle.main.bundleURL.pathExtension == "app" { SiteAppNotifications.shared.start() }
+    }
+
+    func openModDestination(_ destination: ModDestination) {
+        guard SiteAppConfiguration.current == nil, !isTerminating else { return }
+        if modDestinationsReady { destination.open(in: self) }
+        else if !pendingModDestinations.contains(destination) { pendingModDestinations.append(destination) }
+    }
+
+    func finishModDestinationRestore() {
+        guard browserStarted, !isTerminating, !modDestinationsReady else { return }
+        modDestinationsReady = true
+        let pending = pendingModDestinations
+        pendingModDestinations.removeAll()
+        for destination in pending { destination.open(in: self) }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Decide before the first window/backend can persist a new session.
         admissionRequired = !SourceBuildPolicy.community && OnboardingStartup.needsSetup(home: BowserPaths.home)
@@ -79,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private func finishStartingBrowser() {
         browserStarting = false
         browserStarted = true
-        if SiteAppConfiguration.current != nil { SiteAppNotifications.shared.start() }
+        let restoringTabs = SiteAppConfiguration.current == nil && Self.hasSavedTabs(in: BowserPaths.home)
         buildMenu()
         TabMemory.shared.start()
         // Before any webview exists: embedded players need real third-party
@@ -95,13 +116,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             controller.restoreFullscreen()
             SiteAppRuntime.shared.start(configuration, controller: controller)
         } else if pendingExternalURLs.isEmpty {
-            openWindow(showBlankPrompt: !Self.hasSavedTabs(in: BowserPaths.home))
+            openWindow(showBlankPrompt: !restoringTabs && pendingModDestinations.isEmpty)
         } else {
             let urls = pendingExternalURLs
             pendingExternalURLs.removeAll()
             openExternalURLs(urls)
         }
         if SiteAppConfiguration.current == nil {
+            if restoringTabs {
+                // Give the session a chance to supply an existing tab even on
+                // cold notification launches. Bound the wait if restore fails.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                    self?.finishModDestinationRestore()
+                }
+            } else {
+                finishModDestinationRestore()
+            }
             whatsNew.didLaunch()
             SiteAppHub.shared.start()
             TabAppBundle.upgradeSavedApps()

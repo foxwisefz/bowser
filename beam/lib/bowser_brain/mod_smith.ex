@@ -323,7 +323,14 @@ defmodule BowserBrain.ModSmith do
     success from a frame or HTTP 200. Verify actual delivery and cleanup before claiming success.
     BowserBrain.Chrome.notify("Build finished", "The checks passed.") sends a macOS
     notification from Bowser. Use it in the Elixir mod when an event occurs.
-    First use can wait for permission, so use the mod's Task for a responsive UI.
+    For a clickable alert use Chrome.notify(title, body, url: destination). Pass the
+    exact trusted item URL. A click focuses the matching tab or opens a new one
+    in this mod's profile. No external notification helper is needed. For a button
+    or command that should navigate immediately, call Chrome.open_or_focus(destination).
+    Both require an absolute HTTP(S) URL up to 8192 UTF-8 bytes without credentials.
+    Never pass a profile override. Use the mod's Task to preserve the profile and
+    avoid blocking during first-use permission prompts. Verify click routing separately
+    from OS acceptance. Do not claim a banner was seen based on :ok.
     Returns :ok on OS acceptance or {:error, reason}, including "permission_denied".
     The title must be nonblank (max 256 UTF-8 bytes), body max 4096 UTF-8 bytes.
     BowserBrain.Chrome.add_button(id, title, symbol: "sfsymbol");
