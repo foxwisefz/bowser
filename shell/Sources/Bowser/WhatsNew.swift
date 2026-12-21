@@ -12,6 +12,9 @@ enum ReleaseNotes {
 
     // Newest first. Keep older entries for users who skip a release.
     static let highlights = [
+        Highlight(id: "link", title: "Connect an AI client to one profile",
+                  detail: "In Settings → MCP, let a local client read open tabs and page text. You can also let it open links and switch tabs. Revoke access anytime.",
+                  after: 20261221154144),
         Highlight(id: "text.magnifyingglass", title: "Recall keeps saving text when memory runs low",
                   detail: "During a memory warning, Bowser pauses images and AI indexing while keeping text searchable. Recall now shows when it last saved a feed item.",
                   after: 20261221111615),

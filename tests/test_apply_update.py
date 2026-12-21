@@ -167,18 +167,22 @@ class UpdateTests(unittest.TestCase):
 
     def test_offline_update_backs_up_and_restores_only_user_data(self):
         self.require_backup()
+        grants = self.root/'mcp-grants.json'
+        grants.write_text('previously approved')
         result = self.run_tool('apply-update', self.pending)
         self.assertEqual(result.returncode, 0, result.stderr)
         snapshots = list((self.root/'backups').glob('*/snapshot.json'))
         self.assertEqual(len(snapshots), 1)
         snapshot = snapshots[0].parent
         (self.root/'session.json').write_text('changed session')
+        grants.write_text('[]')
         (self.root/'new-profile.json').write_text('new data')
         result = self.run_tool('restore-backup', snapshot)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root/'session.json').read_text(), 'real session')
         self.assertEqual((self.root/'runtime/version').read_text(), 'new')
         self.assertEqual((self.root/'Bowser.app/version').read_text(), 'new')
+        self.assertEqual(grants.read_text(), '[]')
         self.assertFalse((self.root/'new-profile.json').exists())
         self.assertEqual(len(list((self.root/'backups').glob('*/snapshot.json'))), 2)
 
@@ -555,6 +559,42 @@ class UpdateTests(unittest.TestCase):
                 if process.poll() is None: process.terminate()
                 process.wait(timeout=3)
             for lock in locks: lock.close()
+
+    def test_mcp_external_grant_catalog_and_revoked_call(self):
+        import socket, threading, struct
+        seen = []
+        key = str(uuid.uuid4()) + str(uuid.uuid4())
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(self.root / 'external-mcp.sock'))
+            server.listen(3)
+            def reply():
+                for response in [dict(ok=True, interactive=False), dict(ok=True, interactive=True),
+                                 dict(ok=False, error='Revoked')]:
+                    peer, _ = server.accept()
+                    with peer, peer.makefile('rb') as reader:
+                        size, = struct.unpack('>I', reader.read(4))
+                        seen.append(json.loads(reader.read(size)))
+                        data = json.dumps(response).encode()
+                        peer.sendall(struct.pack('>I', len(data)) + data)
+            worker = threading.Thread(target=reply, daemon=True)
+            worker.start()
+            messages = [dict(method='initialize'), dict(method='tools/list'), dict(method='tools/list'),
+                        dict(method='tools/call', params=dict(name='page_text', arguments=dict(tab='2')))]
+            lines = ''.join(json.dumps(dict(jsonrpc='2.0', id=i, **m)) + '\n' for i, m in enumerate(messages))
+            result = subprocess.run([str(TOOL), 'bowser-mcp-bridge', '--external'], input=lines,
+                                    text=True, capture_output=True, check=True, timeout=6,
+                                    env={**os.environ, 'BOWSER_HOME':str(self.root), 'BOWSER_MCP_TOKEN':key})
+            worker.join(timeout=1)
+            self.assertNotIn(key, result.stdout + result.stderr)
+            self.assertEqual([m['tool'] for m in seen], ['catalog', 'catalog', 'page_text'])
+            self.assertTrue(all(m['token'] == key for m in seen))
+            self.assertEqual(seen[-1]['args'], {'tab':'2'})
+            init, read, interactive, denied = [json.loads(line)['result'] for line in result.stdout.splitlines()]
+            self.assertEqual(init['serverInfo']['name'], 'bowser')
+            self.assertEqual([t['name'] for t in read['tools']], ['list_tabs', 'page_text'])
+            self.assertEqual([t['name'] for t in interactive['tools']],
+                             ['list_tabs', 'page_text', 'activate_tab', 'open_or_focus'])
+            self.assertTrue(denied['isError'])
 
     def test_mcp_forwards_run_and_site_context_and_returns_images(self):
         import socket, threading

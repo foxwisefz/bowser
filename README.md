@@ -32,6 +32,10 @@ You can change the browser itself, too. Start with a [page notes panel](beam/exa
 
 **AI is optional.** Browse, save apps, and write mods locally. The [community build](#build-from-source) runs without a Bowser account and lets you bring your own AI provider.
 
+## Bring your tabs into a conversation
+
+“Which pull requests do I have open? Summarize the feedback on each.” [Pair a local AI client with Bowser](docs/external-mcp.md) in **Settings → MCP**. Choose one profile, decide whether the client can open links, and revoke access anytime.
+
 ## Under the hood
 
 Bowser pairs a native Mac interface with a live mod runtime. Edit a mod while the browser is running and see the change without restarting.

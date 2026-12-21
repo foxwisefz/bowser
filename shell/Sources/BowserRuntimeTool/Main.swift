@@ -32,7 +32,10 @@ import BackendRuntime
                 guard args.count == 1 else { throw RuntimeFailure("pin-production-runtime HOME") }
                 try pinProductionRuntime(URL(fileURLWithPath: args[0]))
             case "detach": try detach(args)
-            case "bowser-mcp-bridge": try runMCP()
+            case "bowser-mcp-bridge":
+                if args == ["--external"] || ProcessInfo.processInfo.environment["BOWSER_MCP_TOKEN"] != nil {
+                    try await ExternalMCP.run()
+                } else { try runMCP() }
             case "apply-update": try await runUpdater(args)
             case "publish":
                 guard args.count == 6 || (args.count == 7 && args[6] == "--live") else { throw RuntimeFailure("publish PENDING STAGE RUNTIME BUNDLE SHELL_ONLY BRAIN_ONLY [--live]") }

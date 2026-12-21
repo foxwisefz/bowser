@@ -32,7 +32,7 @@ jobs:
         env:
           BOWSER_HOME: ${{ runner.temp }}/bowser-contract-home
         run: |
-          swift test --package-path shell --filter 'UpdateTests|TelemetryTests|ModSmithTests|OnboardingTests|ModScriptTests|WebsiteDialogTests|PopupCloseTests|SitePermissionTests' \
+          swift test --package-path shell --filter 'UpdateTests|TelemetryTests|MCPConnectionTests|ModSmithTests|OnboardingTests|ModScriptTests|WebsiteDialogTests|PopupCloseTests|SitePermissionTests' \
             --xunit-output "$RUNNER_TEMP/results.xml"
       - uses: actions/upload-artifact@v7
         if: always()

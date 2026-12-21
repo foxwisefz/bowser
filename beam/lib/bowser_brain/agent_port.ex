@@ -7,7 +7,7 @@ defmodule BowserBrain.AgentPort do
   before it finalizes — a dialog with the browser instead of a blind
   one-shot generation.
 
-  Request:  {"tool": "page_eval", "args": {"js": "...", "webview": 0}}\\n
+  Request:  {"run": "<active run>", "tool": "page_eval", "args": {"js": "...", "webview": 0}}\\n
   Response: {"ok": true, ...} | {"ok": false, "error": "..."}\\n
   """
   use GenServer
@@ -172,8 +172,22 @@ defmodule BowserBrain.AgentPort do
   # A tool that raises (an undefined module mid-hot-reload, a bad arg) must
   # still answer — a dead serve task left the client hanging until its own
   # timeout with no clue why (bowser-browser-y7g).
+  # Only the socket boundary requires a live workshop token. The workshop
+  # dispatches already scoped operations internally. Isolated benchmark
+  # fixtures have no workshop and run with a disposable browser home.
   defp safe_dispatch(request) do
-    dispatch(request)
+    case request do
+      %{"run" => run} when is_binary(run) and run != "" ->
+        dispatch(request)
+
+      _ ->
+        if System.get_env("BOWSER_TEST_AGENT") == "1" and
+             Path.expand(BowserBrain.Paths.home()) != Path.expand("~/.bowser") do
+          dispatch(request)
+        else
+          %{ok: false, code: "run_required", error: "Pair in Bowser Settings → MCP or start a ModSmith run."}
+        end
+    end
   rescue
     error -> %{ok: false, error: "tool crashed: " <> Exception.message(error)}
   end

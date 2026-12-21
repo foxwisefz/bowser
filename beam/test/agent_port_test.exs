@@ -46,21 +46,21 @@ defmodule BowserBrain.AgentPortTest do
 
     :ok = :gen_tcp.send(sock, ~s({"tool":"nope"}\n))
     assert {:ok, line} = :gen_tcp.recv(sock, 0, 2_000)
-    assert line =~ "unknown tool: nope"
+    assert %{"ok" => false, "code" => "run_required"} = JSON.decode!(line)
   end
 
   test "large fragmented JSON is decoded once and the next request remains aligned", %{listener: l, path: path} do
     AgentPort.handle_info(:ensure_acceptor, %{listener: l})
     {:ok, sock} = :gen_tcp.connect({:local, String.to_charlist(path)}, 0, [:binary, packet: :line, active: false])
-    request = JSON.encode!(%{tool: "nope", args: %{content: String.duplicate("x", 100_000)}}) <> "\n"
+    request = JSON.encode!(%{tool: "list_tabs", args: %{content: String.duplicate("x", 100_000)}}) <> "\n"
     for chunk <- for(<<chunk::binary-size(1000) <- request>>, do: chunk), do: :gen_tcp.send(sock, chunk)
     remainder = rem(byte_size(request), 1000)
     :gen_tcp.send(sock, binary_part(request, byte_size(request) - remainder, remainder))
     assert {:ok, reply} = :gen_tcp.recv(sock, 0, 2_000)
-    assert JSON.decode!(reply)["error"] == "unknown tool: nope"
-    :gen_tcp.send(sock, ~s({"tool":"next"}\n))
+    assert %{"ok" => false, "code" => "run_required"} = JSON.decode!(reply)
+    :gen_tcp.send(sock, ~s({"tool":"list_tabs","run":""}\n))
     assert {:ok, reply} = :gen_tcp.recv(sock, 0, 2_000)
-    assert JSON.decode!(reply)["error"] == "unknown tool: next"
+    assert %{"ok" => false, "code" => "run_required"} = JSON.decode!(reply)
     :gen_tcp.close(sock)
   end
 
