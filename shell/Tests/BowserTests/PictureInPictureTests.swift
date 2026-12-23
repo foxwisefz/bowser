@@ -4,10 +4,25 @@ import XCTest
 @testable import Bowser
 
 @MainActor final class PictureInPictureTests: XCTestCase {
+    private final class Transitions: NSObject, WKScriptMessageHandler {
+        var events = [String]()
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let data = message.body as? [String: Any], let kind = data["kind"] as? String,
+               kind == "pipEnter" || kind == "pipExit" { events.append(kind) }
+        }
+    }
+
     func testRealVideoEntersExitsAndSurvivesDetachingTab() async throws {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let engine = EngineView(frame: NSRect(x: 0, y: 0, width: 600, height: 400), configuration: config)
+        // Nonpersistent views have no recorder. Route the production monitor
+        // to a test-only receiver so the real WebKit events stay in memory.
+        let transitions = Transitions()
+        let controller = engine.webView.configuration.userContentController
+        controller.add(transitions, contentWorld: .defaultClient, name: "bowserPlayback")
+        controller.addUserScript(WKUserScript(source: PlaybackMonitor.script,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         let window = NSWindow(contentRect: engine.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = engine
@@ -45,6 +60,10 @@ import XCTest
         }
         let inline = try await engine.webView.evaluateJavaScript("document.querySelector('video').webkitPresentationMode")
         XCTAssertEqual(inline as? String, "inline")
+        for _ in 0..<30 where transitions.events.count < 2 {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(transitions.events, ["pipEnter", "pipExit"])
     }
 
     func testPageWithoutVideoReportsUnavailable() async throws {

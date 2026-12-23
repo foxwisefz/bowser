@@ -270,3 +270,11 @@ milliseconds. Writes are limited to once a minute per process and rotate through
 four files across launches. Reports contain numeric tab IDs, frame counts and
 event types, without URLs, content or images. Delete the files to clear saved
 reports. The monitor never reloads a tab or restarts the browser.
+
+Picture in Picture uses separate entry, exit, quality and failure events.
+An active PiP video remains eligible when its main document is hidden. A
+mode switch resets the frame baseline and requests a GPU sample at most once
+per ten seconds. Authorized external MCP operations contribute only their
+fixed operation type and, for page reads or tab activation, a numeric tab ID.
+Idle bridge processes, pairing credentials, arguments and responses are
+excluded. Timing correlations alone do not establish the cause of a failure.

@@ -37,6 +37,33 @@ final class PlaybackRecorderTests: XCTestCase {
         XCTAssertFalse(events("v.error={code:2};emit('error')").contains("decodeError"))
     }
 
+    func testPiPTracksHiddenPlaybackAndDeduplicatesPresentationEvents() {
+        let reports = events("""
+            document.visibilityState='hidden';
+            v.webkitPresentationMode='picture-in-picture';emit('webkitpresentationmodechanged');
+            document.pictureInPictureElement=v;emit('enterpictureinpicture');
+            run(7);v.error={code:3};emit('error');
+            v.webkitPresentationMode='inline';document.pictureInPictureElement=null;
+            emit('leavepictureinpicture');emit('webkitpresentationmodechanged');run(7);
+            """)
+        XCTAssertEqual(reports, ["pipEnter","pipQuality","pipAllDropped","pipDecodeError","pipExit"])
+        XCTAssertTrue(PlaybackTrace.Kind.pipAllDropped.savesIncident)
+        XCTAssertTrue(PlaybackTrace.Kind.pipDecodeError.savesIncident)
+        XCTAssertFalse(PlaybackTrace.Kind.pipEnter.savesIncident)
+    }
+
+    func testSwitchingModesResetsFrameBaselineAndCannotForgeMCP() {
+        let reports = events("""
+            run(4);document.pictureInPictureElement=v;run(4);
+            document.pictureInPictureElement=null;run(4)
+            """)
+        XCTAssertEqual(reports, ["quality","pipEnter","pipQuality","pipExit","quality"])
+        for kind in [PlaybackTrace.Kind.mcpPageText, .mcpActivateTab, .mcpListTabs, .mcpOpenOrFocus] {
+            XCTAssertFalse(kind.mediaEvent)
+            XCTAssertFalse(kind.savesIncident)
+        }
+    }
+
     func testIgnoresInactiveAndInterruptedSamples() {
         for condition in ["v.paused=true", "v.seeking=true", "v.readyState=2", "v.videoWidth=0",
                           "document.visibilityState='hidden'", "document.pictureInPictureElement=v",

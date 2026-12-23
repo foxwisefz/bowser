@@ -62,7 +62,7 @@ private final class PageRelay: NSObject, WKScriptMessageHandler {
                 guard engine.usesPersistentDataStore, message.frameInfo.isMainFrame,
                       let data = body as? [String: Any], let name = data["kind"] as? String,
                       let kind = PlaybackTrace.Kind(rawValue: name),
-                      [.playing, .pause, .ended, .quality, .decodeError, .allDropped].contains(kind),
+                      kind.mediaEvent,
                       let total = data["total"] as? UInt32, let dropped = data["dropped"] as? UInt32
                 else { return }
                 PlaybackRecorder.shared.record(kind, tab: id, total: total, dropped: dropped)

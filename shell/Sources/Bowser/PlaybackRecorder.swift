@@ -53,6 +53,23 @@ struct PlaybackTrace: Codable, Sendable {
         case open, sleep, wake, close, terminated
         case historyPreview, thumbnail, screenshot, restorePreview, watchPreview, snapshotDone, snapshotFailed
         case playing, pause, ended, quality, decodeError, allDropped
+        case pipEnter, pipExit, pipQuality, pipDecodeError, pipAllDropped
+        case mcpListTabs, mcpOpenOrFocus, mcpActivateTab, mcpPageText
+
+        var mediaEvent: Bool {
+            switch self {
+            case .playing, .pause, .ended, .quality, .decodeError, .allDropped,
+                 .pipEnter, .pipExit, .pipQuality, .pipDecodeError, .pipAllDropped: true
+            default: false
+            }
+        }
+
+        var savesIncident: Bool {
+            switch self {
+            case .allDropped, .decodeError, .pipAllDropped, .pipDecodeError: true
+            default: false
+            }
+        }
     }
     struct Event: Codable {
         let time: Date
@@ -118,7 +135,13 @@ final class PlaybackRecorder: @unchecked Sendable {
                 timer = source
                 source.resume()
             }
-            guard kind == .allDropped || kind == .decodeError else { return }
+            // Take an extra surface sample on transitions, bounded even if
+            // the page repeatedly changes presentation mode.
+            if kind == .pipEnter || kind == .pipExit,
+               event.time.timeIntervalSince(trace.samples.last?.time ?? .distantPast) >= 10 {
+                trace.sample()
+            }
+            guard kind.savesIncident else { return }
             let now = ProcessInfo.processInfo.systemUptime
             guard now - lastIncident >= 60 else { return }
             lastIncident = now
