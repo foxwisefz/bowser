@@ -51,10 +51,17 @@ func busy(_ manifest: Message, dataLocked: Bool = false) throws -> Bool {
     if root.path == child(FileManager.default.homeDirectoryForCurrentUser, ".bowser").path {
         roots += ["/Applications/Bowser-prod.app/", "/Applications/Bowser-staging.app/", "/Applications/Bowser.app/", child(FileManager.default.homeDirectoryForCurrentUser, "Applications/Bowser.app").path + "/"]
     }
+    // External clients keep the stdio proxy alive after Bowser quits. It
+    // forwards requests to the browser and does not own its profile stores.
+    // Exempt only the shipped proxy paths from the legacy path heuristic.
+    let bridges = Set(roots.filter { $0.hasSuffix(".app/") }.map {
+        $0 + "Contents/Resources/runtime/bin/bowser-mcp-bridge"
+    } + [try field(manifest, "runtime").path + "/bin/bowser-mcp-bridge"])
     return try command("/bin/ps", ["-axo", "pid=,comm="]).split(separator: "\n").contains { line in
         let text = line.drop(while: { $0 == " " })
         guard let split = text.firstIndex(of: " "), let pid = Int32(text[..<split]), !waiting.contains(pid) else { return false }
         let path = text[split...].drop(while: { $0 == " " })
+        if path.hasSuffix("/bowser-mcp-bridge"), bridges.contains(String(path)) { return false }
         return roots.contains { path.hasPrefix($0) }
     }
 }

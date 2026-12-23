@@ -346,10 +346,11 @@ class UpdateTests(unittest.TestCase):
         self.assertTrue(self.pending.exists())
         self.assertFalse((self.root/'backups').exists())
 
-    def spawn_launch(self, marked=True):
+    def spawn_launch(self, marked=True, relative='Bowser.app/waiter'):
         """A launch parked at the gate: runs from the bundle path, holds no locks."""
         import shutil
-        waiter = self.root/'Bowser.app/waiter'
+        waiter = self.root/relative
+        waiter.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(self.sleeper, waiter)
         process = subprocess.Popen([str(waiter)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         import time
@@ -362,6 +363,23 @@ class UpdateTests(unittest.TestCase):
             waiting.mkdir(exist_ok=True)
             (waiting/str(process.pid)).touch()
         return process
+
+    def test_mcp_proxies_can_outlive_browser_but_other_helpers_still_block(self):
+        for path in ('Bowser.app/Contents/Resources/runtime/bin/bowser-mcp-bridge',
+                     'runtime/bin/bowser-mcp-bridge'):
+            proxy = self.spawn_launch(marked=False, relative=path)
+            self.addCleanup(proxy.wait)
+            self.addCleanup(proxy.terminate)
+        other = self.spawn_launch(marked=False, relative='runtime/other/bowser-mcp-bridge')
+        try:
+            self.assertEqual(self.run_tool('apply-update', self.pending).returncode, 0)
+            self.assertTrue(self.pending.exists())
+        finally:
+            other.terminate()
+            other.wait()
+        result = self.run_tool('apply-update', self.pending)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.pending.exists())
 
     def test_parked_launch_neither_blocks_nor_dies_with_update(self):
         self.require_backup()
