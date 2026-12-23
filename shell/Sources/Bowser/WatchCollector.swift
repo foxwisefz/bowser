@@ -93,7 +93,10 @@ body:(document.querySelector("main")||document.body)?.innerText.trim().slice(0,3
                                        body: page.body, kind: "Page", captured: Date(), source: source.url)
                 let options = WKSnapshotConfiguration()
                 options.snapshotWidth = 800
+                let trackSnapshot = web.configuration.websiteDataStore.isPersistent
+                if trackSnapshot { PlaybackRecorder.shared.record(.watchPreview) }
                 let image = try? await web.takeSnapshot(configuration: options)
+                if trackSnapshot { PlaybackRecorder.shared.record(image == nil ? .snapshotFailed : .snapshotDone) }
                 let jpeg = image?.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }?
                     .representation(using: .jpeg, properties: [.compressionFactor: 0.77])
                 return ([event], jpeg)

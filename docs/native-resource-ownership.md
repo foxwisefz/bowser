@@ -252,3 +252,21 @@ DNS lookup, TLS negotiation or the destination server succeeded. WebKit does not
 provide URLSession transaction metrics here. These records narrow the cause of a
 timeout; they cannot always identify it conclusively. No automatic retry or
 additional network probe is performed.
+
+## Playback diagnostics
+
+For persistent tabs, the shell keeps up to 1,024 recent lifecycle, video and
+snapshot events in memory. A utility queue samples same-user WebKit GPU helpers
+every two minutes. The last 61 samples include PID, IOSurface region count and
+mapped virtual bytes. Compare a single PID over time. Other apps can own these
+helpers. Confirm ownership with a Bowser WebKit media assertion in the macOS
+log before attributing growth. A high count alone cannot establish a leak.
+A partial sample indicates a failed or truncated region walk.
+
+A visible main-frame video decode error or sustained all-frame loss triggers
+an immediate sample and an atomic report in
+`BOWSER_HOME/diagnostics/playback/incident-{0..3}.json`. Timestamps are Unix
+milliseconds. Writes are limited to once a minute per process and rotate through
+four files across launches. Reports contain numeric tab IDs, frame counts and
+event types, without URLs, content or images. Delete the files to clear saved
+reports. The monitor never reloads a tab or restarts the browser.

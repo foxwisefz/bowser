@@ -58,6 +58,14 @@ private final class PageRelay: NSObject, WKScriptMessageHandler {
                 guard message.frameInfo.isMainFrame, let dict = body as? [String: Any],
                       let token = dict["token"] as? String else { return }
                 engine.recordScriptFault(token: token)
+            case "bowserPlayback":
+                guard engine.usesPersistentDataStore, message.frameInfo.isMainFrame,
+                      let data = body as? [String: Any], let name = data["kind"] as? String,
+                      let kind = PlaybackTrace.Kind(rawValue: name),
+                      [.playing, .pause, .ended, .quality, .decodeError, .allDropped].contains(kind),
+                      let total = data["total"] as? UInt32, let dropped = data["dropped"] as? UInt32
+                else { return }
+                PlaybackRecorder.shared.record(kind, tab: id, total: total, dropped: dropped)
             case "bowserMediaWarm":
                 guard message.frameInfo.isMainFrame,
                       let dict = body as? [String: Any],
@@ -296,12 +304,17 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         webviewId = Self.nextId
         Self.nextId += 1
         Self.live[webviewId] = self
+        recordPlayback(.open)
 
         pageRelay.view = self
         registerRelay()
         (currentScripts, currentStyles) = Self.content(for: profileId)
         rebuildUserScripts()
         bindWebView()
+    }
+
+    private func recordPlayback(_ kind: PlaybackTrace.Kind) {
+        if usesPersistentDataStore { PlaybackRecorder.shared.record(kind, tab: webviewId) }
     }
 
     private func bindWebView() {
@@ -483,6 +496,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         if let interaction = sleepingInteractionState {
             startNavigationTiming()
             showTabPreview()
+            recordPlayback(.wake)
             sleepingInteractionState = nil
             sleepingTitle = nil
             pendingRestoreURL = nil
@@ -657,6 +671,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         guard await TabMemory.pageIsSafe(original),
               canSleep, webView === original, original.url == url,
               let interaction = original.interactionState else { return false }
+        recordPlayback(.sleep)
         sleepingInteractionState = interaction
         sleepingTitle = original.title
         pendingRestoreURL = currentURLString
@@ -722,6 +737,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         TabPreviewCache.shared.remove(webviewId)
         guard let url = Self.localFileURL(urlString) ?? URL(string: urlString) else { return }
         historyNavigationCommitted = false
+        if sleepingInteractionState != nil { recordPlayback(.wake) }
         sleepingInteractionState = nil
         sleepingTitle = nil
         pendingRestoreURL = nil
@@ -843,6 +859,10 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
                 controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
             }
         }
+        if usesPersistentDataStore {
+            controller.addUserScript(WKUserScript(source: PlaybackMonitor.script,
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        }
         controller.addUserScript(WKUserScript(source: TabMemory.editTrackingScript,
             injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
         if SiteAppConfiguration.current != nil {
@@ -921,6 +941,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         controller.removeScriptMessageHandler(forName: "bowserNetwork")
         controller.removeScriptMessageHandler(forName: "bowserEmit")
         controller.removeScriptMessageHandler(forName: "bowserMediaWarm")
+        controller.removeScriptMessageHandler(forName: "bowserPlayback", contentWorld: .defaultClient)
         controller.removeScriptMessageHandler(forName: "bowserScriptsReady", contentWorld: ModScript.dispatchWorld)
         controller.removeScriptMessageHandler(forName: "bowserConsole", contentWorld: ModScript.isolatedWorld)
         controller.removeScriptMessageHandler(forName: "bowserEmit", contentWorld: ModScript.isolatedWorld)
@@ -928,6 +949,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         controller.add(pageRelay, name: "bowserNetwork")
         controller.add(pageRelay, name: "bowserEmit")
         controller.add(pageRelay, name: "bowserMediaWarm")
+        if usesPersistentDataStore { controller.add(pageRelay, contentWorld: .defaultClient, name: "bowserPlayback") }
         controller.add(pageRelay, contentWorld: ModScript.dispatchWorld, name: "bowserScriptsReady")
         controller.add(pageRelay, contentWorld: ModScript.isolatedWorld, name: "bowserConsole")
         controller.add(pageRelay, contentWorld: ModScript.isolatedWorld, name: "bowserEmit")
@@ -940,6 +962,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func tearDown(archived: Bool = false) {
+        recordPlayback(.close)
         pendingPageMetadata?.cancel()
         faviconGeneration = UUID()
         audioObservation?.invalidate()
@@ -979,6 +1002,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         controller.removeScriptMessageHandler(forName: "bowserNetwork")
         controller.removeScriptMessageHandler(forName: "bowserEmit")
         controller.removeScriptMessageHandler(forName: "bowserMediaWarm")
+        controller.removeScriptMessageHandler(forName: "bowserPlayback", contentWorld: .defaultClient)
         controller.removeScriptMessageHandler(forName: "bowserScriptsReady", contentWorld: ModScript.dispatchWorld)
         controller.removeScriptMessageHandler(forName: "bowserConsole", contentWorld: ModScript.isolatedWorld)
         controller.removeScriptMessageHandler(forName: "bowserEmit", contentWorld: ModScript.isolatedWorld)
@@ -1636,6 +1660,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         cancelWebsiteDialog?()
         navigationDiagnosticWatchdog?.cancel()
         recoveryCandidate = nil
+        recordPlayback(.terminated)
         recordNavigationDiagnostic("webcontent_terminated")
         guard pendingRestoreURL == nil else { return }
         Task { await Telemetry.shared.record(.crash(.native)) }

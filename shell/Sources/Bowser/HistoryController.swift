@@ -302,7 +302,10 @@ fileprivate struct HistoryPreferences: Codable {
                   !self.isResourceLimited, self.revision == generation, self.visits[view.webviewId]?.id == visit.id,
                   view.webView.url?.absoluteString == visit.url, view.window?.isKeyWindow == true else { return }
             let configuration = HistoryCapture.previewConfiguration(bounds: view.webView.bounds, scale: view.window?.backingScaleFactor ?? 1)
+            let trackSnapshot = view.usesPersistentDataStore
+            if trackSnapshot { PlaybackRecorder.shared.record(.historyPreview) }
             view.webView.takeSnapshot(with: configuration) { [weak self, weak view] image, _ in
+                if trackSnapshot { PlaybackRecorder.shared.record(image == nil ? .snapshotFailed : .snapshotDone) }
                 guard let self, let view, !self.isResourceLimited, self.revision == generation,
                       self.visits[view.webviewId]?.id == visit.id, view.webView.url?.absoluteString == visit.url,
                       let cg = image?.cgImage(forProposedRect: nil, context: nil, hints: nil),
@@ -358,7 +361,10 @@ fileprivate struct HistoryPreferences: Codable {
                           BrowserWindowController.host(of: id)?.window?.isKeyWindow == true,
                           BrowserWindowController.host(of: id)?.activeTab === view else { return }
                     guard !self.isResourceLimited, case .success(let valid as Bool) = validation, valid else { self.enqueue(record, profile: profile); return }
+                    let trackSnapshot = view.usesPersistentDataStore
+                    if trackSnapshot { PlaybackRecorder.shared.record(.thumbnail) }
                     view.webView.takeSnapshot(with: configuration) { [weak self, weak view] image, _ in
+                        if trackSnapshot { PlaybackRecorder.shared.record(image == nil ? .snapshotFailed : .snapshotDone) }
                     guard let self, let view, self.token == expected, view.webView.url?.absoluteString == self.captureURL,
                           NSApp.isActive, BrowserWindowController.host(of: id)?.window?.isKeyWindow == true,
                           BrowserWindowController.host(of: id)?.activeTab === view, self.canCaptureText, self.permits(profile: profile, url: record.url) else { return }
