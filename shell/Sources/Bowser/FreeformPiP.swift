@@ -10,9 +10,8 @@ final class FreeformPiP: NSObject, NSWindowDelegate {
     private static let world = WKContentWorld.world(name: "Bowser.FreeformPiP")
     private weak var engine: EngineView?
     let panel: NSPanel
-    private let placeholder = NSButton(title: "Return video to tab", target: nil, action: nil)
-    private let canvas = VideoCanvas()
-    private var playback = NSButton()
+    private let placeholder = NSView()
+    let canvas = VideoCanvas()
     private let ratio: CGFloat
     private var previousFrame: NSRect?
     private var monitor: Task<Void, Never>?
@@ -49,7 +48,11 @@ final class FreeformPiP: NSObject, NSWindowDelegate {
           if (!v.matches(':popover-open') || Math.abs(r.width-innerWidth)>2 || Math.abs(r.height-innerHeight)>2) {
             reset(); return 0;
           }
-          window.floatPlayer = {v,reset};
+          window.floatPlayer = {v,reset, status() {
+            if (!v.isConnected || !v.matches(':popover-open')) return null;
+            return { paused:v.paused, muted:v.muted, time:v.currentTime,
+                     duration:Number.isFinite(v.duration) && v.seekable.length ? v.duration : 0 };
+          }};
           return v.videoWidth / v.videoHeight;
         } catch { reset(); return 0; }
         """#
@@ -150,15 +153,30 @@ final class FreeformPiP: NSObject, NSWindowDelegate {
         root.layer?.cornerRadius = 12
         root.layer?.masksToBounds = true
         panel.contentView = root
-        placeholder.target = self
-        placeholder.action = #selector(back)
-        placeholder.bezelStyle = .rounded
-        placeholder.sizeToFit()
-        placeholder.setFrameOrigin(
-            .init(
-                x: engine.bounds.midX - placeholder.frame.width / 2,
-                y: engine.bounds.midY - placeholder.frame.height / 2))
-        placeholder.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
+        placeholder.frame = engine.bounds
+        placeholder.autoresizingMask = [.width, .height]
+        placeholder.wantsLayer = true
+        placeholder.layer?.backgroundColor = NSColor(white: 0.085, alpha: 1).cgColor
+        let symbol = NSImageView(
+            image: NSImage(systemSymbolName: "pip", accessibilityDescription: nil) ?? NSImage())
+        symbol.symbolConfiguration = .init(pointSize: 42, weight: .light)
+        symbol.contentTintColor = NSColor.white.withAlphaComponent(0.7)
+        let label = NSTextField(labelWithString: "Video is in Picture in Picture")
+        label.textColor = .white
+        label.font = .systemFont(ofSize: 17, weight: .semibold)
+        let returnButton = NSButton(title: "Return to Tab", target: self, action: #selector(back))
+        returnButton.bezelStyle = .rounded
+        returnButton.appearance = NSAppearance(named: .darkAqua)
+        let group = NSStackView(views: [symbol, label, returnButton])
+        group.orientation = .vertical
+        group.alignment = .centerX
+        group.spacing = 14
+        group.translatesAutoresizingMaskIntoConstraints = false
+        placeholder.addSubview(group)
+        NSLayoutConstraint.activate([
+            group.centerXAnchor.constraint(equalTo: placeholder.centerXAnchor),
+            group.centerYAnchor.constraint(equalTo: placeholder.centerYAnchor),
+        ])
         engine.addSubview(placeholder)
         web.removeFromSuperview()
         web.frame = root.bounds
@@ -168,50 +186,87 @@ final class FreeformPiP: NSObject, NSWindowDelegate {
         canvas.autoresizingMask = [.width, .height]
         canvas.expand = { [weak self] in self?.expand() }
         root.addSubview(canvas)
-        canvas.addControl("pip.exit", "Return to tab", self, #selector(back))
-        playback = canvas.addControl("playpause.fill", "Play or pause", self, #selector(playPause))
-        canvas.addControl("lock.open", "Lock video proportions", self, #selector(lockRatio(_:)))
-        canvas.addControl("xmark", "Pause and close floating window", self, #selector(closePanel))
+        panel.acceptsMouseMovedEvents = true
+        for (button, action) in [
+            (canvas.restore, #selector(back)), (canvas.play, #selector(playPause)),
+            (canvas.rewind, #selector(skip(_:))), (canvas.forward, #selector(skip(_:))),
+            (canvas.mute, #selector(toggleMute)), (canvas.close, #selector(closePanel)),
+            (canvas.lock, #selector(lockRatio(_:))),
+        ] {
+            button.target = self
+            button.action = action
+        }
+        canvas.timeline.target = self
+        canvas.timeline.action = #selector(scrub(_:))
         mounted = true
         panel.orderFrontRegardless()
+        canvas.reveal()
         if engine.usesPersistentDataStore { PlaybackRecorder.shared.record(.freeformEnter, tab: engine.webviewId) }
-        monitor = Task { @MainActor [weak self, weak web] in
-            while !Task.isCancelled, let web {
-                let status = try? await web.callAsyncJavaScript(
-                    """
-                    const v = window.floatPlayer?.v;
-                    if (!v?.isConnected || !v.matches(':popover-open')) return null;
-                    return v.paused;
-                    """, arguments: [:], in: nil, contentWorld: Self.world)
-                guard !Task.isCancelled else { return }
-                guard let paused = status as? Bool else {
-                    self?.finish()
-                    return
-                }
-                self?.playback.image = NSImage(
-                    systemSymbolName: paused ? "play.fill" : "pause.fill",
-                    accessibilityDescription: paused ? "Play" : "Pause")
+        monitor = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                self?.refresh()
                 try? await Task.sleep(for: .seconds(1))
             }
         }
     }
 
-    @objc private func playPause() {
+    private func refresh(_ command: String = "") {
+        // Only fixed commands and finite numeric offsets enter this isolated world.
         engine?.webView.evaluateJavaScript(
-            "(() => { const v = window.floatPlayer?.v; if(v) { if(v.paused) v.play(); else v.pause(); } })()",
-            in: nil, in: Self.world, completionHandler: nil)
+            """
+            (() => {
+              const player = window.floatPlayer;
+              if (!player) return null;
+              const v = player.v;
+              \(command)
+              return player.status();
+            })()
+            """, in: nil, in: Self.world
+        ) { [weak self] result in
+            guard let self, self.mounted else { return }
+            guard case .success(let value) = result else { return }
+            guard let state = value as? [String: Any],
+                let paused = state["paused"] as? Bool, let muted = state["muted"] as? Bool,
+                let time = state["time"] as? Double, let duration = state["duration"] as? Double
+            else {
+                self.finish()
+                return
+            }
+            self.canvas.update(paused: paused, muted: muted, time: time, duration: duration)
+        }
     }
 
-    @objc private func lockRatio(_ button: NSButton) {
+    @objc private func playPause() {
+        refresh("if (v.paused) v.play().catch(()=>{}); else v.pause();")
+    }
+
+    @objc private func toggleMute() { refresh("v.muted = !v.muted;") }
+
+    @objc private func skip(_ button: NSButton) {
+        let delta = button === canvas.rewind ? -10 : 10
+        refresh(
+            "if (Number.isFinite(v.duration)) v.currentTime = Math.max(0, Math.min(v.duration, v.currentTime + \(delta)));"
+        )
+    }
+
+    @objc private func scrub(_ slider: NSSlider) {
+        let time = slider.doubleValue
+        guard time.isFinite else { return }
+        canvas.displayTime(time)
+        // Preview the position while dragging and seek once on release.
+        guard !canvas.timeline.scrubbing else { return }
+        refresh("if (Number.isFinite(v.duration)) v.currentTime = Math.min(v.duration, \(time));")
+    }
+
+    @objc private func lockRatio(_ button: VideoButton) {
         let lock = panel.aspectRatio == .zero
         if lock {
             panel.aspectRatio = NSSize(width: ratio, height: 1)
         } else {
             panel.resizeIncrements = NSSize(width: 1, height: 1)
         }
-        button.image = NSImage(systemSymbolName: lock ? "lock" : "lock.open", accessibilityDescription: nil)
-        button.toolTip = lock ? "Unlock video proportions" : "Lock video proportions"
-        button.setAccessibilityLabel(button.toolTip)
+        canvas.needsLayout = true
+        button.setIcon(lock ? "lock" : "lock.open", lock ? "Unlock video proportions" : "Lock video proportions")
         if lock, let area = panel.screen?.visibleFrame {
             let width = min(max(panel.frame.width, 90 * ratio), area.height * ratio)
             panel.setFrame(
@@ -275,56 +330,5 @@ final class FreeformPiP: NSObject, NSWindowDelegate {
             }
         }
         Self.current = nil
-    }
-}
-
-@MainActor private final class VideoCanvas: NSView {
-    var expand: (() -> Void)?
-    private let controls = NSStackView()
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        controls.orientation = .horizontal
-        controls.spacing = 2
-        controls.edgeInsets = .init(top: 4, left: 6, bottom: 4, right: 6)
-        controls.wantsLayer = true
-        controls.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.75).cgColor
-        controls.layer?.cornerRadius = 17
-        controls.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(controls)
-        NSLayoutConstraint.activate([
-            controls.centerXAnchor.constraint(equalTo: centerXAnchor),
-            controls.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
-        ])
-    }
-    required init?(coder: NSCoder) { fatalError() }
-    @discardableResult func addControl(_ symbol: String, _ label: String, _ target: AnyObject, _ action: Selector)
-        -> NSButton
-    {
-        let b = NSButton(
-            image: NSImage(systemSymbolName: symbol, accessibilityDescription: label) ?? NSImage(), target: target,
-            action: action)
-        b.isBordered = false
-        b.contentTintColor = .white
-        b.toolTip = label
-        b.setAccessibilityLabel(label)
-        b.widthAnchor.constraint(equalToConstant: 28).isActive = true
-        b.heightAnchor.constraint(equalToConstant: 26).isActive = true
-        controls.addArrangedSubview(b)
-        return b
-    }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach { removeTrackingArea($0) }
-        addTrackingArea(
-            .init(
-                rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect], owner: self,
-                userInfo: nil))
-        controls.isHidden = !bounds.contains(convert(window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil))
-    }
-    override func mouseEntered(with event: NSEvent) { controls.isHidden = false }
-    override func mouseExited(with event: NSEvent) { controls.isHidden = true }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2 { expand?() } else { window?.performDrag(with: event) }
     }
 }

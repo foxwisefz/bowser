@@ -12,6 +12,9 @@ enum ReleaseNotes {
 
     // Newest first. Keep older entries for users who skip a release.
     static let highlights = [
+        Highlight(id: "gobackward.10", title: "Skip back without leaving Picture in Picture",
+                  detail: "Move the pointer over a Freeform video to skip ten seconds, mute, or drag the timeline. The controls fade away as you watch.",
+                  after: 20261221201145),
         Highlight(id: "pip", title: "Give your video as much room as you like",
                   detail: "Press ⇧⌥⌘P to float a supported video. Drag it anywhere, resize it freely, or double-click to expand and return. Press ⌥⌘P for standard Picture in Picture.",
                   after: 20261221201145),

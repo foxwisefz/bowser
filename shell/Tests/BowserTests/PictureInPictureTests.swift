@@ -132,7 +132,8 @@ import XCTest
         let fitted = FreeformPiP.fit(offscreen, in: area)
         XCTAssertEqual(fitted.minY, area.minY)
         session.panel.setFrame(fitted, display: true)
-        _ = try await web.evaluateJavaScript("""
+        _ = try await web.evaluateJavaScript(
+            """
             window.displayed = 0;
             original.requestVideoFrameCallback(function count() {
                 if (++window.displayed < 3) original.requestVideoFrameCallback(count);
@@ -152,13 +153,25 @@ import XCTest
         XCTAssertGreaterThan(session.panel.frame.width, small.width)
         session.expand()
         XCTAssertEqual(session.panel.frame, small)
-        let stack = try XCTUnwrap(session.panel.contentView?.subviews.last?.subviews.first as? NSStackView)
-        let play = try XCTUnwrap(stack.arrangedSubviews[1] as? NSButton)
+        let play = session.canvas.play
         play.performClick(nil)
         let paused = try await web.evaluateJavaScript("original.paused")
         XCTAssertEqual(paused as? Bool, true)
+        let timeline = session.canvas.timeline
+        XCTAssertFalse(timeline.isHidden)
+        timeline.doubleValue = 0.75
+        XCTAssertTrue(timeline.sendAction(timeline.action, to: timeline.target))
+        let position = try await web.evaluateJavaScript("original.currentTime")
+        XCTAssertEqual(try XCTUnwrap(position as? Double), 0.75, accuracy: 0.05)
+        session.canvas.rewind.performClick(nil)
+        let rewound = try await web.evaluateJavaScript("original.currentTime")
+        XCTAssertEqual(rewound as? Double, 0)
+        session.canvas.mute.performClick(nil)
+        let muted = try await web.evaluateJavaScript("original.muted")
+        XCTAssertEqual(muted as? Bool, false)
+        session.canvas.mute.performClick(nil)
         play.performClick(nil)
-        let lock = try XCTUnwrap(stack.arrangedSubviews[2] as? NSButton)
+        let lock = session.canvas.lock
         lock.performClick(nil)
         XCTAssertEqual(
             session.panel.aspectRatio.width / session.panel.aspectRatio.height, 160.0 / 90.0, accuracy: 0.01)
@@ -182,6 +195,38 @@ import XCTest
         engine.load(urlString: "about:blank")
         XCTAssertNil(FreeformPiP.current)
         XCTAssertTrue(web.superview === engine)
+    }
+
+    func testFreeformControlLayoutAndLiveVideo() throws {
+        _ = NSApplication.shared
+        let canvas = VideoCanvas(frame: .zero)
+        canvas.update(paused: false, muted: false, time: 1382, duration: 5320)
+        XCTAssertEqual(VideoCanvas.time(1382), "23:02")
+        XCTAssertEqual(VideoCanvas.time(5320), "1:28:40")
+        for size in [
+            NSSize(width: 144, height: 90), NSSize(width: 144, height: 160),
+            NSSize(width: 420, height: 236), NSSize(width: 700, height: 140),
+        ] {
+            canvas.frame = NSRect(origin: .zero, size: size)
+            canvas.needsLayout = true
+            canvas.layoutSubtreeIfNeeded()
+            let controls: [NSView] = [
+                canvas.close, canvas.restore, canvas.mute, canvas.lock,
+                canvas.rewind, canvas.play, canvas.forward, canvas.timeline,
+            ]
+            let visible = controls.filter { !$0.isHidden }
+            for (i, view) in visible.enumerated() {
+                XCTAssertTrue(canvas.bounds.contains(view.frame), "\(view.frame) inside \(size)")
+                for other in visible.dropFirst(i + 1) {
+                    XCTAssertFalse(view.frame.intersects(other.frame), "\(view.frame) meets \(other.frame)")
+                }
+            }
+        }
+        canvas.update(paused: true, muted: true, time: 5, duration: 0)
+        canvas.layoutSubtreeIfNeeded()
+        XCTAssertTrue(canvas.timeline.isHidden && canvas.rewind.isHidden && canvas.forward.isHidden)
+        XCTAssertEqual(canvas.play.toolTip, "Play")
+        XCTAssertEqual(canvas.mute.toolTip, "Unmute")
     }
 
     func testPageWithoutVideoReportsUnavailable() async throws {
