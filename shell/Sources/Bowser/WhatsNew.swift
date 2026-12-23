@@ -12,6 +12,9 @@ enum ReleaseNotes {
 
     // Newest first. Keep older entries for users who skip a release.
     static let highlights = [
+        Highlight(id: "pip", title: "Give your video as much room as you like",
+                  detail: "Press ⇧⌥⌘P to float a supported video. Drag it anywhere, resize it freely, or double-click to expand and return. Press ⌥⌘P for standard Picture in Picture.",
+                  after: 20261221201145),
         Highlight(id: "arrow.down.circle", title: "Keep your AI client open during updates",
                   detail: "Once you quit Bowser and saved apps, updates can finish even if your AI client keeps its MCP connection open.",
                   after: 20261221201145),

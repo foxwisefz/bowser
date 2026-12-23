@@ -611,7 +611,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     private var canReleaseInBackground: Bool {
-        guard !isHistoryPage, SiteAppConfiguration.current == nil, window == nil,
+        guard !FreeformPiP.owns(self), !isHistoryPage, SiteAppConfiguration.current == nil, window == nil,
               !hasSubmittedForm,
               !webView.isLoading, webView.cameraCaptureState == .none,
               webView.microphoneCaptureState == .none,
@@ -736,6 +736,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         dismissTabPreview()
         TabPreviewCache.shared.remove(webviewId)
         guard let url = Self.localFileURL(urlString) ?? URL(string: urlString) else { return }
+        FreeformPiP.end(for: self)
         historyNavigationCommitted = false
         if sleepingInteractionState != nil { recordPlayback(.wake) }
         sleepingInteractionState = nil
@@ -962,6 +963,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func tearDown(archived: Bool = false) {
+        FreeformPiP.end(for: self)
         recordPlayback(.close)
         pendingPageMetadata?.cancel()
         faviconGeneration = UUID()
@@ -1290,6 +1292,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        FreeformPiP.end(for: self)
         guard !isHistoryPage else { return }
         historyNavigationCommitted = false
         pendingDownloadableResource = nil
@@ -1657,6 +1660,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     // The chrome/engine split, delivered by WebKit: a page crash kills only
     // Apple's WebContent process. Reload and move on; the window never blinks.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        FreeformPiP.end(for: self)
         cancelWebsiteDialog?()
         navigationDiagnosticWatchdog?.cancel()
         recoveryCandidate = nil
