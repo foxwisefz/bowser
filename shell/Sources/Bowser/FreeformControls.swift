@@ -16,6 +16,7 @@ import AppKit
     private let elapsed = NSTextField(labelWithString: "")
     private let remaining = NSTextField(labelWithString: "")
     private var hideTask: Task<Void, Never>?
+    private var controlsVisible = true
     private var seekable = false
     private var tracking: NSTrackingArea?
     private var down: NSEvent?
@@ -118,12 +119,15 @@ import AppKit
         hideTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(2100))
             guard !Task.isCancelled, let self, !timeline.scrubbing else { return }
-            self.fade(to: 0)
+            self.hideControls()
         }
     }
 
+    func hideControls() { fade(to: 0) }
+
     private func fade(to opacity: CGFloat) {
-        guard chrome.alphaValue != opacity else { return }
+        guard controlsVisible != (opacity > 0) else { return }
+        controlsVisible = opacity > 0
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             chrome.alphaValue = opacity
         } else {
@@ -146,10 +150,12 @@ import AppKit
     override func mouseEntered(with event: NSEvent) { reveal() }
     override func mouseMoved(with event: NSEvent) { reveal() }
     override func mouseExited(with event: NSEvent) {
-        if !timeline.scrubbing && down == nil { fade(to: 0) }
+        if !timeline.scrubbing && down == nil { hideControls() }
     }
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let hit = super.hitTest(point) else { return nil }
+        // AppKit can still hit-test fully transparent controls.
+        guard controlsVisible else { return self }
         // Only the actual buttons and slider consume a drag.
         return hit is NSControl && !(hit is NSTextField) ? hit : self
     }

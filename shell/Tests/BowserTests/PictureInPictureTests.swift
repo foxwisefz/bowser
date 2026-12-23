@@ -153,7 +153,13 @@ import XCTest
         XCTAssertGreaterThan(session.panel.frame.width, small.width)
         session.expand()
         XCTAssertEqual(session.panel.frame, small)
+        session.panel.contentView?.layoutSubtreeIfNeeded()
         let play = session.canvas.play
+        let center = play.convert(NSPoint(x: play.bounds.midX, y: play.bounds.midY), to: session.canvas.superview)
+        session.canvas.hideControls()
+        XCTAssertTrue(session.canvas.hitTest(center) === session.canvas)
+        session.canvas.reveal()
+        XCTAssertTrue(session.canvas.hitTest(center) === play)
         play.performClick(nil)
         let paused = try await web.evaluateJavaScript("original.paused")
         XCTAssertEqual(paused as? Bool, true)
