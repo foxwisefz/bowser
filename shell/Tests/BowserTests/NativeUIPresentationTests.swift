@@ -18,9 +18,6 @@ import BowserSurfaceKit
         XCTAssertTrue(smith?.target === target)
         let pip = menu.mods.items.first { $0.action == NSSelectorFromString("togglePictureInPicture:") }
         XCTAssertEqual(pip?.keyEquivalentModifierMask, [.command, .option])
-        let freeform = menu.mods.items.first { $0.action == NSSelectorFromString("toggleFreeformPiP:") }
-        XCTAssertEqual(freeform?.keyEquivalentModifierMask, [.command, .option, .shift])
-        XCTAssertEqual(freeform?.keyEquivalent, "p")
     }
     func testSiteMenusKeepBrowserOnlyActionsOut() {
         let menu = NativeUIPresentation.menus(NativeMenuContext(target: NSObject(), siteHost: "example.com", targets: [:], siteActions: ["Back"]))

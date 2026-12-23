@@ -53,7 +53,6 @@ struct PlaybackTrace: Codable, Sendable {
         case open, sleep, wake, close, terminated
         case historyPreview, thumbnail, screenshot, restorePreview, watchPreview, snapshotDone, snapshotFailed
         case playing, pause, ended, quality, decodeError, allDropped
-        case freeformEnter, freeformExit
         case pipEnter, pipExit, pipQuality, pipDecodeError, pipAllDropped
         case mcpListTabs, mcpOpenOrFocus, mcpActivateTab, mcpPageText
 

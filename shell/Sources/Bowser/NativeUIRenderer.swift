@@ -128,9 +128,6 @@ import BowserSurfaceKit
         let pip = view.addItem(withTitle: "Picture in Picture", action: NSSelectorFromString("togglePictureInPicture:"), keyEquivalent: "p")
         pip.target = context.target
         pip.keyEquivalentModifierMask = [.command, .option]
-        let freeform = view.addItem(withTitle: "Freeform Picture in Picture", action: NSSelectorFromString("toggleFreeformPiP:"), keyEquivalent: "p")
-        freeform.target = context.target
-        freeform.keyEquivalentModifierMask = [.command, .option, .shift]
         viewMenuItem.submenu = view
         mainMenu.addItem(viewMenuItem)
 

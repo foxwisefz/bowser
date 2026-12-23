@@ -607,14 +607,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func previousTab(_ sender: Any?) { currentController?.activateAdjacentTab(offset: -1) }
     @objc func nextTabInOrder(_ sender: Any?) { currentController?.activateAdjacentTab(offset: 1) }
 
-    @objc func toggleFreeformPiP(_ sender: Any?) {
-        if let session = FreeformPiP.current { session.finish(); return }
-        guard let engine = currentController?.activeTab else { return }
-        FreeformPiP.toggle(engine)
-    }
-
     @objc func togglePictureInPicture(_ sender: Any?) {
-        FreeformPiP.current?.finish()
         guard let engine = currentController?.activeTab else { return }
         PictureInPicture.toggle(engine)
     }
