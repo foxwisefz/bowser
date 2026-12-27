@@ -134,20 +134,17 @@ import WebKit
             return tab.belongsToPersistentStore(of: profile)
         }
         if tool == "list_tabs" {
-            PlaybackRecorder.shared.record(.mcpListTabs)
             return ["ok": true, "tabs": tabs.map { ["id": String($0.webviewId), "title": $0.currentTitle, "url": $0.currentURLString ?? ""] }]
         }
         if tool == "open_or_focus" {
             guard let target = ModDestination(url: args["url"] as? String, profile: grant.profile),
                   let app = NSApp.delegate as? AppDelegate else { return denied }
-            PlaybackRecorder.shared.record(.mcpOpenOrFocus)
             target.open(in: app)
             return ["ok": true]
         }
         guard let key = args["tab"] as? String, let tab = tabs.first(where: { String($0.webviewId) == key }) else { return denied }
         if tool == "activate_tab" {
             guard let host = windows.first(where: { $0.tabs.contains(tab) }) else { return denied }
-            PlaybackRecorder.shared.record(.mcpActivateTab, tab: tab.webviewId)
             host.activate(tab)
             host.focusWindow()
             return ["ok": true]
@@ -156,7 +153,6 @@ import WebKit
         guard !tab.isSleeping, let url = web.url, url.absoluteString == tab.currentURLString, !web.isLoading else {
             return ["ok": false, "error": "Page unavailable. Load the tab in Bowser first."]
         }
-        PlaybackRecorder.shared.record(.mcpPageText, tab: tab.webviewId)
         let script = "return location.href === expected ? (document.body?.innerText ?? '').slice(0,32000) : null"
         guard let text = try? await web.callAsyncJavaScript(script, arguments: ["expected": url.absoluteString],
                   in: nil, contentWorld: .defaultClient) as? String,

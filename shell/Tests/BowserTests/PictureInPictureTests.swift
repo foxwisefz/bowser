@@ -16,13 +16,26 @@ import XCTest
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let engine = EngineView(frame: NSRect(x: 0, y: 0, width: 600, height: 400), configuration: config)
-        // Nonpersistent views have no recorder. Route the production monitor
-        // to a test-only receiver so the real WebKit events stay in memory.
+        // Observe native PiP events only inside this test's isolated world.
         let transitions = Transitions()
         let controller = engine.webView.configuration.userContentController
-        controller.add(transitions, contentWorld: .defaultClient, name: "bowserPlayback")
-        controller.addUserScript(WKUserScript(source: PlaybackMonitor.script,
-            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        controller.add(transitions, contentWorld: .defaultClient, name: "pipTransitions")
+        let script = """
+        (() => {
+          let active = false;
+          function update(event) {
+            const pip = event.type === 'enterpictureinpicture' ||
+              (event.type === 'webkitpresentationmodechanged' && event.target.webkitPresentationMode === 'picture-in-picture');
+            if (pip === active) return;
+            active = pip;
+            window.webkit.messageHandlers.pipTransitions.postMessage({kind: pip ? 'pipEnter' : 'pipExit'});
+          }
+          for (const type of ['enterpictureinpicture', 'leavepictureinpicture', 'webkitpresentationmodechanged'])
+            document.addEventListener(type, update, true);
+        })();
+        """
+        controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd,
+                                               forMainFrameOnly: true, in: .defaultClient))
         let window = NSWindow(contentRect: engine.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = engine

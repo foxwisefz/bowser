@@ -9,15 +9,7 @@ enum BrowserScreenshot {
         let config = WKSnapshotConfiguration()
         config.rect = webView.bounds
         config.snapshotWidth = NSNumber(value: min(max(320, maxWidth), 1920))
-        let trackSnapshot = webView.configuration.websiteDataStore.isPersistent
-        if trackSnapshot { PlaybackRecorder.shared.record(.screenshot) }
-        let image: NSImage
-        do { image = try await webView.takeSnapshot(configuration: config) }
-        catch {
-            if trackSnapshot { PlaybackRecorder.shared.record(.snapshotFailed) }
-            throw error
-        }
-        if trackSnapshot { PlaybackRecorder.shared.record(.snapshotDone) }
+        let image = try await webView.takeSnapshot(configuration: config)
         return try encode(image, size: webView.bounds.size, maxWidth: maxWidth,
                           metadata: ["target": "page", "coordinates": "Viewport points from top-left", "capture": "webkit"])
     }

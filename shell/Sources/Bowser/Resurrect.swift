@@ -45,10 +45,7 @@ enum ResurrectFrame {
         let configuration = WKSnapshotConfiguration()
         configuration.afterScreenUpdates = false
         configuration.snapshotWidth = 1280
-        let trackSnapshot = webView.configuration.websiteDataStore.isPersistent
-        if trackSnapshot { PlaybackRecorder.shared.record(.restorePreview) }
         webView.takeSnapshot(with: configuration) { image, _ in
-            if trackSnapshot { PlaybackRecorder.shared.record(image == nil ? .snapshotFailed : .snapshotDone) }
             MainActor.assumeIsolated { capturing = false }
             guard let image, let tiff = image.tiffRepresentation else { return }
             let url = fileURL

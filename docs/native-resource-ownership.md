@@ -253,28 +253,28 @@ provide URLSession transaction metrics here. These records narrow the cause of a
 timeout; they cannot always identify it conclusively. No automatic retry or
 additional network probe is performed.
 
-## Playback diagnostics
+## Idle tabs
 
-For persistent tabs, the shell keeps up to 1,024 recent lifecycle, video and
-snapshot events in memory. A utility queue samples same-user WebKit GPU helpers
-every two minutes. The last 61 samples include PID, IOSurface region count and
-mapped virtual bytes. Compare a single PID over time. Other apps can own these
-helpers. Confirm ownership with a Bowser WebKit media assertion in the macOS
-log before attributing growth. A high count alone cannot establish a leak.
-A partial sample indicates a failed or truncated region walk.
+At normal pressure, Bowser checks at most every 30 seconds and releases up to
+two eligible web views per sweep. Above eight loaded tabs, the idle threshold
+is five minutes. At eight or fewer it rises to 30 minutes, and the four most
+recent tabs and kept tabs are excluded from this additional pass. Under memory
+pressure the existing two-minute threshold and four-tab target apply.
 
-A visible main-frame video decode error or sustained all-frame loss triggers
-an immediate sample and an atomic report in
-`BOWSER_HOME/diagnostics/playback/incident-{0..3}.json`. Timestamps are Unix
-milliseconds. Writes are limited to once a minute per process and rotate through
-four files across launches. Reports contain numeric tab IDs, frame counts and
-event types, without URLs, content or images. Delete the files to clear saved
-reports. The monitor never reloads a tab or restarts the browser.
+Plain text clicks and unmodified page scrolling keys in the main frame leave
+edit tracking armed. Ambiguous interactions still prevent sleep. A tab must
+pass the native and page safety checks and remain inactive throughout them.
+Sleeping preserves the tab and its navigation state. Auto-archive is separate.
 
-Picture in Picture uses separate entry, exit, quality and failure events.
-An active PiP video remains eligible when its main document is hidden. A
-mode switch resets the frame baseline and requests a GPU sample at most once
-per ten seconds. Authorized external MCP operations contribute only their
-fixed operation type and, for page reads or tab activation, a numeric tab ID.
-Idle bridge processes, pairing credentials, arguments and responses are
-excluded. Timing correlations alone do not establish the cause of a failure.
+## X Watch graphics lifetime
+
+Each X Watch check renders in a short-lived worker with a nonpersistent
+WebKit store. The browser sends only the selected profile’s site cookies
+through a private pipe. The worker owns its WebKit helpers until the check
+finishes or times out. Keep that boundary even on errors. Rendering a failed
+check in the browser would put the cost back on the GPU process that serves
+foreground tabs.
+
+To check for regressions, compare the same browser GPU process across several
+scheduled batches and verify that the separate worker helpers exit. A single
+count of mapped IOSurface regions does not measure physical memory.

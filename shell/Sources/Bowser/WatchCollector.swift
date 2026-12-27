@@ -64,9 +64,18 @@ body:(document.querySelector("main")||document.body)?.innerText.trim().slice(0,3
         if target.host == "news.google.com", target.path == "/rss/search" {
             return (try await WatchNews.fetch(target), nil)
         }
+        if source.social {
+            guard WatchSource.validated(source.url) == target else { throw URLError(.badURL) }
+            let events = try await WatchWorker.collect(target, store: profile.dataStore)
+            return (events, nil)
+        }
+        return try await render(source, store: .nonPersistent())
+    }
+
+    func render(_ source: WatchSource, store: WKWebsiteDataStore) async throws -> ([WatchEvent], Data?) {
         let config = WKWebViewConfiguration()
         config.preferences.inactiveSchedulingPolicy = .none
-        config.websiteDataStore = source.social ? profile.dataStore : .nonPersistent()
+        config.websiteDataStore = store
         config.mediaTypesRequiringUserActionForPlayback = .all
         let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1160, height: 820), configuration: config)
         web.customUserAgent = SafariUserAgent.current
@@ -93,10 +102,7 @@ body:(document.querySelector("main")||document.body)?.innerText.trim().slice(0,3
                                        body: page.body, kind: "Page", captured: Date(), source: source.url)
                 let options = WKSnapshotConfiguration()
                 options.snapshotWidth = 800
-                let trackSnapshot = web.configuration.websiteDataStore.isPersistent
-                if trackSnapshot { PlaybackRecorder.shared.record(.watchPreview) }
                 let image = try? await web.takeSnapshot(configuration: options)
-                if trackSnapshot { PlaybackRecorder.shared.record(image == nil ? .snapshotFailed : .snapshotDone) }
                 let jpeg = image?.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }?
                     .representation(using: .jpeg, properties: [.compressionFactor: 0.77])
                 return ([event], jpeg)

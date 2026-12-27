@@ -41,16 +41,23 @@ import WebKit
                 }
             }
         }
-        let views = EngineView.live.values.filter { !$0.isSleeping && $0.pendingRestoreURL == nil && $0.currentURLString != nil }
-        let budget = underPressure ? 4 : 8
-        guard views.count > budget else { return }
-        let idle: TimeInterval = underPressure ? 120 : 300
+        await Self.sleepIdleTabs(Array(EngineView.live.values), now: Date(), underPressure: underPressure)
+    }
+
+    static func sleepIdleTabs(_ tabs: [EngineView], now: Date, underPressure: Bool) async {
+        let loaded = tabs.filter { !$0.isSleeping && $0.pendingRestoreURL == nil && $0.currentURLString != nil }
+        guard loaded.count > 4 else { return }
+        let oldestFirst = loaded.sorted { $0.lastVisibleAt < $1.lastVisibleAt }
         var released = 0
-        for view in views.sorted(by: { $0.lastVisibleAt < $1.lastVisibleAt }) {
-            guard released < min(2, views.count - budget) else { break }
-            if Date().timeIntervalSince(view.lastVisibleAt) >= idle, await view.sleepIfSafe() {
-                released += 1
-            }
+        for (index, view) in oldestFirst.enumerated() {
+            let remaining = loaded.count - released
+            guard released < 2, remaining > 4 else { break }
+            // During routine cleanup, protected pages don't displace recent tabs.
+            if !underPressure && index >= loaded.count - 4 { break }
+            let longIdle = !underPressure && remaining <= 8
+            let idle: TimeInterval = underPressure ? 120 : (longIdle ? 1800 : 300)
+            guard now.timeIntervalSince(view.lastVisibleAt) >= idle else { continue }
+            if await view.sleepIfSafe(protectKept: longIdle) { released += 1 }
         }
     }
 
@@ -75,6 +82,19 @@ import WebKit
       addEventListener('focusout', editorFocus, true);
       const events = ['input', 'change', 'pointerdown', 'keydown'];
       let signal;
+      // Leave the listeners armed: a later edit or ambiguous interaction must
+      // still protect the document, including after a back/forward restoration.
+      function reading(event) {
+        if (window !== window.top || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+        const el = event.target;
+        if (!el?.closest || el.isContentEditable || el.getRootNode() !== document ||
+            el.closest('a,button,label,input,select,textarea,summary,form,canvas,[role],[tabindex],[onclick],[draggable=true]')) return false;
+        if (event.type === 'keydown')
+          return (el === document.body || el === document.documentElement) &&
+            ['PageDown','PageUp','ArrowDown','ArrowUp','Home','End',' '].includes(event.key);
+        return event.type === 'pointerdown' && event.button === 0 &&
+          el.matches('p,h1,h2,h3,h4,h5,h6,blockquote,pre,figcaption,article');
+      }
       function interacted(event) {
         if (!event.isTrusted) return;
         // A drawing app can update its canvas without dispatching an input event.
@@ -82,7 +102,7 @@ import WebKit
         const edit = event.type === 'input' || event.type === 'change' ||
           event.target instanceof HTMLCanvasElement ||
           (event.target?.shadowRoot && event.composedPath().some(node => node instanceof HTMLCanvasElement));
-        if (!edit && signal) return;
+        if (!edit && (signal || reading(event))) return;
         signal = edit ? 'edit' : 'gesture';
         window.webkit.messageHandlers.bowserEdited.postMessage(signal);
         if (edit) for (const name of events) removeEventListener(name, interacted, true);

@@ -48,13 +48,36 @@ private final class MemoryPageServer: @unchecked Sendable {
           listeners.get(name).add(fn);
         }
         function removeEventListener(name, fn) { listeners.get(name)?.delete(fn); }
-        function fire(type, isTrusted, persisted = false, target = null, path = [target]) {
-          const event = {type, isTrusted, persisted, target, composedPath: () => path};
+        window.top = window;
+        function fire(type, isTrusted, persisted = false, target = null, path = [target], detail = {}) {
+          const event = {type, isTrusted, persisted, target, composedPath: () => path, ...detail};
           for (const fn of listeners.get(type) || []) fn(event);
         }
         """)
         js.evaluateScript(TabMemory.editTrackingScript)
         return js
+    }
+
+    func testReadingDoesNotMaskLaterInteractions() throws {
+        for action in ["paragraph.isContentEditable = true; click()",
+                       "paragraph.closest = () => ({}); click()",
+                       "paragraph.getRootNode = () => ({}); click()",
+                       "window.top = {}; click()",
+                       "key('a')", "key('PageDown', true)"] {
+            let js = try editTrackerContext()
+            js.evaluateScript("""
+            const document = {};
+            const paragraph = {closest: () => null, matches: () => true, getRootNode: () => document};
+            document.body = {...paragraph, matches: () => false};
+            function click() {fire('pointerdown', true, false, paragraph, [paragraph], {button: 0})}
+            function key(key, ctrlKey=false) {fire('keydown', true, false, document.body, [], {key, ctrlKey})}
+            click(); key('PageDown'); key('ArrowUp'); fire('pageshow', true, true);
+            """)
+            XCTAssertEqual(js.evaluateScript("messages.length").toInt32(), 0)
+            js.evaluateScript("\(action); fire('input', true); fire('pageshow', true, true)")
+            XCTAssertNil(js.exception)
+            XCTAssertEqual(js.evaluateScript("messages.join(',')").toString(), "gesture,edit,edit", action)
+        }
     }
 
     func testEditTrackingSignalsOnceAndProtectsRestoredDocuments() throws {
@@ -238,6 +261,32 @@ private final class MemoryPageServer: @unchecked Sendable {
         XCTAssertEqual(view.webviewId, id)
         XCTAssertEqual(view.webView.url?.absoluteString, second)
         XCTAssertEqual(view.webView.backForwardList.backItem?.url.absoluteString, first)
+    }
+
+    func testIdleSweepProtectsRecentTabsAndReevaluatesBudget() async throws {
+        let server = try XCTUnwrap(Self.server)
+        var tabs = [EngineView]()
+        defer { for tab in tabs { tab.tearDown() } }
+        for i in 0..<9 { tabs.append(try await loadedView(server, path: "/tab-\(i)")) }
+        let now = Date()
+        for (i, tab) in tabs.enumerated() {
+            tab.restoreLastActiveAt(now.timeIntervalSince1970 - 300 + Double(i))
+        }
+        func sleeping() -> [Int] { tabs.indices.filter { tabs[$0].isSleeping } }
+        await TabMemory.sleepIdleTabs(tabs, now: now.addingTimeInterval(60), underPressure: false)
+        XCTAssertEqual(sleeping(), [0], "Stop at eight until the longer idle threshold")
+        tabs[1].noteUserEdit()
+        tabs[2].setKept(true)
+        defer { tabs[2].setKept(false) }
+        await TabMemory.sleepIdleTabs(tabs, now: now.addingTimeInterval(1502), underPressure: false)
+        XCTAssertEqual(sleeping(), [0])
+        await TabMemory.sleepIdleTabs(tabs, now: now.addingTimeInterval(1510), underPressure: false)
+        XCTAssertEqual(sleeping(), [0, 3, 4])
+        await TabMemory.sleepIdleTabs(tabs, now: now.addingTimeInterval(3600), underPressure: false)
+        XCTAssertEqual(sleeping(), [0, 3, 4], "Protected pages do not displace the most recent four")
+        tabs[2].setKept(false)
+        await TabMemory.sleepIdleTabs(tabs, now: now.addingTimeInterval(3600), underPressure: false)
+        XCTAssertEqual(sleeping(), [0, 2, 3, 4])
     }
 
     func testVisibleAndEditedPagesAreNotUnloaded() async throws {
