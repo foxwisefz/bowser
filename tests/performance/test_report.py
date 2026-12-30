@@ -46,6 +46,25 @@ class GateTests(unittest.TestCase):
         self.assertTrue(evaluate(self.rows([10] * 28 + [20, 21]), budget)[1])
         self.assertTrue(evaluate(self.rows([10] * 29), budget)[1])
 
+    def test_navigation_requires_full_series_and_gates_relative_and_absolute_tails(self):
+        configured = json.loads(Path(__file__).with_name('budgets.json').read_text())
+        for name, cap in [('cold_navigation_first_content_ms', 750), ('cached_tab_first_content_ms', 500)]:
+            with self.subTest(metric=name):
+                def measure(values, reference=None):
+                    rows = [dict(metric=name, value=value) for value in values]
+                    return evaluate(rows, {name: configured[name]}, reference)
+
+                baseline = {name: {'p95': 100}}
+                self.assertTrue(measure([100] * 29, baseline)[1])
+                metrics, failures = measure([180] + [100] * 29, baseline)
+                self.assertFalse(failures)
+                self.assertEqual(metrics[name]['max'], 180)
+                self.assertEqual(metrics[name]['p95'], 100)
+                self.assertEqual(metrics[name]['limit'], 125)
+                self.assertTrue(measure([180, 126] + [100] * 28, baseline)[1])
+                self.assertFalse(measure([cap] * 30)[1])
+                self.assertTrue(measure([cap + 1] * 2 + [100] * 28)[1])
+
     def test_relative_regression_with_noise_floor(self):
         baseline = {'load': {'p95': 20}}
         self.assertFalse(evaluate(self.rows([23]*3), self.budgets, baseline)[1])
