@@ -26,6 +26,41 @@ import XCTest
         }
     }
 
+    func testTabSwitchKeepsTintUntilTheNewPageReportsItsColor() async throws {
+        _ = NSApplication.shared
+        let owner = BrowserWindowController(profile: .defaultProfile)
+        let window = try XCTUnwrap(owner.window)
+        let toolbar = try XCTUnwrap(window.toolbar?.delegate as? BrowserToolbar)
+        window.orderBack(nil)
+        defer { window.close() }
+        let dark = try XCTUnwrap(owner.activeTab)
+        dark.webView.loadHTMLString("<body style='background:#203040'>Dark</body>", baseURL: nil)
+        try await wait { window.appearance?.name == .darkAqua }
+
+        // Deliver didFinish synchronously so the switch always precedes the deferred probe.
+        for (name, color) in [("Light", "#fafafa"), ("Untinted", "transparent")] {
+            let next = owner.openTab(activate: false)
+            next.webView.navigationDelegate = nil
+            let url = try XCTUnwrap(URL(string: "http://example.invalid/\(name)"))
+            next.webView.loadHTMLString("<title>\(name)</title><body style='background:\(color)'>Page</body>", baseURL: url)
+            try await wait { next.webView.title == name && !next.webView.isLoading }
+            next.webView(next.webView, didFinish: nil)
+            owner.activate(next)
+            XCTAssertTrue(window.title.contains(name))
+            XCTAssertEqual(toolbar.location.toolTip, "\(name)\n\(url.absoluteString)")
+            XCTAssertEqual(window.appearance?.name, .darkAqua)
+            if name == "Light" {
+                try await wait { window.appearance?.name == .aqua }
+            } else {
+                try await wait { window.appearance == nil }
+            }
+            owner.activate(dark)
+            XCTAssertEqual(window.appearance?.name, .darkAqua)
+        }
+        _ = owner.openTab()
+        XCTAssertNil(window.appearance, "A blank tab has no pending tint")
+    }
+
     func testShiftCommandRRevalidatesCachedSubresources() async throws {
         _ = NSApplication.shared
         let server = try BrowserFixtureServer()
