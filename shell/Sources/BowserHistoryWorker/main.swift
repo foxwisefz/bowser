@@ -35,7 +35,8 @@ final class Embedder {
     }
 }
 
-guard CommandLine.arguments.count == 3 else { exit(64) }
+let saved = CommandLine.arguments.count == 4 && CommandLine.arguments.last == "--saved"
+guard CommandLine.arguments.count == 3 || saved else { exit(64) }
 let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 let modelPath = CommandLine.arguments[2]
 setpriority(PRIO_PROCESS, 0, 15)
@@ -49,14 +50,21 @@ var profile: String?
 while let line = readLine() {
     var response = HistoryResponse()
     do {
-        guard line.utf8.count <= 512_000 else { throw HistoryStore.Failure.invalidRecord }
+        guard line.utf8.count <= (saved ? 4_000_000 : 512_000) else { throw HistoryStore.Failure.invalidRecord }
         let request = try JSONDecoder().decode(HistoryRequest.self, from: Data(line.utf8))
         guard !request.profile.isEmpty, request.profile.utf8.count <= 256 else { throw HistoryStore.Failure.invalidRecord }
         if profile != request.profile { store = try HistoryStore(directory: directory, profile: request.profile); profile = request.profile }
         guard let store else { throw HistoryStore.Failure.database }
-        try store.prune(days: request.days)
+        if !saved { try store.prune(days: request.days) }
         switch request.operation {
-        case "capture":
+        case "archive" where saved:
+            guard let batch = request.batch else { throw HistoryStore.Failure.invalidRecord }
+            response.inserted = try store.archive(batch)
+        case "forget" where saved:
+            guard let url = request.key else { throw HistoryStore.Failure.invalidRecord }
+            try store.forgetSaved(url: url)
+        case "delete" where saved: try store.eraseSaved()
+        case "capture" where !saved:
             guard let record = request.record else { throw HistoryStore.Failure.invalidRecord }
             try store.ingest(record)
             try store.prune(days: request.days)
@@ -70,7 +78,7 @@ while let line = readLine() {
             }
         case "search":
             let query = request.query ?? ""
-            if let recall = RecallQuery(query) {
+            if !saved, let recall = RecallQuery(query) {
                 let ready = FileManager.default.fileExists(atPath: modelPath)
                 let text = ready && !recall.text.isEmpty ? try model().embed(text: HistoryModel.query(recall.text)) : nil
                 let avatar = ready && !recall.visual.isEmpty ? try model().embed(text: HistoryModel.query(recall.visual)) : nil
@@ -78,10 +86,19 @@ while let line = readLine() {
                 break
             }
             // Text/appearance search remains available before the model download.
-            let embedding = !query.isEmpty && FileManager.default.fileExists(atPath: modelPath) ? try model().embed(text: HistoryModel.query(query)) : nil
-            response.hits = try store.search(query, embedding: embedding)
+            var embedding: [Float]?
+            if !query.isEmpty && FileManager.default.fileExists(atPath: modelPath) {
+                do { embedding = try model().embed(text: HistoryModel.query(query)) }
+                catch {
+                    guard saved else { throw error }
+                    response.keywordFallback = true
+                }
+            }
+            response.hits = try store.search(query, embedding: embedding, limit: saved ? HistoryRequest.savedPageSize + 1 : 20,
+                                             collection: saved ? request.collection : nil,
+                                             offset: saved ? request.offset ?? 0 : 0)
         case "delete": try store.delete(key: request.key)
-        case "exclude": if let host = request.key { try store.delete(host: host) }
+        case "exclude" where !saved: if let host = request.key { try store.delete(host: host) }
         case "stats": break
         default: throw HistoryStore.Failure.invalidRecord
         }

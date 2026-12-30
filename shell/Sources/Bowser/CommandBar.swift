@@ -300,6 +300,11 @@ import BowserSurfaceKit
                 SurfaceManager.shared.pulseDock()
                 return
             }
+            if text == "saved", let owner = self?.target, owner.activeTab?.usesPersistentDataStore == true {
+                self?.hide()
+                SavedLibrary.show(owner.profile)
+                return
+            }
             if text == "history", let owner = self?.target {
                 (NSApp.delegate as? AppDelegate)?.openHistory(forProfile: owner.profile.id)
                 return
@@ -331,6 +336,7 @@ import BowserSurfaceKit
             guard let owner = self?.target else { return [:] }
             if let self, self.state.scope == .all, self.state.query.isEmpty {
                 var home = ["ask": "Ask about this page — ⌘J", "history": "History — Search pages and posts"]
+                if owner.activeTab?.usesPersistentDataStore == true { home["saved"] = SavedLibrary.command }
                 guard self.recommendationsReady, owner.activeTab?.usesPersistentDataStore == true else { return home }
                 let account = owner.profile.siteAccount
                 if !self.briefingSources.isEmpty { home["briefing"] = ListBriefing.label(self.briefingSources) }
@@ -348,7 +354,8 @@ import BowserSurfaceKit
                 return home
             }
             var commands = ChromeSurface.commands(for: owner.profile.id)
-            commands["history"] = "History — Search pages and saved posts"
+            if owner.activeTab?.usesPersistentDataStore == true { commands["saved"] = SavedLibrary.command }
+            commands["history"] = "History — Search pages and posts you saw"
             commands["passwords"] = "Passwords & Passkeys — 1Password and AutoFill settings"
             commands["print"] = "Print page… — ⌘P"
             if owner.activeTab?.usesPersistentDataStore == true {
@@ -452,6 +459,15 @@ import BowserSurfaceKit
       case .learning:
         hide()
         if target.learningHost == nil { target.toggleLearning() }
+      case .saved:
+        guard target.activeTab?.usesPersistentDataStore == true,
+              let phrase = PaletteSuggestions.savedText(state.query) else { return hide() }
+        hide()
+        SavedLibrary.show(target.profile, query: phrase)
+      case .savedPost(let url):
+        guard target.activeTab?.usesPersistentDataStore == true else { return hide() }
+        hide()
+        SavedLibrary.library(target.profile).open(url)
       case .watch:
         hide()
         WatchCenter.shared.show(profile: target.profile, suggested: nil)
@@ -758,6 +774,44 @@ import BowserSurfaceKit
         }
     }
 
+    static func savedResults(in library: SavedLibrary, for phrase: String) async -> [CommandPaletteState.Live] {
+        let result = try? await library.results(for: phrase)
+        let rows: [CommandPaletteState.Live] = (result?.hits ?? []).prefix(5).map { hit in
+            let post = hit.record
+            let text = post.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return .init(text.isEmpty ? "Media post" : String(text.prefix(160)),
+                         post.title + " · " + post.appearance, "Saved", .savedPost(post.url))
+        }
+        let label = result == nil ? "Search unavailable" : rows.isEmpty ? "No matches in Saved" : "Show all in Saved"
+        return rows + [.init(label, phrase, "Library", .saved)]
+    }
+
+    private func searchSaved(_ phrase: String, owner: BrowserWindowController, key: String) {
+        guard let tab = owner.activeTab, tab.usesPersistentDataStore else {
+            state.liveResults = [.init("Saved is private to your profile", "Open Saved in a regular tab.", "Saved", .waiting)]
+            return
+        }
+        let library = SavedLibrary.library(owner.profile)
+        let action = CommandPaletteState.Live("Saved", "Search X likes and bookmarks · Try saved: topic", "Library", .saved)
+        guard !phrase.isEmpty, library.connection != nil else {
+            state.liveResults = [action]
+            return
+        }
+        // The query is for the local archive. Even while typing or if search
+        // fails, Return must never send it to a search engine.
+        state.liveResults = [.init("Search Saved", phrase, "Library", .saved)]
+        let account = library.account
+        historyTask = Task { [weak self, weak tab] in
+            do { try await Task.sleep(for: .milliseconds(130)) } catch { return }
+            let rows = await Self.savedResults(in: library, for: phrase)
+            guard !Task.isCancelled, let self, self.historyQuery == key,
+                  self.target?.activeTab === tab, tab?.usesPersistentDataStore == true,
+                  self.target?.profile.id == library.profile.id, library.account == account else { return }
+            self.state.liveResults = rows
+            self.state.refresh()
+        }
+    }
+
     private func searchHistory(_ query: String) {
         let scope = state.scope
         let key = state.profile + "\n" + scope.rawValue + "\n" + query
@@ -775,6 +829,12 @@ import BowserSurfaceKit
         state.historyLoading = false
         state.liveResults = nil
         if scope == .all && (query.isEmpty || query.hasPrefix(":") && !BitbucketReads.matches(query)) { return }
+        if scope == .all, let owner = target,
+           !state.opensInCurrentTab || query.lowercased().hasPrefix("saved:"),
+           let phrase = PaletteSuggestions.savedText(query) {
+            searchSaved(phrase, owner: owner, key: key)
+            return
+        }
         if scope == .all && !state.opensInCurrentTab && PaletteSuggestions.asksAboutPage(query) { return }
         let recall = state.opensInCurrentTab ? nil : PaletteSuggestions.recallText(query)
         let historyText = recall.map { "recall: " + $0 } ?? query

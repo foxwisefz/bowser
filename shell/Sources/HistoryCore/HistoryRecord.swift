@@ -69,12 +69,16 @@ public struct HistoryStats: Codable, Sendable {
     }
 }
 public struct HistoryRequest: Codable, Sendable {
+    public static let savedPageSize = 40
     public var operation: String
     public var profile: String
     public var record: HistoryRecord?
     public var query: String?
     public var key: String?
     public var days: Int
+    public var batch: [HistoryRecord]?
+    public var collection: String?
+    public var offset: Int?
     public init(_ operation: String, profile: String, record: HistoryRecord? = nil, query: String? = nil, key: String? = nil, days: Int = 90) {
         self.operation = operation; self.profile = profile; self.record = record; self.query = query; self.key = key; self.days = days
     }
@@ -84,6 +88,8 @@ public struct HistoryResponse: Codable, Sendable {
     public var stats: HistoryStats?
     public var error: String?
     public var indexed: Bool = false
+    public var inserted: Int?
+    public var keywordFallback: Bool?
     public init() {}
 }
 

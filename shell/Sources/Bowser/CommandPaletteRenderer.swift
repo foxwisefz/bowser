@@ -177,6 +177,14 @@ struct PaletteRequest {
         return candidates.sorted { $0.1 > $1.1 }.compactMap { seen.insert($0.0.destination).inserted ? $0.0 : nil }
     }
 
+    static func savedText(_ query: String) -> String? {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = text.lowercased()
+        if lower == "saved" || lower == "bookmarks" { return "" }
+        guard lower.hasPrefix("saved:") || lower.hasPrefix("saved ") else { return nil }
+        return String(text.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private static func keepAction(_ text: String, commands: [String: String]) -> String? {
         let explicit = text.hasPrefix(":")
         let name = (explicit ? String(text.dropFirst()) : text).lowercased()
@@ -577,7 +585,7 @@ struct PaletteRequest {
             return true
         }
         if modifiers == .command, [36, 76].contains(event.keyCode), model.liveResults != nil, !results.contains(where: { $0.live == nil }) {
-            if let repo = results.first(where: { switch $0.live?.action { case .repository, .source: return true; default: return false } }) {
+            if let repo = results.first(where: { switch $0.live?.action { case .repository, .source, .saved: return true; default: return false } }) {
                 model.choose(repo)
             }
             return true
@@ -727,6 +735,8 @@ struct PaletteRequest {
             switch live.action {
             case .learning: return "↩  Open Learning Activity"
             case .watch: return "↩  Open Watch"
+            case .saved: return "↩  Open Saved"
+            case .savedPost: return "↑↓  Select     ↩  Open post     ⌘↩  All results"
             case .item: return live.badge == "Watch" ? "↑↓  Select     ↩  Open item" : "↑↓  Select     ↩  Open item     ⌘↩  Source"
             case .source: return "↩  Open source"
             case .open: return "↑↓  Select     ↩  Open PR     ⌘↩  Dashboard"
@@ -816,6 +826,8 @@ struct PaletteRequest {
             case .variant: symbol = "line.3.horizontal.decrease.circle"; color = .systemBlue
             case .learning: symbol = "waveform.path.ecg"; color = .systemBlue
             case .watch: symbol = "bell"; color = .systemBlue
+            case .saved: symbol = "bookmark"; color = .systemBlue
+            case .savedPost: symbol = "bookmark.fill"; color = .systemBlue
             case .waiting: symbol = "clock"; color = .secondaryLabelColor
             }
         } else if let tab = result.tab {
@@ -859,10 +871,11 @@ struct PaletteRequest {
             else if predictionCommand(result) != nil { badge = "Up next" }
             else if command == "briefing" { badge = "Briefing" }
             else if command == "history" { badge = "History" }
+            else if command == "saved" { badge = "Saved" }
             else if command.hasPrefix("watch-list-") { badge = "Watch" }
             else if command.hasPrefix("workflow-") { badge = "Workflow" }
             else { badge = command.hasPrefix("suggest-") ? "Suggested" : (command.hasPrefix("list-") ? "Learned" : result.query) }
-            symbol = ["history": "clock.arrow.circlepath", "learning": "waveform.path.ecg", "ask-page": "bubble.left", "briefing": "newspaper", "settings": "gearshape", "profiles": "person.2", "profile": "person.crop.circle",
+            symbol = ["saved": "bookmark", "history": "clock.arrow.circlepath", "learning": "waveform.path.ecg", "ask-page": "bubble.left", "briefing": "newspaper", "settings": "gearshape", "profiles": "person.2", "profile": "person.crop.circle",
                       "ask": "bubble.left", "do": "sparkles", "do+": "sparkles",
                       "keep": "pin", "unkeep": "pin.slash",
                       "mods": "puzzlepiece.extension", "panels": "sidebar.right"][command] ?? (command.hasPrefix("suggest-") || predictionCommand(result) != nil ? "sparkles" : "command")
@@ -940,6 +953,7 @@ private extension CommandPaletteState.Result {
     }
 
     var destination: String {
+        if case .savedPost(let url) = live?.action { return "saved-" + url }
         if let live { return "live-" + live.title + live.detail }
         if let tab { return "tab-\(tab.id)" }
         if let history { return "history-\(history.url)" }

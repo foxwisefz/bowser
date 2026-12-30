@@ -34,17 +34,19 @@ import WebKit
     }
 
     func read<Value: Decodable>(_ type: Value.Type, from url: URL, store: WKWebsiteDataStore,
-                                ready: (URL) -> Bool, script: String,
+                                ready: (URL) -> Bool, script: String, background: Bool = false,
                                 refineList: (@MainActor (WKWebView, Value) async throws -> Value)? = nil) async throws -> (URL, Value) {
         guard service.accepts(url, host: service.website) else { throw Failure.unavailable }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
+        if background { config.preferences.inactiveSchedulingPolicy = .none }
         if refineList != nil {
             config.userContentController.addUserScript(WKUserScript(source: ListOperation.observer,
                 injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
         config.mediaTypesRequiringUserActionForPlayback = .all
         let page = WKWebView(frame: CGRect(x: 0, y: 0, width: 1440, height: 1100), configuration: config)
+        if background { page.customUserAgent = SafariUserAgent.current }
         page.navigationDelegate = self
         defer { page.navigationDelegate = nil; page.stopLoading() }
         page.load(URLRequest(url: url, timeoutInterval: 15))

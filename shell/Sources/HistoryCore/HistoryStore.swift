@@ -240,11 +240,18 @@ public final class HistoryStore {
             try execute("INSERT INTO words(words) VALUES('optimize')")
         }
     }
-    public func search(_ query: String, embedding: [Float]?, limit: Int = 20) throws -> [HistoryHit] {
+    public func search(_ query: String, embedding: [Float]?, limit: Int = 20,
+                       collection: String? = nil, offset: Int = 0) throws -> [HistoryHit] {
+        guard offset >= 0, limit > 0, offset <= Int(Int32.max), limit <= Int(Int32.max) else { throw Failure.invalidRecord }
+        let candidateLimit = max(80, offset + limit)
+        let scope = collection == nil ? "" : " AND instr(r.appearance, ?2) > 0"
         let query = String(query.prefix(512)).trimmingCharacters(in: .whitespacesAndNewlines)
         if query.isEmpty {
-            let stmt = try statement("SELECT url,title,text,appearance,seen,image,id FROM records ORDER BY seen DESC LIMIT ?")
-            defer { sqlite3_finalize(stmt) }; sqlite3_bind_int(stmt, 1, Int32(limit))
+            let stmt = try statement("SELECT url,title,text,appearance,seen,image,id FROM records r WHERE 1" + scope + " ORDER BY seen DESC, rowid DESC LIMIT ?1 OFFSET ?3")
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_int(stmt, 1, Int32(limit))
+            if let collection { bind(collection, 2, stmt) }
+            sqlite3_bind_int(stmt, 3, Int32(offset))
             var hits: [HistoryHit] = []
             while sqlite3_step(stmt) == SQLITE_ROW { hits.append(HistoryHit(id: string(stmt, 6), record: record(stmt), score: 0)) }
             return hits
@@ -254,8 +261,10 @@ public final class HistoryStore {
         let terms = query.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty && !stops.contains($0) }.prefix(20)
         if !terms.isEmpty {
             let match = terms.map { "\"" + $0 + "\"" }.joined(separator: " OR ")
-            let stmt = try statement("SELECT r.url,r.title,r.text,r.appearance,r.seen,r.image,r.id FROM words JOIN records r ON r.rowid=words.rowid WHERE words MATCH ? ORDER BY bm25(words) LIMIT 80")
+            let stmt = try statement("SELECT r.url,r.title,r.text,r.appearance,r.seen,r.image,r.id FROM words JOIN records r ON r.rowid=words.rowid WHERE words MATCH ?1" + scope + " ORDER BY bm25(words), r.seen DESC, r.rowid DESC LIMIT ?3")
             defer { sqlite3_finalize(stmt) }; bind(match, 1, stmt)
+            if let collection { bind(collection, 2, stmt) }
+            sqlite3_bind_int64(stmt, 3, Int64(candidateLimit))
             var rank = 0
             while sqlite3_step(stmt) == SQLITE_ROW {
                 let id = string(stmt, 6); rank += 1
@@ -264,8 +273,9 @@ public final class HistoryStore {
         }
         if let embedding {
             let queryVector = try Self.normalized(embedding)
-            let stmt = try statement("SELECT id,embedding,image_embedding FROM records WHERE model=?")
+            let stmt = try statement("SELECT id,embedding,image_embedding FROM records r WHERE model=?1" + scope)
             defer { sqlite3_finalize(stmt) }; bind(HistoryModel.version, 1, stmt)
+            if let collection { bind(collection, 2, stmt) }
             var top: [(String, Float)] = []
             while sqlite3_step(stmt) == SQLITE_ROW {
                 var score: Float = -1
@@ -279,7 +289,7 @@ public final class HistoryStore {
                 }
                 if score >= 0.3 { top.append((string(stmt, 0), score)) }
             }
-            for (rank, item) in top.sorted(by: { $0.1 > $1.1 }).prefix(80).enumerated() {
+            for (rank, item) in top.sorted(by: { $0.1 > $1.1 }).prefix(candidateLimit).enumerated() {
                 let contribution = 1.2 / Double(41 + rank)
                 if candidates[item.0] != nil { candidates[item.0]!.score += contribution }
                 else {
@@ -292,7 +302,7 @@ public final class HistoryStore {
         }
         var urls = Set<String>()
         return candidates.values.sorted { $0.score == $1.score ? $0.record.seen > $1.record.seen : $0.score > $1.score }
-            .filter { urls.insert($0.record.url).inserted }.prefix(limit).map { $0 }
+            .filter { urls.insert($0.record.url).inserted }.dropFirst(offset).prefix(limit).map { $0 }
     }
 
     /// A navigation identity is independent of the URL/content hash. Repeated visits
@@ -540,5 +550,78 @@ public final class HistoryStore {
         }
         guard result == SQLITE_DONE else { throw Failure.database }
         return values
+    }
+}
+
+extension HistoryStore {
+    // Only the Saved worker creates this table, in its separate, non-expiring
+    // database. A local removal must survive the next collection sweep.
+    private func prepareSaved() throws {
+        try execute("CREATE TABLE IF NOT EXISTS forgotten (digest TEXT PRIMARY KEY) WITHOUT ROWID")
+    }
+
+    @discardableResult public func archive(_ items: [HistoryRecord]) throws -> Int {
+        guard items.count <= 160 else { throw Failure.invalidRecord }
+        var added = 0
+        try transaction {
+            try prepareSaved()
+            let ignored = try statement("SELECT 1 FROM forgotten WHERE digest=?")
+            defer { sqlite3_finalize(ignored) }
+            let lookup = try statement("SELECT url,title,text,appearance,seen,image,id FROM records WHERE url=? LIMIT 1")
+            defer { sqlite3_finalize(lookup) }
+            let remove = try statement("DELETE FROM records WHERE id=?")
+            defer { sqlite3_finalize(remove) }
+            for item in items {
+                guard item.validated() != nil, item.seen.timeIntervalSince1970.isFinite else { throw Failure.invalidRecord }
+                sqlite3_reset(ignored)
+                bind(HistoryRecord.digest(item.url), 1, ignored)
+                switch sqlite3_step(ignored) {
+                case SQLITE_ROW: continue
+                case SQLITE_DONE: break
+                default: throw Failure.database
+                }
+                var merged = item
+                sqlite3_reset(lookup)
+                bind(item.url, 1, lookup)
+                switch sqlite3_step(lookup) {
+                case SQLITE_ROW:
+                    let old = record(lookup)
+                    let labels = Set((old.appearance + " · " + item.appearance).components(separatedBy: " · "))
+                    merged.appearance = labels.sorted().joined(separator: " · ")
+                    merged.seen = old.seen
+                    if merged.text.isEmpty { merged.text = old.text }
+                    if old == merged { continue }
+                    let id = string(lookup, 6)
+                    sqlite3_reset(lookup)
+                    sqlite3_reset(remove)
+                    bind(id, 1, remove)
+                    try step(remove)
+                case SQLITE_DONE: added += 1
+                default: throw Failure.database
+                }
+                try ingest(merged)
+            }
+        }
+        return added
+    }
+
+    public func forgetSaved(url: String) throws {
+        try transaction {
+            try prepareSaved()
+            let insert = try statement("INSERT OR IGNORE INTO forgotten VALUES(?)")
+            defer { sqlite3_finalize(insert) }
+            bind(HistoryRecord.digest(url), 1, insert)
+            try step(insert)
+            let remove = try statement("DELETE FROM records WHERE url=?")
+            defer { sqlite3_finalize(remove) }
+            bind(url, 1, remove)
+            try step(remove)
+        }
+    }
+
+    public func eraseSaved() throws {
+        try transaction {
+            try execute("DELETE FROM records; DROP TABLE IF EXISTS forgotten; INSERT INTO words(words) VALUES('rebuild')")
+        }
     }
 }

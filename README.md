@@ -26,6 +26,7 @@ You can change the browser itself, too. Start with a [page notes panel](beam/exa
 | --- | --- |
 | Get your screen back | Move to the edge to reveal **DockTabs**. Pick a tab and the dock slips away. |
 | Give a site a home on your Mac | Drag a tab straight into the **macOS Dock**. Open it in its own window next time. |
+| Find a post you liked on your phone | Connect X in [Saved](docs/saved.md), then press **⌘K** and type **saved: pocket computers**. |
 | Find that page with the blue chart | Turn on History and previews, then press **⌘Y** and browse the gallery by sight. |
 | Ask about a confusing paragraph | Select it and press **⌘J**. Keep the answer beside the page while you read. |
 | Work and play on the same Mac | Give each **profile** its own sign-ins, tabs, and mods. |

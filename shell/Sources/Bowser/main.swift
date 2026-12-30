@@ -1,10 +1,15 @@
 import AppKit
 
 let app = NSApplication.shared
-// Watch renders a single source without starting another browser or backend.
-if CommandLine.arguments.dropFirst().elementsEqual([WatchWorker.argument]) {
+// A single collection check must never start a second browser or backend.
+if CommandLine.arguments.count == 2, let worker = PageWorker(rawValue: CommandLine.arguments[1]) {
     app.setActivationPolicy(.prohibited)
-    Task { @MainActor in await WatchWorker.serve() }
+    Task { @MainActor in
+        switch worker {
+        case .watch: await WatchWorker.serve()
+        case .saved: await SavedX.serve()
+        }
+    }
     app.run()
     exit(1)
 }
