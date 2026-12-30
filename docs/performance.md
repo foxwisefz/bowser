@@ -104,8 +104,11 @@ Three GitHub workflows use hosted macOS 26 runners. All support manual runs.
 PRs pin the base SHA. Scheduled and manual comparisons use the selected
 commit's first parent. A missing base commit fails the job. The nightly job
 warms the main build cache for PRs. The cache key includes the revision, OS,
-architecture, toolchain, build recipe and Swift benchmark sources. Only ad hoc
-stages and their matching test binaries are reused. Measurements are always
+architecture, toolchain, build recipe, Swift benchmark sources and SwiftPM
+output path. XCTest builds use a scratch directory per revision so the same
+binary can run from either checkout. Before measurement the action restores
+the resource bundle to the absolute path SwiftPM compiled into that binary.
+Only ad hoc stages and their matching tests are reused. Measurements are always
 fresh. The desktop release workflow builds independently.
 
 The candidate's performance harness is copied into the disposable CI base source
