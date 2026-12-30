@@ -102,7 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         browserStarted = true
         let restoringTabs = SiteAppConfiguration.current == nil && Self.hasSavedTabs(in: BowserPaths.home)
         buildMenu()
-        TabMemory.shared.start()
+        TabMemory.shared.start { await SavedLibrary.checkDueProfiles() }
         // Before any webview exists: embedded players need real third-party
         // cookies (bowser-browser-yll).
         EngineView.disableTrackingPrevention()
@@ -504,6 +504,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     private var profileMenu: NSMenu?
 
+    @objc func openSaved(_ sender: Any?) {
+        guard let owner = currentController, owner.activeTab?.usesPersistentDataStore == true else { return }
+        SavedLibrary.show(owner.profile)
+    }
+
     @objc func openWatch(_ sender: Any?) {
         WatchCenter.shared.show(profile: currentController?.profile ?? Profile.main,
                                 suggested: currentController?.activeTab?.currentURLString)
@@ -576,6 +581,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(openSaved(_:)) { return currentController?.activeTab?.usesPersistentDataStore == true }
         if menuItem.action == #selector(toggleKeepTab(_:)) {
             let tab = currentController?.activeTab
             menuItem.title = tab?.isKept == true ? "Unkeep Tab" : "Keep Tab"

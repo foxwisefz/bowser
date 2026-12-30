@@ -44,12 +44,12 @@
     "noise_floor": 25
   },
   "cold_navigation_first_content_ms": {
-    "min_samples": 5,
+    "min_samples": 30,
     "max_p95": 750,
     "noise_floor": 25
   },
   "cached_tab_first_content_ms": {
-    "min_samples": 5,
+    "min_samples": 30,
     "max_p95": 500,
     "noise_floor": 25
   },

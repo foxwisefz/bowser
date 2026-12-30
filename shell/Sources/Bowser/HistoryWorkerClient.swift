@@ -14,8 +14,14 @@ final class HistoryWorkerClient: @unchecked Sendable {
     private var idleStop: DispatchWorkItem?
     private let directory: URL
     private let model: URL
+    private let saved: Bool
     private let executableOverride: URL?
-    init(directory: URL, model: URL, executable: URL? = nil) { self.directory = directory; self.model = model; self.executableOverride = executable }
+    init(directory: URL, model: URL, executable: URL? = nil, saved: Bool = false) {
+        self.directory = directory
+        self.model = model
+        self.executableOverride = executable
+        self.saved = saved
+    }
     deinit { stop() }
     func stop() {
         stop(ifGeneration: nil)
@@ -36,7 +42,7 @@ final class HistoryWorkerClient: @unchecked Sendable {
         guard FileManager.default.isExecutableFile(atPath: executable.path) else { throw Failure.unavailable }
         let child = Process(), stdin = Pipe(), stdout = Pipe()
         child.executableURL = executable
-        child.arguments = [directory.path, model.path]
+        child.arguments = [directory.path, model.path] + (saved ? ["--saved"] : [])
         child.standardInput = stdin; child.standardOutput = stdout
         child.standardError = FileHandle.nullDevice
         child.qualityOfService = .utility

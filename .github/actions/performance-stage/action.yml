@@ -25,7 +25,13 @@ runs:
       run: |
         set -euo pipefail
         test "$(git rev-parse HEAD)" = "$REVISION"
-        tools=$({ sw_vers; uname -m; xcodebuild -version; swift --version; elixir --version; echo "${ImageVersion:-unknown}"; } | shasum -a 256 | cut -d' ' -f1)
+        # SwiftPM embeds an absolute Bundle.module fallback in the XCTest binary.
+        # A nightly candidate can be tomorrow's PR base in a different checkout.
+        scratch="$RUNNER_TEMP/benchmark-swift-$REVISION"
+        bin=$(swift build --package-path shell --scratch-path "$scratch" -c release --show-bin-path)
+        echo "scratch=$scratch" >> "$GITHUB_OUTPUT"
+        echo "bin=$bin" >> "$GITHUB_OUTPUT"
+        tools=$({ sw_vers; uname -m; xcodebuild -version; swift --version; elixir --version; echo "${ImageVersion:-unknown}"; echo "$bin"; } | shasum -a 256 | cut -d' ' -f1)
         echo "key=bowser-perf-$REVISION-$tools-$RECIPE" >> "$GITHUB_OUTPUT"
     - uses: actions/cache/restore@v5
       id: cache
@@ -38,6 +44,8 @@ runs:
       env:
         BOWSER_STAGE_FILE: ${{ runner.temp }}/stage-path
         BOWSER_SIGN_IDENTITY: '-'
+        SCRATCH: ${{ steps.key.outputs.scratch }}
+        TEST_BIN: ${{ steps.key.outputs.bin }}
       run: |
         set -euo pipefail
         bin/install --stage-only
@@ -48,13 +56,21 @@ runs:
           bin/build-native-toolbar "$stage/benchmarks/$name.bundle"
         done
         # Compile with SwiftPM's test flags before either revision is timed.
-        swift test --package-path shell -c release list > "$stage/benchmarks/tests.txt"
+        swift test --package-path shell --scratch-path "$SCRATCH" -c release list > "$stage/benchmarks/tests.txt"
         grep -q BrowserPerformanceTests "$stage/benchmarks/tests.txt"
-        rsync -a --exclude='*.dSYM' shell/.build/release/{BowserPackageTests.xctest,libBowserSurfaceKit.dylib,Bowser_Bowser.bundle} "$stage/benchmarks/"
+        rsync -a --exclude='*.dSYM' "$TEST_BIN"/{BowserPackageTests.xctest,libBowserSurfaceKit.dylib} "$stage/benchmarks/"
+        mv "$TEST_BIN/Bowser_Bowser.bundle" "$stage/benchmarks/"
     - shell: bash
+      env:
+        TEST_BIN: ${{ steps.key.outputs.bin }}
       run: |
         set -euo pipefail
         stage="$RUNNER_TEMP/benchmark-build"
+        # Exercise the same resource restore on fresh builds and cache hits.
+        mkdir -p "$TEST_BIN"
+        ditto "$stage/benchmarks/Bowser_Bowser.bundle" "$TEST_BIN/Bowser_Bowser.bundle"
+        test -s "$TEST_BIN/Bowser_Bowser.bundle/AppIcon.png"
+        test -d "$TEST_BIN/Bowser_Bowser.bundle/ProfileCharacters"
         codesign --verify --deep --strict "$stage/bundle"
         test -s "$stage/runtime/VERSION"
         test -x "$stage/benchmarks/BowserPackageTests.xctest/Contents/MacOS/BowserPackageTests"

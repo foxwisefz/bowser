@@ -131,6 +131,12 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     /// Last sampled page tint. Cached because a tab can be mounted long
     /// after it loaded, and the chrome has to catch up on the spot.
     private(set) var themeColor: NSColor?
+    // A freshly painted document may not have answered the tint probe yet.
+    // Navigation and tab sleep both invalidate resourceNavigation.
+    private var pendingTintNavigation: UUID?
+    var awaitingPageTint: Bool {
+        !isHistoryPage && themeColor == nil && pendingTintNavigation == resourceNavigation
+    }
     private(set) var webView: WKWebView
     private let userContentController: WKUserContentController
     let usesPersistentDataStore: Bool
@@ -729,6 +735,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         pendingRestoreURL = nil
         requestedURL = url.absoluteString
         if url.absoluteString == Self.historyURL {
+            if awaitingPageTint { onThemeColor?(nil) }
             webView.stopLoading(); webView.isHidden = true
             if historyPage == nil {
                 let model = HistoryTabModel(source: historyController, profile: profileId)
@@ -942,6 +949,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func tearDown(archived: Bool = false) {
+        guard Self.live[webviewId] === self else { return }
         pendingPageMetadata?.cancel()
         faviconGeneration = UUID()
         audioObservation?.invalidate()
@@ -958,6 +966,10 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         dismissTabPreview()
         TabPreviewCache.shared.remove(webviewId)
         cancelWebsiteDialog?()
+        // A detached page can keep playing while WebKit or a callback retains it.
+        // Only a committed close retires this view. Undo restores a fresh one.
+        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        webView.closeAllMediaPresentations(completionHandler: nil)
         stopMediaCapture()
         SiteAppBadge.shared.clear(id: webviewId)
         ask?.stopLocal()
@@ -974,6 +986,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         appearanceObservation = nil
         titleObservation = nil
         mediaObservations = []
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.stopLoading()
         controller.removeScriptMessageHandler(forName: "bowserKeptNavigation")
         controller.removeScriptMessageHandler(forName: "bowserHeaderInvalid", contentWorld: .defaultClient)
         controller.removeScriptMessageHandler(forName: "bowserEdited", contentWorld: .defaultClient)
@@ -1269,6 +1284,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard !isHistoryPage else { return }
+        // A replacement navigation can fail or become a download instead of
+        // reporting a color. Release any tint borrowed during a tab switch.
+        if awaitingPageTint { onThemeColor?(nil) }
         historyNavigationCommitted = false
         pendingDownloadableResource = nil
         resourceNavigation = UUID()
@@ -1367,6 +1385,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         // Paint the page before probing its DOM and starting icon fetches.
         // Cached icons and direct downloads are already available at commit.
         pendingPageMetadata?.cancel()
+        pendingTintNavigation = resourceNavigation
         pendingPageMetadata = Task { [weak self, weak webView] in
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             guard let self, let webView, self.webView === webView, !self.isHistoryPage else { return }
@@ -1608,9 +1627,12 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         let generation = resourceNavigation
         webView.evaluateJavaScript(Self.themeProbe, in: nil, in: .defaultClient) { [weak self] result in
             MainActor.assumeIsolated {
-                guard let self, self.resourceNavigation == generation else { return }
+                guard let self, self.resourceNavigation == generation, !self.isHistoryPage else { return }
                 let color = Self.parseCSSColor((try? result.get()) as? String)
-                guard color != self.themeColor else { return }
+                // A confirmed nil must restore the system appearance after a switch.
+                let wasWaiting = self.awaitingPageTint
+                self.pendingTintNavigation = nil
+                guard wasWaiting || color != self.themeColor else { return }
                 self.themeColor = color
                 self.onThemeColor?(self.themeColor)
             }

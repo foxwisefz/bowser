@@ -12,6 +12,15 @@ enum ReleaseNotes {
 
     // Newest first. Keep older entries for users who skip a release.
     static let highlights = [
+        Highlight(id: "bookmark.fill", title: "Find the posts you saved on your phone",
+                  detail: "Connect X in Saved to import recent likes and bookmarks. Press ⌘K and type “saved: pocket computers” to search your local collection. Turn on semantic search to find posts by meaning.",
+                  after: 20261230011909),
+        Highlight(id: "stop.circle", title: "Close the tab, stop the video",
+                  detail: "Closing a tab or window now stops its audio and video, including Picture in Picture. Switch tabs to keep listening in the background.",
+                  after: 20261230011909),
+        Highlight(id: "arrow.left.arrow.right", title: "Less flicker when switching tabs",
+                  detail: "Switch to a page that just loaded and its title and address appear right away. The toolbar keeps its color until the new page’s color is ready.",
+                  after: 20261230011909),
         Highlight(id: "moon.zzz", title: "Let idle reading tabs rest",
                   detail: "Clicking plain text or scrolling with the keyboard no longer keeps a tab awake. After 30 minutes, Bowser can put older tabs to sleep while keeping your four most recent tabs ready.",
                   after: 20261221201145),

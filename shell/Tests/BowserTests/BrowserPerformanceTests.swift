@@ -127,7 +127,9 @@ import XCTest
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.orderFront(nil)
         defer { window.close() }
-        for index in 0...samples {
+        // Keep the first use separate. With 30 fresh URLs and 30 cache
+        // restores, nearest-rank p95 is distinct from the reported maximum.
+        for index in 0...30 {
             let view = EngineView(frame: NSRect(x: 0, y: 0, width: 1000, height: 700), configuration: configuration(store))
             defer { view.tearDown(); view.removeFromSuperview() }
             window.contentView = view

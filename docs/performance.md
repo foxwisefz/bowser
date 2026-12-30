@@ -26,8 +26,8 @@ unlocked; visible WebKit windows are required for paint and animation callbacks.
 | New tab, 5 | Create, activate and lay out a blank tab. |
 | 100 restored tabs, 3 batches | Construct deferred tabs; assert no background navigation starts. Also records native host resident memory. |
 | Fresh-profile navigation, 1 | First navigation in a unique persistent WebKit store to native page reveal. Includes first-use work after navigation begins; store/view construction is outside the interval. |
-| Cold navigation, 5 | Fresh webview in the initialized store and uncached loopback URL to native page reveal (visible layout, with load-finish fallback). |
-| Cached tab, 5 | Mount a deferred fresh webview to native page reveal; assert no extra HTTP request. |
+| Cold navigation, 30 | Load a unique, uncached loopback URL in a fresh webview in the initialized store. Measure until native page reveal (visible layout, with load-finish fallback). |
+| Cached tab, 30 | Mount a deferred fresh webview to native page reveal. Check every restore for unexpected HTTP requests. |
 | Loaded tab switch, 30 | Activate and lay out tabs in an eight-tab loaded session. |
 | Sleeping tab, 30 | Cycle through seven tabs from a fixed eighth tab. Measure mount and native page reveal separately, then verify the restored URL after loading finishes. |
 | Omnibar, 30 | Query 1,000 tab candidates and produce suggestions. |
@@ -83,9 +83,11 @@ unchanged 750 ms uncached-navigation and 16.67 ms repeat-adoption caps. First-us
 measurements are required single samples, not discarded warmups; their reported
 p50 and p95 both equal that observation. This separation does not make a 50 ms
 main-thread adoption frame-smooth. All 31 toolbar upgrades also retain the
-750 ms total-upgrade gate. Report schema version 4 identifies these workloads and sample counts.
-For 30 repeat adoptions, nearest-rank p95 is the second-slowest observation.
-The maximum is also reported for every metric; no samples are discarded.
+750 ms total-upgrade gate. Report schema version 5 identifies these workloads and sample counts.
+With five observations, nearest-rank p95 always equals the maximum. With 30
+cold loads, 30 cache restores and 30 repeat adoptions, each series has a p95
+equal to its second-slowest observation. Reports also retain every maximum
+and all raw samples.
 
 The evaluator uses nearest-rank percentiles. Missing workloads, short runs,
 invalid values, failed behavioral assertions, and exceeded limits all fail.
@@ -104,8 +106,11 @@ Three GitHub workflows use hosted macOS 26 runners. All support manual runs.
 PRs pin the base SHA. Scheduled and manual comparisons use the selected
 commit's first parent. A missing base commit fails the job. The nightly job
 warms the main build cache for PRs. The cache key includes the revision, OS,
-architecture, toolchain, build recipe and Swift benchmark sources. Only ad hoc
-stages and their matching test binaries are reused. Measurements are always
+architecture, toolchain, build recipe, Swift benchmark sources and SwiftPM
+output path. XCTest builds use a scratch directory per revision so the same
+binary can run from either checkout. Before measurement the action restores
+the resource bundle to the absolute path SwiftPM compiled into that binary.
+Only ad hoc stages and their matching tests are reused. Measurements are always
 fresh. The desktop release workflow builds independently.
 
 The candidate's performance harness is copied into the disposable CI base source

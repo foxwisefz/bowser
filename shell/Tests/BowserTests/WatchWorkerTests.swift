@@ -16,12 +16,12 @@ final class WatchWorkerTests: XCTestCase {
         XCTAssertEqual(target, url)
         XCTAssertEqual(Set(restored.map(\.name)), ["fixture0", "fixture1"])
         XCTAssertTrue(restored.allSatisfy { $0.isSecure && $0.isHTTPOnly && $0.path == "/" })
-        let store = await WatchWorker.temporaryStore(restored)
+        let store = await PageWorker.temporaryStore(restored)
         XCTAssertFalse(store.isPersistent)
         let installed = await store.httpCookieStore.allCookies()
         XCTAssertEqual(Set(installed.map(\.name)), ["fixture0", "fixture1"])
         XCTAssertTrue(installed.allSatisfy { $0.isSecure && $0.isHTTPOnly })
-        let other = await WatchWorker.temporaryStore([])
+        let other = await PageWorker.temporaryStore([])
         let isolated = await other.httpCookieStore.allCookies()
         XCTAssertTrue(isolated.isEmpty)
     }
@@ -32,14 +32,14 @@ final class WatchWorkerTests: XCTestCase {
             let forged = try PropertyListSerialization.data(fromPropertyList: ["url":url,"cookies":[]], format:.binary, options:0)
             XCTAssertThrowsError(try WatchWorker.unpack(forged))
         }
-        XCTAssertThrowsError(try WatchWorker.unpack(Data(count: WatchWorker.maxInput + 1)))
+        XCTAssertThrowsError(try WatchWorker.unpack(Data(count: PageWorker.maxInput + 1)))
     }
 
     func testWorkerReturnsErrorAndExitsForBadRequest() throws {
         let executable = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Bowser")
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: executable.path))
         let process = Process()
-        let data = try WatchWorker.exchange(process, executable, Data("invalid".utf8))
+        let data = try PageWorker.watch.exchange(process, executable, Data("invalid".utf8))
         let reply = try JSONDecoder().decode(WatchWorker.Reply.self, from: data)
         XCTAssertNil(reply.events)
         XCTAssertNotNil(reply.error)

@@ -742,9 +742,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private func adoptChrome(from view: EngineView) {
         // An inactive tab may have received a replacement file at the same path.
         locationIcon = nil
-        loadingLine.loading = view.webView.isLoading
+        let loading = view.webView.isLoading
+        if loadingLine.loading != loading { loadingLine.loading = loading }
         applyTitle(view.currentTitle)
-        applyThemeColor(view.themeColor)
+        // Keep the current tint until the freshly painted page reports its own.
+        // Resetting to the system appearance here would restyle the whole window twice.
+        if !view.awaitingPageTint { applyThemeColor(view.themeColor) }
         headerFit.refresh()
     }
 
@@ -795,13 +798,18 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         // Native material follows the page appearance; profile tint remains
         // on its identity and command button.
         let color = ChromeSurface.theme(for: profile.id).color("background") ?? pageColor
-        window.backgroundColor = color ?? .windowBackgroundColor
+        let background = color ?? .windowBackgroundColor
+        if window.backgroundColor != background { window.backgroundColor = background }
+        let appearance: NSAppearance.Name?
         if let color, let rgb = color.usingColorSpace(.sRGB) {
             let luminance =
                 0.299 * rgb.redComponent + 0.587 * rgb.greenComponent + 0.114 * rgb.blueComponent
-            window.appearance = NSAppearance(named: luminance < 0.5 ? .darkAqua : .aqua)
+            appearance = luminance < 0.5 ? .darkAqua : .aqua
         } else {
-            window.appearance = nil
+            appearance = nil
+        }
+        if window.appearance?.name != appearance {
+            window.appearance = appearance.flatMap { NSAppearance(named: $0) }
         }
         headerFit.updateAppearance()
     }
