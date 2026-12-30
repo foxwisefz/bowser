@@ -123,7 +123,7 @@ jobs:
           swift build --package-path shell --product BowserRuntimeTool
           export BOWSER_TEST_MCP_BRIDGE="$RUNNER_TEMP/bowser-mcp-bridge"
           cp -f shell/.build/debug/BowserRuntimeTool "$BOWSER_TEST_MCP_BRIDGE"
-          swift test --package-path shell --filter 'BackendLifecycleTests|UpdateTests|TelemetryTests|CaptureModeTests|MCPConnectionTests|ModSmithTests|OnboardingTests|ModScriptTests|WebsiteDialogTests|PopupCloseTests|SitePermissionTests|SavedTests|SavedLibraryTests|WatchWorkerTests' \
+          swift test --package-path shell --filter 'BackendLifecycleTests|UpdateTests|TelemetryTests|CaptureModeTests|MCPConnectionTests|ModSmithTests|OnboardingTests|ModScriptTests|WebsiteDialogTests|PopupCloseTests|TabPlaybackCloseTests|SitePermissionTests|SavedTests|SavedLibraryTests|WatchWorkerTests' \
             --xunit-output "$RUNNER_TEMP/bowser-test-diagnostics/results.xml" \
             2>&1 | tee "$RUNNER_TEMP/bowser-test-diagnostics/swift-test.log"
           python3 -m unittest discover -s tests -p test_apply_update.py

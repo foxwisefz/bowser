@@ -942,6 +942,7 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func tearDown(archived: Bool = false) {
+        guard Self.live[webviewId] === self else { return }
         pendingPageMetadata?.cancel()
         faviconGeneration = UUID()
         audioObservation?.invalidate()
@@ -958,6 +959,10 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         dismissTabPreview()
         TabPreviewCache.shared.remove(webviewId)
         cancelWebsiteDialog?()
+        // A detached page can keep playing while WebKit or a callback retains it.
+        // Only a committed close retires this view. Undo restores a fresh one.
+        webView.setAllMediaPlaybackSuspended(true, completionHandler: nil)
+        webView.closeAllMediaPresentations(completionHandler: nil)
         stopMediaCapture()
         SiteAppBadge.shared.clear(id: webviewId)
         ask?.stopLocal()
@@ -974,6 +979,9 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
         appearanceObservation = nil
         titleObservation = nil
         mediaObservations = []
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.stopLoading()
         controller.removeScriptMessageHandler(forName: "bowserKeptNavigation")
         controller.removeScriptMessageHandler(forName: "bowserHeaderInvalid", contentWorld: .defaultClient)
         controller.removeScriptMessageHandler(forName: "bowserEdited", contentWorld: .defaultClient)

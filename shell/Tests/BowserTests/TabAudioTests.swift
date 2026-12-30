@@ -80,5 +80,10 @@ import XCTest
         }
         tab.tearDown()
         XCTAssertEqual(services.audibleTabs, original)
+        // Removing a DockTabs indicator alone must not count as stopping audio.
+        for _ in 0..<50 where web.value(forKey: "_isPlayingAudio") as? Bool == true {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(web.value(forKey: "_isPlayingAudio") as? Bool, false)
     }
 }
