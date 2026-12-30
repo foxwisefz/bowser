@@ -206,7 +206,11 @@ The same command restores their previous visibility. Hover and toolbar refreshes
 cannot reveal them while capture mode is on. Page views, layout and navigation
 remain intact; capture mode resets when the application quits.
 
-Bowser also follows `NSWindow.hasActiveWindowSharingSession`, the public AppKit
+Automatic entry is off by default. View → Auto-Enable Capture Mode While Sharing
+remembers your preference across launches. History content capture still pauses
+during detected sharing even if the toolbar remains visible.
+
+Bowser follows `NSWindow.hasActiveWindowSharingSession`, the public AppKit
 SharePlay window-sharing signal. Ending sharing restores chrome unless manual
 capture mode is still on. Explicitly leaving capture mode suppresses automatic
 entry for the remainder of that sharing session. This signal is not universal
@@ -248,3 +252,29 @@ DNS lookup, TLS negotiation or the destination server succeeded. WebKit does not
 provide URLSession transaction metrics here. These records narrow the cause of a
 timeout; they cannot always identify it conclusively. No automatic retry or
 additional network probe is performed.
+
+## Idle tabs
+
+At normal pressure, Bowser checks at most every 30 seconds and releases up to
+two eligible web views per sweep. Above eight loaded tabs, the idle threshold
+is five minutes. At eight or fewer it rises to 30 minutes, and the four most
+recent tabs and kept tabs are excluded from this additional pass. Under memory
+pressure the existing two-minute threshold and four-tab target apply.
+
+Plain text clicks and unmodified page scrolling keys in the main frame leave
+edit tracking armed. Ambiguous interactions still prevent sleep. A tab must
+pass the native and page safety checks and remain inactive throughout them.
+Sleeping preserves the tab and its navigation state. Auto-archive is separate.
+
+## X Watch graphics lifetime
+
+Each X Watch check renders in a short-lived worker with a nonpersistent
+WebKit store. The browser sends only the selected profile’s site cookies
+through a private pipe. The worker owns its WebKit helpers until the check
+finishes or times out. Keep that boundary even on errors. Rendering a failed
+check in the browser would put the cost back on the GPU process that serves
+foreground tabs.
+
+To check for regressions, compare the same browser GPU process across several
+scheduled batches and verify that the separate worker helpers exit. A single
+count of mapped IOSurface regions does not measure physical memory.

@@ -219,7 +219,7 @@ fileprivate struct HistoryPreferences: Codable {
     }
     private var pauseReason: String? {
         if EngineView.live.values.contains(where: { $0.webView.cameraCaptureState != .none || $0.webView.microphoneCaptureState != .none }) { return "a camera or microphone is in use" }
-        if CaptureMode.shared.isEnabled { return "screen capture mode is on" }
+        if CaptureMode.shared.pausesHistoryCapture { return "Capture Mode or window sharing is active" }
         if memoryPressure.contains(.critical) { return "memory pressure is critical" }
         if ProcessInfo.processInfo.thermalState == .serious || ProcessInfo.processInfo.thermalState == .critical { return "the Mac is under thermal pressure" }
         return nil

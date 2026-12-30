@@ -650,11 +650,13 @@ final class EngineView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     /// Release only pages whose current native and document state is safe to reload.
-    func sleepIfSafe() async -> Bool {
-        guard canSleep else { return false }
+    func sleepIfSafe(protectKept: Bool = false) async -> Bool {
+        guard Self.live[webviewId] === self, canSleep, !protectKept || !isKept else { return false }
         let original = webView
         let url = original.url
+        let lastSeen = lastVisibleAt
         guard await TabMemory.pageIsSafe(original),
+              Self.live[webviewId] === self, lastVisibleAt == lastSeen, !protectKept || !isKept,
               canSleep, webView === original, original.url == url,
               let interaction = original.interactionState else { return false }
         sleepingInteractionState = interaction

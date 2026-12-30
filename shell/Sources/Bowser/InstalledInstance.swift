@@ -23,6 +23,7 @@ import BackendRuntime
         guard SiteAppConfiguration.current == nil, Bundle.main.bundleIdentifier == "com.foxwiseai.bowser" else { return nil }
         return NSRunningApplication.runningApplications(withBundleIdentifier: "com.foxwiseai.bowser").first {
             $0.processIdentifier != ProcessInfo.processInfo.processIdentifier && !$0.isTerminated
+                && $0.activationPolicy != .prohibited // A background Watch worker cannot accept a handoff.
         }
     }
 

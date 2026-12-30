@@ -64,9 +64,18 @@ body:(document.querySelector("main")||document.body)?.innerText.trim().slice(0,3
         if target.host == "news.google.com", target.path == "/rss/search" {
             return (try await WatchNews.fetch(target), nil)
         }
+        if source.social {
+            guard WatchSource.validated(source.url) == target else { throw URLError(.badURL) }
+            let events = try await WatchWorker.collect(target, store: profile.dataStore)
+            return (events, nil)
+        }
+        return try await render(source, store: .nonPersistent())
+    }
+
+    func render(_ source: WatchSource, store: WKWebsiteDataStore) async throws -> ([WatchEvent], Data?) {
         let config = WKWebViewConfiguration()
         config.preferences.inactiveSchedulingPolicy = .none
-        config.websiteDataStore = source.social ? profile.dataStore : .nonPersistent()
+        config.websiteDataStore = store
         config.mediaTypesRequiringUserActionForPlayback = .all
         let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1160, height: 820), configuration: config)
         web.customUserAgent = SafariUserAgent.current

@@ -102,7 +102,13 @@ import BowserSurfaceKit
             let capture = view.addItem(withTitle: "Capture Mode", action: NSSelectorFromString("toggleCaptureMode:"), keyEquivalent: "h")
             capture.keyEquivalentModifierMask = [.command, .shift]
             capture.target = context.targets["capture"]
-            capture.toolTip = "Hide the toolbar and profile for screenshots or recordings. Also follows SharePlay window sharing. Press ⇧⌘H again to restore."
+            let automaticAction = NSSelectorFromString("toggleAutomaticCaptureMode:")
+            if capture.target?.responds(to: automaticAction) == true {
+                let automatic = view.addItem(withTitle: "Auto-Enable Capture Mode While Sharing", action: automaticAction, keyEquivalent: "")
+                automatic.target = capture.target
+                automatic.toolTip = "Hide the toolbar and profile during SharePlay window sharing."
+            }
+            capture.toolTip = "Hide the toolbar and profile for screenshots or recordings. Press ⇧⌘H again to restore."
             view.addItem(.separator())
         }
         view.addItem(withTitle: "Reload Page", action: NSSelectorFromString("reloadPage:"), keyEquivalent: "r")

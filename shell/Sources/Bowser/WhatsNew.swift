@@ -12,6 +12,18 @@ enum ReleaseNotes {
 
     // Newest first. Keep older entries for users who skip a release.
     static let highlights = [
+        Highlight(id: "moon.zzz", title: "Let idle reading tabs rest",
+                  detail: "Clicking plain text or scrolling with the keyboard no longer keeps a tab awake. After 30 minutes, Bowser can put older tabs to sleep while keeping your four most recent tabs ready.",
+                  after: 20261221201145),
+        Highlight(id: "play.rectangle", title: "Keep videos playing while Watch checks X",
+                  detail: "Each X check now runs separately and releases its graphics resources when it finishes, leaving room for videos in your tabs.",
+                  after: 20261221201145),
+        Highlight(id: "arrow.down.circle", title: "Keep your AI client open during updates",
+                  detail: "Once you quit Bowser and saved apps, updates can finish even if your AI client keeps its MCP connection open.",
+                  after: 20261221201145),
+        Highlight(id: "rectangle.on.rectangle", title: "Keep the toolbar visible while sharing",
+                  detail: "Capture Mode now stays off by default during window sharing. Press ⇧⌘H to hide the toolbar and profile, or turn on automatic Capture Mode in the View menu.",
+                  after: 20261221201145),
         Highlight(id: "link", title: "Connect an AI client to one profile",
                   detail: "In Settings → MCP, let a local client read open tabs and page text. You can also let it open links and switch tabs. Revoke access anytime.",
                   after: 20261221154144),

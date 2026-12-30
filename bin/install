@@ -163,6 +163,15 @@ if [ "$BRAIN_ONLY" = 0 ]; then
   codesign "${native_sign[@]}" "$STAGE/Bowser.app/Contents/Frameworks/libBowserSurfaceKit.dylib"
   codesign "${native_sign[@]}" "$STAGE/Bowser.app/Contents/Frameworks/libCLiteRTLM_mac.dylib"
   codesign "${native_sign[@]}" "$STAGE/Bowser.app/Contents/Helpers/BowserHistoryWorker"
+  # Desktop clients paired with a DMG installation retain the absolute
+  # bridge path. Local stable installs otherwise only ship an external runtime.
+  # package-dmg embeds and signs the complete runtime for distribution stages.
+  if [ "$CHANNEL" = stable ] && [ "$STAGE_ONLY" = 0 ]; then
+    bridge_dir="$STAGE/Bowser.app/Contents/Resources/runtime/bin"
+    mkdir -p "$bridge_dir"
+    cp -f "$RUNTIME_TOOL" "$bridge_dir/bowser-mcp-bridge"
+    codesign "${native_sign[@]}" "$bridge_dir/bowser-mcp-bridge"
+  fi
   python3 "$REPO/bin/browser-entitlements" "$STAGE/Bowser.app" "$STAGE/entitlements.plist"
   codesign "${native_sign[@]}" --entitlements "$STAGE/entitlements.plist" "$STAGE/Bowser.app"
   codesign --verify --deep --strict "$STAGE/Bowser.app"
