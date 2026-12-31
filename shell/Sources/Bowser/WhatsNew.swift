@@ -12,6 +12,9 @@ enum ReleaseNotes {
 
     // Newest first. Keep older entries for users who skip a release.
     static let highlights = [
+        Highlight(id: "arrow.down.to.line", title: "Keep scrolling through Saved",
+                  detail: "Saved now reads past the first screen on X. Scroll down in Bookmarks or Likes to import older posts without losing your place. Searches stay on your Mac.",
+                  after: 20261230230354),
         Highlight(id: "bookmark.fill", title: "Find the posts you saved on your phone",
                   detail: "Connect X in Saved to import recent likes and bookmarks. Press ⌘K and type “saved: pocket computers” to search your local collection. Turn on semantic search to find posts by meaning.",
                   after: 20261230011909),

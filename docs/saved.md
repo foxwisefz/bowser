@@ -24,6 +24,20 @@ your profile. **⌘Return** opens the full results. In the Saved window, use
 **⌘F** to focus search and **⌘R** to check again. Filter by collection or
 search for an author’s handle.
 
+## Go further back
+
+Scroll down to see more of your library. When you approach the end of
+your local copies, Bowser reads older posts from X. Select **Bookmarks**
+to load only bookmarks, **Likes** for likes, or **All** for your enabled
+collections. If the list is too short to scroll, use **Load older posts
+from X** at the bottom. Use **Stop loading** to pause. Switching filters,
+starting a search or closing Saved also stops the reader.
+
+Search results scroll through local matches only. Clear the search to
+import older posts, then search again.
+
+## Search by meaning
+
 Keyword search works immediately. **Enable semantic search** downloads
 the same optional 388 MB model used by History. It runs locally. Try
 searching for “baking bread” to find a post about sourdough. Search covers
@@ -32,10 +46,10 @@ Saved does not download original videos or transcribe audio.
 
 ## What gets saved
 
-* Each check reads up to 80 recent posts per selected collection, with a
-  maximum of 12 scroll steps. This is a rolling collection, so older posts
-  and posts removed before a check can be missed. Dates show when Bowser
-  first imported the post.
+* Each regular check reads up to 80 recent posts per enabled collection.
+  Scrolling can go further, in batches of up to 40. Bowser can only import
+  posts X still shows you. Older imports appear below existing posts.
+  Dates show when Bowser first imported each post.
 * With automatic checks enabled, Bowser checks about every 15 minutes
   while running, including in the background. In Low Power Mode it checks
   hourly. The Mac must be awake and online. You can always sync manually.
@@ -46,6 +60,8 @@ Saved does not download original videos or transcribe audio.
   account under `~/.bowser/saved`. It does not upload your archive to a
   Bowser service. Checks use a short-lived WebKit process and the X
   cookies for that profile. X receives requests for your account pages.
+  The scrolling reader exits after a minute of inactivity. If you resume
+  later, it may need to read through posts you already have to find older ones.
 * Clearing History, unliking and unbookmarking leave the local copy intact.
   Choose **Forget post** in the post menu to remove it and skip it on
   future checks. Bowser keeps a hash of its URL to recognize it.

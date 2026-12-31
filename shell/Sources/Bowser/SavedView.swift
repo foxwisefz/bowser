@@ -30,6 +30,9 @@ struct SavedView: View {
         .frame(minWidth: 570, maxWidth: .infinity, minHeight: 480, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear { focused = true }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if let window = note.object as? NSWindow { source.windowClosing(window) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
             lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         }
@@ -70,7 +73,7 @@ struct SavedView: View {
                     Text("Every 15 minutes, or hourly in Low Power Mode.")
                         .font(.caption).foregroundStyle(.secondary).padding(.leading, 18)
                 }.padding(16).background(.background, in: RoundedRectangle(cornerRadius: 12))
-                Text("Bowser reads up to 80 recent posts per collection. Local copies survive History cleanup and stay here if you unlike or unsave a post on X.")
+                Text("Checks import up to 80 recent posts per collection. Scroll down in Saved to import older posts. Local copies stay here after History cleanup or if you unsave a post on X.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Import from X") { Task { await source.connect(collections, automatic: automatic) } }
                     .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
@@ -128,8 +131,12 @@ struct SavedView: View {
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 Spacer()
                 if source.busy || source.searching { ProgressView().controlSize(.small) }
-                Button { Task { await source.refresh() } } label: { Label("Sync now", systemImage: "arrow.clockwise") }
-                    .keyboardShortcut("r").disabled(source.busy)
+                if source.loadingOlder {
+                    Button("Stop loading") { source.stopPaging() }.keyboardShortcut(.cancelAction)
+                } else {
+                    Button { Task { await source.refresh(keepingPlace: true) } } label: { Label("Sync now", systemImage: "arrow.clockwise") }
+                        .keyboardShortcut("r").disabled(source.busy)
+                }
                 Menu {
                     Toggle(lowPower ? "Check hourly in Low Power Mode" : "Check every 15 minutes", isOn: $source.automatic)
                     if let selected = source.connection?.collections {
@@ -154,7 +161,8 @@ struct SavedView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("X · @\(connection.account)").fontWeight(.semibold)
-                Text("\(source.count) saved").foregroundStyle(.secondary)
+                Text("\(source.count) saved locally").foregroundStyle(.secondary)
+                    .help("Unique posts on this Mac across all collections. Scroll down to load older posts from X.")
                 Spacer()
                 if let message = source.progress {
                     Text(message)
@@ -194,25 +202,65 @@ struct SavedView: View {
                 } actions: {
                     Button("Import \(kind.title)") {
                         source.select(kind, enabled: true)
-                        Task { await source.refresh() }
+                        Task { await source.refresh(keepingPlace: true) }
                     }
                 }
             } else if source.query.isEmpty {
-                ContentUnavailableView("No posts here yet", systemImage: "bookmark",
-                                       description: Text("Like or bookmark a post on X, then choose Sync now."))
+                ContentUnavailableView {
+                    Label("No posts here yet", systemImage: "bookmark")
+                } description: {
+                    Text("Like or bookmark a post on X, then choose Sync now.")
+                } actions: {
+                    if source.canLoadOlder { pageFooter }
+                }
             } else {
                 ContentUnavailableView.search(text: source.query)
             }
         } else {
-            List {
-                ForEach(source.items) { hit in
-                    row(hit)
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(source.items) { hit in
+                        row(hit).padding(.horizontal, 4).padding(.vertical, 4)
+                        Divider()
+                    }
+                    pageFooter.padding(.vertical, 16)
+                }.padding(.horizontal, 16)
+            }
+            .onScrollGeometryChange(for: ScrollPosition.self) { geometry in
+                ScrollPosition(y: geometry.visibleRect.minY, remaining: geometry.contentSize.height - geometry.visibleRect.maxY,
+                               viewport: geometry.containerSize)
+            } action: { old, new in
+                // A short list appearing, a query, or a resize must not start a network read.
+                if old.viewport == new.viewport, new.y > max(0, old.y), new.remaining < 420, !source.pageError {
+                    source.loadNext()
                 }
-                if source.more {
-                    Button("Show more") { source.search(append: true) }
-                        .buttonStyle(.link).disabled(source.searching).padding(12)
-                }
-            }.listStyle(.inset)
+            }
+            .id([source.collection?.rawValue ?? "", source.query])
+        }
+    }
+
+    private struct ScrollPosition: Equatable {
+        let y, remaining: CGFloat
+        let viewport: CGSize
+    }
+
+    @ViewBuilder private var pageFooter: some View {
+        if source.loadingOlder || (source.more && source.searching) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(source.progress ?? "Loading more…").foregroundStyle(.secondary)
+            }
+        } else if source.pageError {
+            HStack {
+                Text("Couldn’t load older posts from X.").foregroundStyle(.secondary)
+                Button("Try again") { source.loadNext() }.buttonStyle(.link)
+            }
+        } else if source.more || source.canLoadOlder {
+            let kind = source.collection?.title.lowercased() ?? "posts"
+            Button(source.more ? "Load more" : "Load older \(kind) from X") { source.loadNext() }
+                .buttonStyle(.link).disabled(source.busy || source.searching)
+        } else if source.query.isEmpty && !source.busy && !source.searching && source.connection?.needsSignIn == false {
+            Text("End of saved posts").font(.callout).foregroundStyle(.secondary)
         }
     }
 

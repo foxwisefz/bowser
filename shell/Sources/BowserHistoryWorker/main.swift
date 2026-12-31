@@ -57,9 +57,9 @@ while let line = readLine() {
         guard let store else { throw HistoryStore.Failure.database }
         if !saved { try store.prune(days: request.days) }
         switch request.operation {
-        case "archive" where saved:
+        case "archive" where saved, "older" where saved:
             guard let batch = request.batch else { throw HistoryStore.Failure.invalidRecord }
-            response.inserted = try store.archive(batch)
+            response.inserted = try store.archive(batch, older: request.operation == "older", collection: request.collection)
         case "forget" where saved:
             guard let url = request.key else { throw HistoryStore.Failure.invalidRecord }
             try store.forgetSaved(url: url)
@@ -96,7 +96,7 @@ while let line = readLine() {
             }
             response.hits = try store.search(query, embedding: embedding, limit: saved ? HistoryRequest.savedPageSize + 1 : 20,
                                              collection: saved ? request.collection : nil,
-                                             offset: saved ? request.offset ?? 0 : 0)
+                                             offset: saved ? request.offset ?? 0 : 0, saved: saved)
         case "delete": try store.delete(key: request.key)
         case "exclude" where !saved: if let host = request.key { try store.delete(host: host) }
         case "stats": break

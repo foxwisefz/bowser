@@ -8,6 +8,7 @@ if CommandLine.arguments.count == 2, let worker = PageWorker(rawValue: CommandLi
         switch worker {
         case .watch: await WatchWorker.serve()
         case .saved: await SavedX.serve()
+        case .savedPages: await SavedX.serve(paged: true)
         }
     }
     app.run()

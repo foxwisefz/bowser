@@ -74,14 +74,21 @@ import HistoryCore
 
     private static func preference(_ profile: Profile) -> String { "saved.x.connection." + key(profile) }
     typealias Reader = @MainActor (SavedX.Check, Profile) async throws -> SavedX.Batch
+    typealias PageReader = @MainActor (SavedX.Cursor, Profile) async throws -> SavedX.Batch
 
     let profile: Profile
     private var window: NSWindow?
     private let worker: HistoryWorkerClient
     private let defaults: UserDefaults
     private let read: Reader
+    private let readPage: PageReader
     private var lookup: Task<Void, Never>?
     private var indexing: Task<Void, Never>?
+    private var loading: Task<Void, Never>?
+    private var cursors = [SavedX.Collection: SavedX.Cursor]()
+    private var lastCollection: SavedX.Collection?
+    @Published private var exhausted = Set<SavedX.Collection>()
+    @Published private(set) var pageError = false
     private var closed = false
     private var valid: Bool {
         !closed && Profile.all.contains { Self.key($0) == Self.key(profile) }
@@ -102,8 +109,8 @@ import HistoryCore
     }
     @Published private(set) var detected: String?
     @Published private(set) var focusID = UUID()
-    @Published var query = "" { didSet { if oldValue != query { search() } } }
-    @Published var collection: SavedX.Collection? { didSet { if oldValue != collection { search() } } }
+    @Published var query = "" { didSet { if oldValue != query { stopPaging(); search() } } }
+    @Published var collection: SavedX.Collection? { didSet { if oldValue != collection { stopPaging(); search() } } }
     @Published private(set) var items = [HistoryHit]()
     @Published private(set) var progress: String?
     @Published private(set) var warning: String?
@@ -115,14 +122,24 @@ import HistoryCore
     @Published private(set) var indexError = false
     @Published private(set) var keywordFallback = false
     var busy: Bool { progress != nil }
+    var loadingOlder: Bool { loading != nil }
+    var canLoadOlder: Bool { !availableCollections.isEmpty }
+    private var availableCollections: [SavedX.Collection] {
+        guard query.isEmpty, let connection, !connection.needsSignIn else { return [] }
+        return SavedX.Collection.allCases.filter {
+            (collection == nil || collection == $0) && connection.collections.contains($0) && !exhausted.contains($0)
+        }
+    }
 
     init(_ profile: Profile, defaults: UserDefaults = .standard, worker: HistoryWorkerClient? = nil,
-         read: @escaping Reader = { try await $0.run(in: $1) }) {
+         read: @escaping Reader = { try await $0.run(in: $1) },
+         readPage: @escaping PageReader = { try await $0.next(in: $1) }) {
         self.profile = profile
         self.defaults = defaults
         self.worker = worker ?? HistoryWorkerClient(directory: BowserPaths.home.appendingPathComponent("saved"),
                                                      model: HistoryModelDownload.file, saved: true)
         self.read = read
+        self.readPage = readPage
         if let data = defaults.data(forKey: Self.preference(profile)),
            let value = try? JSONDecoder().decode(Connection.self, from: data),
            SavedX.handle(value.account) == value.account, !value.collections.isEmpty {
@@ -132,6 +149,7 @@ import HistoryCore
 
     private func close() {
         closed = true
+        stopPaging()
         lookup?.cancel()
         indexing?.cancel()
         worker.stop()
@@ -141,6 +159,8 @@ import HistoryCore
 
     func due(at date: Date, lowPower: Bool) -> Bool {
         guard let connection, !busy, connection.automatic, !connection.needsSignIn, valid else { return false }
+        // Never replace the list under someone reading an older page.
+        if window?.isKeyWindow == true && items.count > HistoryRequest.savedPageSize { return false }
         guard let last = connection.lastAttempt else { return true }
         return date < last || date.timeIntervalSince(last) >= Self.interval(lowPower: lowPower)
     }
@@ -165,7 +185,7 @@ import HistoryCore
         connection = Connection(account: detected, collections: collections, automatic: automatic)
         self.detected = nil
         focusID = UUID()
-        await refresh()
+        await refresh(keepingPlace: window?.isVisible == true)
     }
 
     // Turning off a source prevents future reads without erasing earlier saves.
@@ -178,6 +198,8 @@ import HistoryCore
             guard current.collections.count > 1, current.collections.remove(collection) != nil else { return }
             current.failed.removeAll { $0 == collection }
         }
+        stopPaging()
+        exhausted.remove(collection)
         connection = current
     }
 
@@ -195,25 +217,50 @@ import HistoryCore
         return response
     }
 
-    func refresh() async {
+    // During a manual sync the next scroll can continue from post 80. A
+    // scheduled check still uses a single short-lived worker per collection.
+    private func recent(_ kind: SavedX.Collection, owner: String, keepingPlace: Bool) async throws -> SavedX.Batch {
+        guard keepingPlace, query.isEmpty, collection == nil || collection == kind else {
+            return try await read(.read(kind, owner), profile)
+        }
+        let cursor = SavedX.Cursor(kind, owner: owner)
+        let first = try await readPage(cursor, profile)
+        guard SavedX.handle(first.account) == owner else { throw SiteSessionReader.Failure.signedOut }
+        guard first.hasMore == true else { return first }
+        try Task.checkCancellation()
+        progress = "Checking \(kind.title.lowercased())… \(first.posts.count) found"
+        let second = try await readPage(cursor, profile)
+        guard SavedX.handle(second.account) == owner else { throw SiteSessionReader.Failure.signedOut }
+        if second.hasMore == true, query.isEmpty, collection == nil || collection == kind, window?.isVisible != false {
+            cursors[kind] = cursor
+        }
+        return .init(account: owner, posts: first.posts + second.posts, hasMore: second.hasMore)
+    }
+
+    func refresh(keepingPlace: Bool = false) async {
         guard !busy, valid, let current = connection else { return }
+        stopPaging()
+        exhausted.removeAll()
         warning = nil
         progress = "Checking X…"
         defer { progress = nil }
         connection?.lastAttempt = Date()
         var failed = [SavedX.Collection]()
         var records = [HistoryRecord]()
+        var reachedEnd = Set<SavedX.Collection>()
         let importedAt = Date()
         for collection in SavedX.Collection.allCases where current.collections.contains(collection) {
             progress = "Checking \(collection.title.lowercased())…"
             do {
                 try Task.checkCancellation()
-                let batch = try await read(.read(collection, current.account), profile)
+                let batch = try await recent(collection, owner: current.account, keepingPlace: keepingPlace)
                 try Task.checkCancellation()
                 guard valid, current.account == account else { return }
                 records += try batch.records(for: current.account, collection: collection, now: importedAt)
+                if batch.hasMore == false { reachedEnd.insert(collection) }
             } catch SiteSessionReader.Failure.signedOut {
                 // A switch during a run discards even the preceding collection.
+                stopPaging()
                 connection?.needsSignIn = true
                 return
             } catch is CancellationError { return }
@@ -224,6 +271,7 @@ import HistoryCore
         guard failed.count < current.collections.count else { return }
         do {
             let result = try await send("archive", batch: records)
+            exhausted = reachedEnd
             connection?.lastSuccess = Date()
             connection?.newCount = result.inserted ?? 0
             connection?.needsSignIn = false
@@ -231,7 +279,10 @@ import HistoryCore
             pending = result.stats?.pending ?? 0
             if window?.isVisible == true { search() }
             index()
-        } catch { warning = "Couldn’t save these posts on this Mac. Check free space and try again." }
+        } catch {
+            stopPaging()
+            warning = "Couldn’t save these posts on this Mac. Check free space and try again."
+        }
     }
 
     func index() {
@@ -247,7 +298,9 @@ import HistoryCore
                     if !response.indexed || pending == 0 { break }
                     try await Task.sleep(for: .milliseconds(150))
                 }
-                if !Task.isCancelled, window?.isVisible == true, !query.isEmpty { search() }
+                if !Task.isCancelled, window?.isVisible == true, !query.isEmpty, items.count <= HistoryRequest.savedPageSize {
+                    search()
+                }
             } catch {
                 if !Task.isCancelled { indexError = true }
             }
@@ -259,8 +312,10 @@ import HistoryCore
     }
 
     func search(append: Bool = false) {
+        if append && searching { return }
         lookup?.cancel()
         guard connection != nil else { return }
+        if !append { more = false }
         searching = true
         searchError = false
         lookup = Task {
@@ -271,8 +326,8 @@ import HistoryCore
                 try Task.checkCancellation()
                 let page = result.hits.prefix(HistoryRequest.savedPageSize)
                 if append {
-                    let existing = Set(items.map(\.id))
-                    items += page.filter { !existing.contains($0.id) }
+                    let existing = Set(items.map(\.record.url))
+                    items += page.filter { !existing.contains($0.record.url) }
                 } else { items = Array(page) }
                 more = result.hits.count > HistoryRequest.savedPageSize
                 count = result.stats?.records ?? 0
@@ -283,19 +338,111 @@ import HistoryCore
         }
     }
 
+    func windowClosing(_ closing: NSWindow) {
+        if window === closing { stopPaging() }
+    }
+
+    func stopPaging() {
+        if let loading {
+            loading.cancel()
+            self.loading = nil
+            progress = nil
+        }
+        resetReaders()
+        pageError = false
+    }
+
+    private func resetReaders() {
+        for cursor in cursors.values { cursor.stop() }
+        cursors.removeAll()
+        lastCollection = nil
+    }
+
+    // Exhaust local results before asking X. Only a scroll or explicit button
+    // press reaches this method. Search terms never cross the worker boundary.
+    func loadNext() {
+        guard !searching, !busy, !searchError, valid else { return }
+        if more { search(append: true); return }
+        guard canLoadOlder else { return }
+        pageError = false
+        progress = "Looking for older posts…"
+        loading = Task {
+            defer {
+                if !Task.isCancelled { loading = nil; progress = nil }
+            }
+            do {
+                try await loadOlder()
+            } catch {
+                guard !Task.isCancelled else { return }
+                // A read may have advanced before its archive write failed.
+                // Replaying known pages is safe. Skipping one is not.
+                resetReaders()
+                if case SiteSessionReader.Failure.signedOut = error {
+                    connection?.needsSignIn = true
+                } else { pageError = true }
+            }
+        }
+    }
+
+    private func loadOlder() async throws {
+        let owner = account
+        var checked = 0
+        // A resumed worker starts at the top. Keep walking through already
+        // archived pages until this filter gains rows or the feed actually ends.
+        while let kind = availableCollections.first(where: { $0 != lastCollection }) ?? availableCollections.first {
+            try Task.checkCancellation()
+            let cursor = cursors[kind] ?? SavedX.Cursor(kind, owner: owner)
+            cursors[kind] = cursor
+            let label = "Looking for older \(kind.title.lowercased())…"
+            progress = checked == 0 ? label : "\(label) \(checked) checked"
+            let batch = try await readPage(cursor, profile)
+            try Task.checkCancellation()
+            guard valid, owner == account else { return }
+            let records = try batch.records(for: owner, collection: kind)
+            guard batch.hasMore != true || !records.isEmpty else { throw SiteSessionReader.Failure.unavailable }
+            let response = try await send("older", batch: records, collection: collection)
+            try Task.checkCancellation()
+            count = response.stats?.records ?? count
+            pending = response.stats?.pending ?? pending
+            checked += records.count
+            lastCollection = kind
+            if batch.hasMore != true {
+                exhausted.insert(kind)
+                cursors.removeValue(forKey: kind)?.stop()
+            }
+            // A post already visible under the other label keeps its position.
+            if collection == nil {
+                let urls = Set(records.map(\.url))
+                for i in items.indices where urls.contains(items[i].record.url) && !items[i].record.appearance.contains(kind.rawValue) {
+                    items[i].record.appearance = [items[i].record.appearance, kind.rawValue].sorted().joined(separator: " · ")
+                }
+            }
+            if (response.inserted ?? 0) > 0 {
+                search(append: true)
+                index()
+                return
+            }
+        }
+    }
+
     func forget(_ hit: HistoryHit) async {
         guard !busy, items.contains(where: { $0.id == hit.id }) else { return }
         progress = "Removing post…"
         defer { progress = nil }
         do {
-            _ = try await send("forget", key: hit.record.url)
-            items.removeAll { $0.id == hit.id }
-            search()
+            let result = try await send("forget", key: hit.record.url)
+            count = result.stats?.records ?? count
+            pending = result.stats?.pending ?? pending
+            items.removeAll { $0.record.url == hit.record.url }
+            if searching { search() }
+            else if more { search(append: true) }
         } catch { warning = "Couldn’t remove this post. Try again." }
     }
 
     func disconnect() async {
         guard !busy, connection != nil else { return }
+        stopPaging()
+        exhausted.removeAll()
         progress = "Erasing Saved…"
         defer { progress = nil }
         lookup?.cancel()
