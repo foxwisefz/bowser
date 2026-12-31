@@ -70,8 +70,70 @@ final class SavedTests: XCTestCase {
         XCTAssertTrue(forged is NSNull)
     }
 
+    // No new cards exist until WebKit delivers a frame after each scroll.
+    // The first screen is recycled and there's a loading pause midway.
+    @MainActor func testScrollingReachesRecycledBookmarks() async throws {
+        _ = NSApplication.shared
+        let config = WKWebViewConfiguration()
+        config.preferences.inactiveSchedulingPolicy = .none
+        config.websiteDataStore = .nonPersistent()
+        let page = WKWebView(frame: CGRect(x: 0, y: 0, width: 1440, height: 1100), configuration: config)
+        let host = SiteSessionReader.renderHost(for: page)
+        defer { host.close() }
+        XCTAssertEqual(host.alphaValue, 0)
+        XCTAssertTrue(host.ignoresMouseEvents)
+        XCTAssertFalse(host.isKeyWindow)
+        page.loadHTMLString("""
+        <a data-testid="AppTabBar_Profile_Link" href="/me"></a>
+        <div data-testid="primaryColumn" style="height:900px;overflow-y:auto">
+          <div id="feed" style="height:2700px"></div>
+          <div role="progressbar"></div>
+        </div>
+        <script>
+          const feed = document.getElementById('feed'), host = feed.parentElement;
+          function draw() {
+            const first = Math.floor(host.scrollTop / 300);
+            const count = Math.min(5, feed.clientHeight / 300 - first);
+            feed.innerHTML = Array.from({length:count}, (_,n) =>
+              '<article data-testid="tweet"><a href="/user/status/' + (first+n+1) +
+              '"><time>now</time></a><button data-testid="removeBookmark"></button></article>').join('');
+            if(first >= 6 && host.lastElementChild !== feed) {
+              setTimeout(() => {
+                if (host.lastElementChild === feed) return;
+                host.lastElementChild.remove();
+                feed.style.height = '27300px';
+                requestAnimationFrame(draw);
+              }, 950);
+            }
+          }
+          host.onscroll = () => requestAnimationFrame(draw);
+          draw();
+        </script>
+        """, baseURL: URL(string: "https://x.com/i/bookmarks"))
+        for _ in 0..<100 where page.isLoading { try await Task.sleep(for: .milliseconds(50)) }
+        for index in 0...1 {
+            let script = SavedX.collect(.bookmarks, owner: "me", page: index)
+            var batch: SavedX.Batch?
+            for _ in 0..<110 {
+                if let json = try await page.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient) as? String {
+                    batch = try JSONDecoder().decode(SavedX.Batch.self, from: Data(json.utf8))
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(75))
+            }
+            XCTAssertEqual(batch?.posts.map(\.id), (index == 0 ? 1...80 : 81...91).map(String.init))
+            XCTAssertEqual(batch?.hasMore, index == 0)
+        }
+    }
+
     @MainActor func testVirtualizedRowsAreKeptAndAccountChangesRejected() async throws {
-        let page = WKWebView()
+        _ = NSApplication.shared
+        let config = WKWebViewConfiguration()
+        config.preferences.inactiveSchedulingPolicy = .none
+        config.websiteDataStore = .nonPersistent()
+        let page = WKWebView(frame: CGRect(x: 0, y: 0, width: 1440, height: 1100), configuration: config)
+        let host = SiteSessionReader.renderHost(for: page)
+        defer { host.close() }
         page.loadHTMLString("""
         <a data-testid="AppTabBar_Profile_Link" href="/me"></a>
         <div data-testid="primaryColumn">
@@ -85,7 +147,8 @@ final class SavedTests: XCTestCase {
         XCTAssertTrue(initial is NSNull)
         _ = try await page.evaluateJavaScript("document.querySelector('article a').href='/a/status/2'")
         var batch: SavedX.Batch?
-        for _ in 0..<8 {
+        for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(50))
             if let json = try await page.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient) as? String {
                 batch = try JSONDecoder().decode(SavedX.Batch.self, from: Data(json.utf8))
                 break

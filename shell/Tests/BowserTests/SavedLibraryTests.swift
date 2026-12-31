@@ -32,6 +32,257 @@ import BowserSurfaceKit
     private static let bread = SavedX.Batch.Post(id: "101", author: "dahlia", name: "Dahlia Lee",
         text: "Let the sourdough ferment overnight before shaping. A warm kitchen can cut that time in half.")
 
+    private static func page(_ ids: ClosedRange<Int>, more: Bool = true) -> SavedX.Batch {
+        .init(account: "me", posts: ids.map {
+            .init(id: String($0), author: "author", name: "A writer", text: "Bookmark number \($0)")
+        }, hasMore: more)
+    }
+
+    private func settled(_ source: SavedLibrary) async throws {
+        for _ in 0..<200 where source.busy || source.searching { try await Task.sleep(for: .milliseconds(25)) }
+        XCTAssertFalse(source.busy || source.searching || source.searchError)
+    }
+
+    func testScrollLoadsLocalThenOlderPagesWithoutReorderingOrReadingLikes() async throws {
+        _ = NSApplication.shared
+        let f = Fixture()
+        defer { f.dispose() }
+        var pages = [Self.page(1...40), Self.page(41...80), Self.page(81...120), Self.page(121...133, more: false)]
+        var requested = [SavedX.Check]()
+        let source = SavedLibrary(.main, defaults: f.preferences, worker: f.client, read: { check, _ in
+            if check == .identify { return .init(account: "me", posts: []) }
+            XCTAssertEqual(check, .read(.bookmarks, "me"))
+            return Self.page(1...80)
+        }, readPage: { cursor, _ in
+            requested.append(cursor.check)
+            guard !pages.isEmpty else { throw URLError(.badServerResponse) }
+            return pages.removeFirst()
+        })
+        await source.identify()
+        await source.connect([.bookmarks], automatic: false)
+        source.collection = .bookmarks
+        try await settled(source)
+        XCTAssertEqual(source.items.count, 40)
+        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 700, height: 550),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.ignoresMouseEvents = true
+        window.alphaValue = 0
+        let view = NSHostingView(rootView: SavedView(source: source))
+        window.contentView = view
+        window.orderBack(nil)
+        defer { window.close() }
+        func scrollView(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, scroll.documentView?.frame.height ?? 0 > 1000 { return scroll }
+            return view.subviews.lazy.compactMap(scrollView).first
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        for expected in [80, 120, 133] {
+            view.layoutSubtreeIfNeeded()
+            let scroll = try XCTUnwrap(scrollView(view))
+            let document = try XCTUnwrap(scroll.documentView)
+            let bottom = document.bounds.height - scroll.contentSize.height
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            for _ in 0..<120 where source.items.count < expected { try await Task.sleep(for: .milliseconds(25)) }
+            try await settled(source)
+            XCTAssertEqual(source.items.count, expected)
+            if expected == 80 { XCTAssertTrue(requested.isEmpty) }
+            XCTAssertEqual(source.items.map { $0.record.url }, (1...expected).map { "https://x.com/i/status/\($0)" })
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertFalse(source.canLoadOlder)
+        XCTAssertEqual(requested, Array(repeating: .read(.bookmarks, "me"), count: 4))
+        XCTAssertEqual(source.count, 133)
+        source.query = "Bookmark"
+        try await settled(source)
+        for _ in 0..<4 {
+            source.loadNext()
+            try await settled(source)
+        }
+        XCTAssertEqual(Set(source.items.map(\.id)).count, 133)
+        XCTAssertEqual(requested.count, 4)
+        f.client.stop()
+        let reloaded = SavedLibrary(.main, defaults: f.preferences, worker: f.client)
+        let tail = try await reloaded.results(for: "", offset: 120)
+        XCTAssertEqual(tail.hits.map(\.record.url), (121...133).map { "https://x.com/i/status/\($0)" })
+    }
+
+    func testSemanticPagesKeepOneRankingWhenKeywordsAndMeaningDisagree() throws {
+        let f = Fixture()
+        defer { f.dispose() }
+        let store = try HistoryStore(directory: f.directory, profile: "me")
+        let rows = (1...130).map { index in
+            HistoryRecord(url: "https://x.com/i/status/\(index)", title: "Author", text: "Orbit",
+                          appearance: "Bookmarked", seen: Date(timeIntervalSince1970: Double(200 - index)))
+        }
+        try store.archive(rows)
+        var query = [Float](repeating: 0, count: HistoryModel.dimensions)
+        query[0] = 1
+        for (index, row) in rows.enumerated() {
+            var vector = query
+            vector[0] = 0.32 + Float(index) / 200
+            vector[1] = sqrt(1 - vector[0] * vector[0])
+            try store.setEmbedding(for: row, text: vector, image: nil)
+        }
+        let all = try store.search("orbit", embedding: query, limit: 130, saved: true)
+        var ids = [String]()
+        for offset in stride(from: 0, to: 130, by: 40) {
+            let page = try store.search("orbit", embedding: query, limit: 41, offset: offset, saved: true)
+            ids += page.prefix(40).map(\.id)
+        }
+        XCTAssertEqual(Set(ids).count, 130)
+        XCTAssertTrue(ids == all.map(\.id))
+    }
+
+    func testOlderPagesCanBeCancelledRetriedAndCannotChangeAccounts() async throws {
+        let f = Fixture()
+        defer { f.dispose() }
+        var calls = 0
+        var failedCursor: SavedX.Cursor?
+        let source = SavedLibrary(.main, defaults: f.preferences, worker: f.client, read: { check, _ in
+            if check == .identify { return .init(account: "me", posts: []) }
+            return Self.page(1...13)
+        }, readPage: { cursor, _ in
+            XCTAssertEqual(cursor.check, .read(.bookmarks, "me"))
+            calls += 1
+            switch calls {
+            case 1:
+                try? await Task.sleep(for: .seconds(5))
+                return Self.page(14...15)
+            case 2:
+                failedCursor = cursor
+                throw URLError(.timedOut)
+            case 3:
+                XCTAssertFalse(cursor === failedCursor, "Retry cannot skip an uncommitted page")
+                return Self.page(11...18)
+            default: return .init(account: "other", posts: [Self.post])
+            }
+        })
+        await source.identify()
+        await source.connect([.bookmarks], automatic: false)
+        source.search()
+        try await settled(source)
+        source.loadNext()
+        source.loadNext()
+        for _ in 0..<100 where calls == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        source.query = "Bookmark"
+        try await settled(source)
+        XCTAssertFalse(source.loadingOlder)
+        source.loadNext()
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(source.count, 13)
+        source.query = ""
+        source.collection = .bookmarks
+        try await settled(source)
+        source.loadNext()
+        try await settled(source)
+        XCTAssertTrue(source.pageError)
+        XCTAssertEqual(source.count, 13)
+        source.loadNext()
+        try await settled(source)
+        XCTAssertFalse(source.pageError)
+        XCTAssertEqual(source.items.count, 18)
+        source.loadNext()
+        try await settled(source)
+        XCTAssertTrue(source.connection?.needsSignIn == true)
+        XCTAssertFalse(source.canLoadOlder)
+        XCTAssertEqual(source.count, 18)
+        XCTAssertEqual(calls, 4)
+    }
+
+    func testScrollingAfterManualSyncKeepsItsPlaceButScheduledSyncReleasesIt() async throws {
+        let f = Fixture()
+        defer { f.dispose() }
+        var pages = [Self.page(1...40), Self.page(41...80), Self.page(81...103, more: false)]
+        var readers = [SavedX.Cursor]()
+        let source = SavedLibrary(.main, defaults: f.preferences, worker: f.client, read: { check, _ in
+            if check == .identify { return .init(account: "me", posts: []) }
+            return Self.page(1...7)
+        }, readPage: { cursor, _ in
+            readers.append(cursor)
+            return pages.removeFirst()
+        })
+        await source.identify()
+        await source.connect([.bookmarks], automatic: true)
+        XCTAssertTrue(readers.isEmpty)
+        await source.refresh(keepingPlace: true)
+        XCTAssertEqual(source.count, 80)
+        source.search()
+        try await settled(source)
+        source.loadNext()
+        try await settled(source)
+        XCTAssertEqual(readers.count, 2)
+        source.loadNext()
+        try await settled(source)
+        XCTAssertEqual(readers.count, 3)
+        XCTAssertTrue(readers.allSatisfy { $0 === readers.first })
+        XCTAssertEqual(source.items.count, 103)
+        XCTAssertEqual(source.items.map(\.record.url), (1...103).map { "https://x.com/i/status/\($0)" },
+                       "Filling the gap behind seven existing bookmarks must keep them at the top")
+        let forgotten = source.items[91]
+        await source.forget(forgotten)
+        try await settled(source)
+        XCTAssertEqual(source.items.count, 102)
+        XCTAssertFalse(source.items.contains { $0.id == forgotten.id })
+        await source.refresh()
+        XCTAssertEqual(readers.count, 3)
+        XCTAssertEqual(source.count, 102)
+    }
+
+    func testPageProtocolBoundsFramesAndRejectsInvalidSessions() async throws {
+        let pipe = Pipe()
+        let message = Data([1,0,2,10,3,255])
+        try PageWorker.Pages.write(message, to: pipe.fileHandleForWriting)
+        try PageWorker.Pages.write(Data(), to: pipe.fileHandleForWriting)
+        try pipe.fileHandleForWriting.write(contentsOf: Data([0,0,0,4,1]))
+        try pipe.fileHandleForWriting.close()
+        XCTAssertEqual(try PageWorker.Pages.read(pipe.fileHandleForReading, limit: 6), message)
+        XCTAssertTrue(try PageWorker.Pages.read(pipe.fileHandleForReading, limit: 0).isEmpty)
+        XCTAssertThrowsError(try PageWorker.Pages.read(pipe.fileHandleForReading, limit: 4))
+        let large = Pipe()
+        try large.fileHandleForWriting.write(contentsOf: Data([255,255,255,255]))
+        XCTAssertThrowsError(try PageWorker.Pages.read(large.fileHandleForReading, limit: PageWorker.maxOutput))
+        let worker = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Bowser")
+        for request in [SavedX.Check.identify, .read(.bookmarks, "me")] {
+            let channel = PageWorker.Pages()
+            defer { channel.stop() }
+            let bytes = try await channel.next(request.payload(cookies: []), executable: worker)
+            let reply = try JSONDecoder().decode(SavedX.Reply.self, from: bytes)
+            XCTAssertNil(reply.batch)
+            XCTAssertEqual(reply.signedOut, request != .identify)
+        }
+    }
+
+    func testOlderMembershipMergesAtEndAndRespectsForgetAndErase() throws {
+        let f = Fixture()
+        defer { f.dispose() }
+        let store = try HistoryStore(directory: f.directory, profile: "me")
+        func rows(_ ids: ClosedRange<Int>, _ kind: SavedX.Collection, time: TimeInterval) throws -> [HistoryRecord] {
+            try Self.page(ids).records(for: "me", collection: kind, now: Date(timeIntervalSince1970: time))
+        }
+        try store.archive(rows(1...4, .likes, time: 200))
+        try store.archive(rows(5...8, .bookmarks, time: 100))
+        let backfill = try rows(4...11, .bookmarks, time: 300)
+        XCTAssertEqual(try store.archive(backfill, older: true, collection: "Bookmarked"), 4)
+        XCTAssertEqual(try store.archive(backfill, older: true, collection: "Bookmarked"), 0)
+        func order(_ collection: String? = nil) throws -> [Int] {
+            try store.search("", embedding: nil, collection: collection, saved: true)
+                .compactMap { Int($0.record.url.split(separator: "/").last!) }
+        }
+        XCTAssertEqual(try order("Bookmarked"), [5,6,7,8,4,9,10,11])
+        XCTAssertEqual(try order("Liked"), [1,2,3,4])
+        XCTAssertEqual(try order(), Array(1...11))
+        try store.archive(rows(12...12, .bookmarks, time: 400))
+        XCTAssertEqual(try order(), [12] + Array(1...11))
+        try store.forgetSaved(url: "https://x.com/i/status/10")
+        XCTAssertEqual(try store.archive(backfill, older: true), 0)
+        XCTAssertFalse(try order().contains(10))
+        try store.eraseSaved()
+        try store.archive(backfill)
+        XCTAssertEqual(try order(), Array(4...11))
+    }
+
     func testMobileChangeAppearsOnNextCheckAndSurvivesRestartAndUnlike() async throws {
         let fixture = Fixture()
         defer { fixture.dispose() }

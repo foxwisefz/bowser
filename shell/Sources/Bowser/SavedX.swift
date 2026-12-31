@@ -35,6 +35,7 @@ enum SavedX {
     struct Batch: Codable, Sendable {
         let account: String
         let posts: [Post]
+        var hasMore: Bool?
         struct Post: Codable, Sendable {
             let id, author, name, text: String
         }
@@ -110,7 +111,7 @@ enum SavedX {
 
     // Read only the isolated world's state. Capture each screen before X
     // recycles the DOM. A changed account invalidates the entire batch.
-    static func collect(_ collection: Collection, owner: String) -> String {
+    static func collect(_ collection: Collection, owner: String, page: Int = 0, size: Int = 80) -> String {
         guard handle(owner) == owner else { return "null" }
         return #"""
         (() => {
@@ -120,22 +121,54 @@ enum SavedX {
             delete globalThis.savedFeed;
             return JSON.stringify({account,posts:[]});
           }
+          const column = document.querySelector('[data-testid="primaryColumn"]');
+          if (!column) return null;
+          const state = globalThis.savedFeed ??= {page:0, sent:new Set(), rows:new Map(), idle:0};
+          if (state.page !== \#(page)) {
+            // Do not restart at the top if X replaced the document between pages.
+            if (state.page + 1 !== \#(page) || !state.rows.size) return 'null';
+            for (const id of state.rows.keys()) state.sent.add(id);
+            state.rows.clear();
+            state.page++;
+            state.idle = 0;
+            state.grew = 0;
+          }
+          if (state.waiting) return null;
           const sample = \#(extract(collection));
-          if (!sample) return null;
-          const {posts} = JSON.parse(sample);
-          const state = globalThis.savedFeed ??= {rows:new Map(),steps:0,idle:0};
+          const card = column.querySelector('article[data-testid="tweet"]');
+          if (!sample && (!card || (!state.rows.size && !state.sent.size))) return null;
+          const posts = sample ? JSON.parse(sample).posts : [];
           const before = state.rows.size;
           for (const post of posts) {
-            if (state.rows.size >= 80) break;
-            state.rows.set(post.id,post);
+            if (state.rows.size >= \#(size)) break;
+            if (!state.sent.has(post.id)) state.rows.set(post.id,post);
           }
-          state.idle = state.rows.size === before ? state.idle + 1 : 0;
-          if (posts.length && state.steps < 12 && state.rows.size < 80 && state.idle < 5) {
-            state.steps++;
-            window.scrollBy(0, Math.max(300, window.innerHeight * 0.75));
-            return null;
+          const result = hasMore => JSON.stringify({account,posts:[...state.rows.values()],hasMore});
+          // Leave this screen in place so the next page starts with its overflow.
+          if (state.rows.size >= \#(size)) return result(true);
+          const loading = !!column.querySelector('[role="progressbar"]');
+          if (!card && !loading && column.querySelector('[data-testid="emptyState"]')) return result(false);
+          let box = card?.parentElement;
+          while (box && box !== document.scrollingElement) {
+            if (box.scrollHeight > box.clientHeight + 1 && /^(auto|scroll|overlay)$/.test(getComputedStyle(box).overflowY)) break;
+            box = box.parentElement;
           }
-          return JSON.stringify({account,posts:[...state.rows.values()]});
+          box ||= document.scrollingElement;
+          const bottom = box.scrollHeight - box.clientHeight - box.scrollTop < 2;
+          // Tall posts, overlapping viewports and a server fetching the next
+          // page can all produce the same IDs without reaching the end.
+          state.idle = bottom && !loading && before === state.rows.size &&
+              state.height === box.scrollHeight ? state.idle + 1 : 0;
+          state.height = box.scrollHeight;
+          if (state.idle >= 20) return result(false);
+          // If X stalls on another network fetch, deliver the good rows so far.
+          // Never mark the collection exhausted with a pending spinner.
+          if (state.rows.size !== before) state.grew = performance.now();
+          if (state.rows.size && performance.now() - state.grew > 5000) return result(true);
+          state.waiting = true;
+          requestAnimationFrame(() => { state.waiting = false; });
+          if (!bottom) box.scrollBy({top:Math.max(1, Math.floor(box.clientHeight * 0.75)),behavior:'instant'});
+          return null;
         })()
         """#
     }
@@ -173,33 +206,45 @@ enum SavedX {
             guard store.isPersistent else { throw SiteSessionReader.Failure.signedOut }
             let data = try payload(cookies: await store.httpCookieStore.allCookies())
             let result = try await PageWorker.saved.run(data, executable: executable)
+            return try decode(result)
+        }
+
+        func decode(_ result: Data) throws -> Batch {
             let reply = try JSONDecoder().decode(Reply.self, from: result)
             guard !reply.signedOut else { throw SiteSessionReader.Failure.signedOut }
             guard let batch = reply.batch, handle(batch.account) != nil else { throw SiteSessionReader.Failure.unavailable }
+            if case .read(_, let owner) = self, handle(batch.account) != owner { throw SiteSessionReader.Failure.signedOut }
             return batch
         }
 
-        @MainActor func render(in store: WKWebsiteDataStore) async throws -> Batch {
+        @MainActor func render(in store: WKWebsiteDataStore,
+                               next: (@MainActor (Batch) async throws -> Void)? = nil) async throws -> Batch {
             let reader = SiteSessionReader(service: SiteService(website: "x.com", api: "x.com")) {
                 $0.path.hasPrefix("/i/flow/") || $0.path == "/login"
             }
-            let collection: Collection, owner: String, script: String
+            let origin = "https://x.com"
             switch self {
             case .identify:
-                collection = .bookmarks
-                owner = ""
-                script = #"(() => { const account = \#(identity); return account ? JSON.stringify({account,posts:[]}) : null })()"#
-            case .read(let requested, let account):
-                guard handle(account) == account else { throw URLError(.badURL) }
-                collection = requested
-                owner = account
-                script = collect(collection, owner: owner)
+                let url = URL(string: origin + Collection.bookmarks.path(""))!
+                let script = #"(() => { const account = \#(identity); return account ? JSON.stringify({account,posts:[]}) : null })()"#
+                return try await reader.read(Batch.self, from: url, store: store,
+                    ready: { Collection.bookmarks.accepts($0, owner: "") }, script: script, background: true).1
+            case .read(let collection, let owner):
+                guard handle(owner) == owner else { throw URLError(.badURL) }
+                let url = URL(string: origin + collection.path(owner))!
+                return try await reader.withPage(from: url, store: store, background: true, scrolling: true) { page in
+                    var index = 0
+                    while true {
+                        let script = collect(collection, owner: owner, page: index, size: next == nil ? 80 : HistoryRequest.savedPageSize)
+                        let (_, batch) = try await reader.sample(Batch.self, in: page,
+                            ready: { collection.accepts($0, owner: owner) }, script: script, scrolling: true)
+                        guard handle(batch.account) == owner else { throw SiteSessionReader.Failure.signedOut }
+                        guard let next, batch.hasMore == true else { return batch }
+                        try await next(batch)
+                        index += 1
+                    }
+                }
             }
-            let url = URL(string: "https://x.com" + collection.path(owner))!
-            let (_, batch) = try await reader.read(Batch.self, from: url, store: store,
-                ready: { collection.accepts($0, owner: owner) }, script: script, background: true)
-            if case .read(_, let owner) = self, handle(batch.account) != owner { throw SiteSessionReader.Failure.signedOut }
-            return batch
         }
     }
 
@@ -208,18 +253,77 @@ enum SavedX {
         var signedOut = false
     }
 
-    @MainActor static func serve() async -> Never {
+    @MainActor final class Cursor {
+        let check: Check
+        private var pages: PageWorker.Pages?
+
+        init(_ collection: Collection, owner: String) { check = .read(collection, owner) }
+
+        func next(in profile: Profile, executable: URL? = Bundle.main.executableURL) async throws -> Batch {
+            guard let executable else { throw SiteSessionReader.Failure.unavailable }
+            var data = Data()
+            if pages?.running != true {
+                let store = profile.dataStore
+                guard store.isPersistent else { throw SiteSessionReader.Failure.signedOut }
+                data = try check.payload(cookies: await store.httpCookieStore.allCookies())
+                try Task.checkCancellation()
+                pages = PageWorker.Pages()
+            }
+            guard let pages else { throw CancellationError() }
+            do {
+                let batch = try check.decode(try await pages.next(data, executable: executable))
+                if batch.hasMore != true { stop() }
+                return batch
+            } catch {
+                stop()
+                throw error
+            }
+        }
+
+        func stop() {
+            pages?.stop()
+            pages = nil
+        }
+    }
+
+    // Keep the same virtualized feed between requests. While idle the child
+    // makes no further scrolls and exits on EOF or after a minute.
+    private static func waitForNext(_ batch: Batch) async throws {
+        try PageWorker.Pages.write(JSONEncoder().encode(Reply(batch: batch)), to: .standardOutput)
+        alarm(60)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(with: Result { _ = try PageWorker.Pages.read(.standardInput, limit: 0) })
+            }
+        }
         alarm(45)
+    }
+
+    @MainActor static func serve(paged: Bool = false) async -> Never {
+        alarm(45)
+        let reply: Reply
         do {
-            let (check, cookies) = try Check.unpack(PageWorker.read(.standardInput, limit: PageWorker.maxInput))
+            let data = try paged ? PageWorker.Pages.read(.standardInput, limit: PageWorker.maxInput)
+                                 : PageWorker.read(.standardInput, limit: PageWorker.maxInput)
+            let (check, cookies) = try Check.unpack(data)
+            if paged, check == .identify { throw URLError(.badURL) }
             guard !cookies.isEmpty else { throw SiteSessionReader.Failure.signedOut }
             let store = await PageWorker.temporaryStore(cookies)
-            let batch = try await check.render(in: store)
-            PageWorker.finish(Reply(batch: batch))
+            let batch: Batch
+            if paged {
+                batch = try await check.render(in: store) { try await waitForNext($0) }
+            } else {
+                batch = try await check.render(in: store)
+            }
+            reply = Reply(batch: batch)
         } catch SiteSessionReader.Failure.signedOut {
-            PageWorker.finish(Reply(signedOut: true))
+            reply = Reply(signedOut: true)
         } catch {
-            PageWorker.finish(Reply())
+            reply = Reply()
         }
+        if !paged { PageWorker.finish(reply) }
+        do { try PageWorker.Pages.write(JSONEncoder().encode(reply), to: .standardOutput) }
+        catch { exit(1) }
+        exit(0)
     }
 }
